@@ -17,7 +17,6 @@ import {
   CONTRACT_ADDRESS,
   CONTRACT_DEPLOY_BLOCK,
   CONTRACT_REQUIRES_EPOCH_BOUND_BETS,
-  GAME_ABI,
   LINEA_TOKEN_ADDRESS,
   TOKEN_ABI,
 } from "../app/lib/constants";
@@ -220,7 +219,7 @@ async function simulateAndEstimate(
     await client.simulateContract({
       account: call.account,
       address: CONTRACT_ADDRESS,
-      abi: GAME_ABI,
+      abi: POSTDEPLOY_AUDIT_ABI,
       functionName: call.functionName,
       args: call.args,
       blockNumber: snapshotBlock,
@@ -228,7 +227,7 @@ async function simulateAndEstimate(
     return await client.estimateContractGas({
       account: call.account,
       address: CONTRACT_ADDRESS,
-      abi: GAME_ABI,
+      abi: POSTDEPLOY_AUDIT_ABI,
       functionName: call.functionName,
       args: call.args,
       blockNumber: snapshotBlock,
@@ -313,9 +312,9 @@ async function main() {
   const [bytecode, tokenBytecode, contractToken, tokenDecimals, currentEpoch, contractBalance, currentGasPrice] = await Promise.all([
     client.getBytecode({ address: CONTRACT_ADDRESS, blockNumber: snapshotBlock }),
     client.getBytecode({ address: LINEA_TOKEN_ADDRESS, blockNumber: snapshotBlock }),
-    client.readContract({ address: CONTRACT_ADDRESS, abi: GAME_ABI, functionName: "token", ...readSnapshot }),
+    client.readContract({ address: CONTRACT_ADDRESS, abi: POSTDEPLOY_AUDIT_ABI, functionName: "token", ...readSnapshot }),
     client.readContract({ address: LINEA_TOKEN_ADDRESS, abi: TOKEN_ABI, functionName: "decimals", ...readSnapshot }),
-    client.readContract({ address: CONTRACT_ADDRESS, abi: GAME_ABI, functionName: "currentEpoch", ...readSnapshot }),
+    client.readContract({ address: CONTRACT_ADDRESS, abi: POSTDEPLOY_AUDIT_ABI, functionName: "currentEpoch", ...readSnapshot }),
     client.readContract({
       address: LINEA_TOKEN_ADDRESS,
       abi: TOKEN_ABI,
@@ -350,19 +349,19 @@ async function main() {
     pendingFeeRecipient,
   ] =
     await Promise.all([
-      client.readContract({ address: CONTRACT_ADDRESS, abi: GAME_ABI, functionName: "accruedOwnerFees", ...readSnapshot }),
-      client.readContract({ address: CONTRACT_ADDRESS, abi: GAME_ABI, functionName: "accruedBurnFees", ...readSnapshot }),
-      client.readContract({ address: CONTRACT_ADDRESS, abi: GAME_ABI, functionName: "rolloverPool", ...readSnapshot }),
-      client.readContract({ address: CONTRACT_ADDRESS, abi: GAME_ABI, functionName: "dailyJackpotPool", ...readSnapshot }),
-      client.readContract({ address: CONTRACT_ADDRESS, abi: GAME_ABI, functionName: "weeklyJackpotPool", ...readSnapshot }),
-      client.readContract({ address: CONTRACT_ADDRESS, abi: GAME_ABI, functionName: "epochs", args: [currentEpoch], ...readSnapshot }),
-      client.readContract({ address: CONTRACT_ADDRESS, abi: GAME_ABI, functionName: "getEpochEndTime", args: [currentEpoch], ...readSnapshot }),
-      client.readContract({ address: CONTRACT_ADDRESS, abi: GAME_ABI, functionName: "owner", ...readSnapshot }),
-      client.readContract({ address: CONTRACT_ADDRESS, abi: GAME_ABI, functionName: "feeRecipient", ...readSnapshot }),
-      client.readContract({ address: CONTRACT_ADDRESS, abi: GAME_ABI, functionName: "epochDuration", ...readSnapshot }),
-      client.readContract({ address: CONTRACT_ADDRESS, abi: GAME_ABI, functionName: "pendingOwner", ...readSnapshot }),
-      client.readContract({ address: CONTRACT_ADDRESS, abi: GAME_ABI, functionName: "pendingEpochDuration", ...readSnapshot }),
-      client.readContract({ address: CONTRACT_ADDRESS, abi: GAME_ABI, functionName: "pendingFeeRecipient", ...readSnapshot }),
+      client.readContract({ address: CONTRACT_ADDRESS, abi: POSTDEPLOY_AUDIT_ABI, functionName: "accruedOwnerFees", ...readSnapshot }),
+      client.readContract({ address: CONTRACT_ADDRESS, abi: POSTDEPLOY_AUDIT_ABI, functionName: "accruedBurnFees", ...readSnapshot }),
+      client.readContract({ address: CONTRACT_ADDRESS, abi: POSTDEPLOY_AUDIT_ABI, functionName: "rolloverPool", ...readSnapshot }),
+      client.readContract({ address: CONTRACT_ADDRESS, abi: POSTDEPLOY_AUDIT_ABI, functionName: "dailyJackpotPool", ...readSnapshot }),
+      client.readContract({ address: CONTRACT_ADDRESS, abi: POSTDEPLOY_AUDIT_ABI, functionName: "weeklyJackpotPool", ...readSnapshot }),
+      client.readContract({ address: CONTRACT_ADDRESS, abi: POSTDEPLOY_AUDIT_ABI, functionName: "epochs", args: [currentEpoch], ...readSnapshot }),
+      client.readContract({ address: CONTRACT_ADDRESS, abi: POSTDEPLOY_AUDIT_ABI, functionName: "getEpochEndTime", args: [currentEpoch], ...readSnapshot }),
+      client.readContract({ address: CONTRACT_ADDRESS, abi: POSTDEPLOY_AUDIT_ABI, functionName: "owner", ...readSnapshot }),
+      client.readContract({ address: CONTRACT_ADDRESS, abi: POSTDEPLOY_AUDIT_ABI, functionName: "feeRecipient", ...readSnapshot }),
+      client.readContract({ address: CONTRACT_ADDRESS, abi: POSTDEPLOY_AUDIT_ABI, functionName: "epochDuration", ...readSnapshot }),
+      client.readContract({ address: CONTRACT_ADDRESS, abi: POSTDEPLOY_AUDIT_ABI, functionName: "pendingOwner", ...readSnapshot }),
+      client.readContract({ address: CONTRACT_ADDRESS, abi: POSTDEPLOY_AUDIT_ABI, functionName: "pendingEpochDuration", ...readSnapshot }),
+      client.readContract({ address: CONTRACT_ADDRESS, abi: POSTDEPLOY_AUDIT_ABI, functionName: "pendingFeeRecipient", ...readSnapshot }),
     ]);
   const ownerMatches = getAddress(owner as Address) === expectedOwner;
   const feeRecipientMatches = getAddress(feeRecipient as Address) === expectedFeeRecipient;
@@ -394,7 +393,7 @@ async function main() {
       role.role,
       await client.readContract({
         address: CONTRACT_ADDRESS,
-        abi: GAME_ABI,
+        abi: POSTDEPLOY_AUDIT_ABI,
         functionName: "pendingResolverRewards",
         args: [role.address],
         ...readSnapshot,
@@ -408,18 +407,18 @@ async function main() {
   }
   const scannedEpochs = await mapInBatches<bigint, ResolvedEpoch | null>(epochsToScan, async (epoch) => {
     const [epochData, resolvedAt, rebatePool, rebateClaimed, rewardClaimed, rewardDustSettled] = await Promise.all([
-      client.readContract({ address: CONTRACT_ADDRESS, abi: GAME_ABI, functionName: "epochs", args: [epoch], ...readSnapshot }),
-      client.readContract({ address: CONTRACT_ADDRESS, abi: GAME_ABI, functionName: "epochResolvedAt", args: [epoch], ...readSnapshot }),
-      client.readContract({ address: CONTRACT_ADDRESS, abi: GAME_ABI, functionName: "epochRebatePool", args: [epoch], ...readSnapshot }),
-      client.readContract({ address: CONTRACT_ADDRESS, abi: GAME_ABI, functionName: "epochRebateClaimed", args: [epoch], ...readSnapshot }),
-      client.readContract({ address: CONTRACT_ADDRESS, abi: GAME_ABI, functionName: "epochRewardClaimed", args: [epoch], ...readSnapshot }),
-      client.readContract({ address: CONTRACT_ADDRESS, abi: GAME_ABI, functionName: "epochDustSettled", args: [epoch], ...readSnapshot }),
+      client.readContract({ address: CONTRACT_ADDRESS, abi: POSTDEPLOY_AUDIT_ABI, functionName: "epochs", args: [epoch], ...readSnapshot }),
+      client.readContract({ address: CONTRACT_ADDRESS, abi: POSTDEPLOY_AUDIT_ABI, functionName: "epochResolvedAt", args: [epoch], ...readSnapshot }),
+      client.readContract({ address: CONTRACT_ADDRESS, abi: POSTDEPLOY_AUDIT_ABI, functionName: "epochRebatePool", args: [epoch], ...readSnapshot }),
+      client.readContract({ address: CONTRACT_ADDRESS, abi: POSTDEPLOY_AUDIT_ABI, functionName: "epochRebateClaimed", args: [epoch], ...readSnapshot }),
+      client.readContract({ address: CONTRACT_ADDRESS, abi: POSTDEPLOY_AUDIT_ABI, functionName: "epochRewardClaimed", args: [epoch], ...readSnapshot }),
+      client.readContract({ address: CONTRACT_ADDRESS, abi: POSTDEPLOY_AUDIT_ABI, functionName: "epochDustSettled", args: [epoch], ...readSnapshot }),
     ]);
     if (!epochData[3]) return null;
     const winningPool = claimPlanningReady && epochData[1] > 0n
       ? await client.readContract({
           address: CONTRACT_ADDRESS,
-          abi: GAME_ABI,
+          abi: POSTDEPLOY_AUDIT_ABI,
           functionName: "tilePools",
           args: [epoch, epochData[2]],
           ...readSnapshot,
@@ -476,21 +475,21 @@ async function main() {
       const [userBet, rewardClaimed, rebateInfo] = await Promise.all([
         client.readContract({
           address: CONTRACT_ADDRESS,
-          abi: GAME_ABI,
+          abi: POSTDEPLOY_AUDIT_ABI,
           functionName: "userBets",
           args: [epoch.epoch, epoch.winningTile, role.address],
           ...readSnapshot,
         }),
         client.readContract({
           address: CONTRACT_ADDRESS,
-          abi: GAME_ABI,
+          abi: POSTDEPLOY_AUDIT_ABI,
           functionName: "hasClaimed",
           args: [role.address, epoch.epoch],
           ...readSnapshot,
         }),
         client.readContract({
           address: CONTRACT_ADDRESS,
-          abi: GAME_ABI,
+          abi: POSTDEPLOY_AUDIT_ABI,
           functionName: "getRebateInfo",
           args: [epoch.epoch, role.address],
           ...readSnapshot,

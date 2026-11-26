@@ -8,6 +8,20 @@ import { createWalletSetupGuard } from "../app/lib/walletSetup";
 import { Sidebar } from "../app/components/Sidebar";
 import { WalletSettingsPrivyPanel } from "../app/components/wallet/WalletSettingsPrivyPanel";
 import { WhitePaper } from "../app/components/WhitePaper";
+import { RewardsXpPanel } from "../app/components/RewardsXpPanel";
+import {
+  buildSeasonMerkleSnapshot,
+  computeSeasonXpBoard,
+  computeSeasonXpDoubleLeaf,
+  getStreakMultiplier,
+} from "../app/lib/seasonXp";
+import {
+  createDefaultDemoState,
+  createDemoTilePools,
+  DEMO_MODE_STORAGE_KEY,
+  readDemoState,
+  resolveDemoRoundOutcome,
+} from "../app/hooks/useDemoMode";
 import { CONTRACT_ADDRESS, LINEA_TOKEN_ADDRESS } from "../app/lib/constants";
 import { shortenAddress } from "../app/lib/utils";
 
@@ -83,6 +97,16 @@ assert.doesNotMatch(
   "White Paper must not imply unlimited Auto-Miner cycles",
 );
 assert.match(whitePaper, /Total rounds to auto-bet \(1-5000\)/, "White Paper Auto-Miner cycle copy must match the runtime 5000-cycle cap");
+assert.match(
+  whitePaper,
+  /Login with email or an existing external wallet[\s\S]*Email sign-in normally creates the embedded wallet[\s\S]*Wallet Settings[\s\S]*same enabled method[\s\S]*private key/,
+  "White Paper must render the documented entry, Settings fallback, restoration, and backup model",
+);
+assert.doesNotMatch(
+  whitePaper,
+  /Login with email, social, or existing wallet/,
+  "White Paper must not render unsupported social login",
+);
 assert.doesNotMatch(
   `${whitePaper}\n${faq}`,
   /(?:tested on|During) Sepolia\b/,
@@ -233,5 +257,64 @@ assert.doesNotMatch(syncingRewardsSidebar, /Retry reward scan/, "syncing wallet 
 const lineaOreClientSource = readFileSync("app/LineaOreClient.tsx", "utf8");
 assert.match(lineaOreClientSource, /aria-expanded=\{mobileSidebarOpen\}/, "mobile sidebar opener must expose its expanded state");
 assert.match(lineaOreClientSource, /aria-controls="lore-sidebar"/, "mobile sidebar opener must identify the controlled menu");
+
+const demoStorageMap = new Map<string, string>();
+const demoFakeStorage = {
+  getItem: (key: string) => demoStorageMap.get(key) ?? null,
+  setItem: (key: string, value: string) => {
+    demoStorageMap.set(key, String(value));
+  },
+  removeItem: (key: string) => {
+    demoStorageMap.delete(key);
+  },
+};
+assert.deepEqual(readDemoState(demoFakeStorage), createDefaultDemoState(false));
+demoFakeStorage.setItem(DEMO_MODE_STORAGE_KEY, "bad-json");
+assert.deepEqual(readDemoState(demoFakeStorage), createDefaultDemoState(false));
+assert.equal(demoStorageMap.has(DEMO_MODE_STORAGE_KEY), false);
+
+const demoPools = createDemoTilePools(1);
+assert.equal(demoPools.length, 25);
+const demoWin = resolveDemoRoundOutcome({ 3: 50 }, 3, demoPools, 1);
+assert.equal(demoWin.won, true);
+assert.ok(demoWin.payout > 0);
+const demoLoss = resolveDemoRoundOutcome({ 3: 50 }, 4, demoPools, 1);
+assert.equal(demoLoss.won, false);
+assert.equal(demoLoss.payout, 0);
+
+const rewardsXpHtml = renderToStaticMarkup(<RewardsXpPanel walletAddress="0x0000000000000000000000000000000000000001" />);
+assert.match(rewardsXpHtml, /Season XP/, "Rewards & XP panel must render Season XP overview");
+assert.equal(getStreakMultiplier(1), 1.0);
+assert.equal(getStreakMultiplier(7), 2.0);
+
+const xpBoard = computeSeasonXpBoard({
+  epochs: {
+    "1": { winningTile: 5, totalPool: "100000000000000000000", rewardPool: "94000000000000000000", isDailyJackpot: false, isWeeklyJackpot: false },
+  },
+  bets: [
+    { epoch: "1", user: "0x000000000000000000000000000000000000000a", tileIds: [5], totalAmount: "10000000000000000000", totalAmountNum: 10, txHash: "0x1", blockNumber: "1" },
+    { epoch: "1", user: "0x000000000000000000000000000000000000000b", tileIds: [3], totalAmount: "20000000000000000000", totalAmountNum: 20, txHash: "0x2", blockNumber: "2" },
+  ],
+  targetAddress: "0x000000000000000000000000000000000000000a",
+});
+assert.equal(xpBoard.activeMiners, 2);
+assert.equal(xpBoard.userSummary?.rank, 1);
+assert.ok((xpBoard.userSummary?.xp ?? 0) > 0);
+
+const merkleSnap = buildSeasonMerkleSnapshot({
+  week: 1,
+  miners: xpBoard.leaderboard,
+  totalBudgetWei: 1_000n * 10n ** 18n,
+});
+assert.ok(merkleSnap !== null, "Season Merkle snapshot must build for non-empty miners");
+const allocA = merkleSnap!.allocations["0x000000000000000000000000000000000000000a"];
+const allocB = merkleSnap!.allocations["0x000000000000000000000000000000000000000b"];
+assert.ok(allocA && allocB);
+assert.equal(BigInt(allocA.amountWei) + BigInt(allocB.amountWei), 1_000n * 10n ** 18n);
+assert.equal(allocA.proof.length, 1);
+assert.equal(
+  allocA.proof[0],
+  computeSeasonXpDoubleLeaf(1n, allocB.address as `0x${string}`, BigInt(allocB.amountWei)),
+);
 
 console.log("public-copy-presentation-pass");

@@ -1,10 +1,13 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import * as canaryHealthTelemetryModule from "../app/lib/canaryHealthTelemetry.ts";
 import * as gamePollingConfigModule from "../app/hooks/useGamePollingConfig.ts";
+import * as liveStateSnapshotModule from "../app/hooks/useGameLiveStateSnapshot.ts";
 
 export function runRuntimePollingTests() {
   const canaryHealthTelemetry = canaryHealthTelemetryModule.default ?? canaryHealthTelemetryModule;
   const gamePollingConfig = gamePollingConfigModule.default ?? gamePollingConfigModule;
+  const liveStateSnapshot = liveStateSnapshotModule.default ?? liveStateSnapshotModule;
   assert.equal(canaryHealthTelemetry.parseCanaryHealthBaseUrl(undefined), null);
   assert.equal(canaryHealthTelemetry.parseCanaryHealthBaseUrl("http://localhost:3000").origin, "http://localhost:3000");
   assert.equal(canaryHealthTelemetry.parseCanaryHealthBaseUrl("https://ops.example.com").origin, "https://ops.example.com");
@@ -76,4 +79,17 @@ export function runRuntimePollingTests() {
     }).liveGridInterval,
     1000,
   );
+
+  assert.equal(liveStateSnapshot.shouldPollLiveStateFallback(false, 0, 100_000), true);
+  assert.equal(liveStateSnapshot.shouldPollLiveStateFallback(true, 95_000, 100_000), false);
+  assert.equal(liveStateSnapshot.shouldPollLiveStateFallback(true, 80_000, 100_000), true);
+
+  const liveStreamSource = readFileSync("app/api/live-stream/route.ts", "utf8");
+  assert.match(liveStreamSource, /text\/event-stream/, "live-stream route must serve SSE content type");
+  assert.match(liveStreamSource, /enforceSharedRateLimit/, "live-stream route must enforce shared rate limit");
+  assert.match(liveStreamSource, /event: live-state/, "live-stream route must emit live-state events");
+
+  const botSource = readFileSync("bot.ts", "utf8");
+  assert.match(botSource, /KEEPER_GRACE_SECONDS \?\? "0"/, "keeper grace delay must default to 0s");
+  assert.match(botSource, /nextLoopDelayMs = 400/, "keeper loop must accelerate near epoch endTime");
 }

@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import * as adminOpsPolicyModule from "../app/api/admin/ops/runtimePolicy.ts";
+import * as miningHourModule from "../app/lib/miningHour.ts";
 
 const adminOpsPolicy = adminOpsPolicyModule.default ?? adminOpsPolicyModule;
+const miningHour = miningHourModule.default ?? miningHourModule;
 
 export function runAdminOpsPolicyTests() {
   const {
@@ -141,4 +144,45 @@ export function runAdminOpsPolicyTests() {
     wroteChunk: false,
     progressPct: null,
   });
+
+  const baseNow = Date.parse("2026-11-25T12:00:00.000Z");
+  const defaultMh = miningHour.createDefaultMiningHourConfig(baseNow);
+  assert.equal(defaultMh.enabled, false);
+  assert.equal(miningHour.getMiningHourStatus(defaultMh, baseNow).phase, "disabled");
+  assert.equal(miningHour.getMiningHourBannerPresentation(miningHour.getMiningHourStatus(defaultMh, baseNow)), null);
+
+  const clamped = miningHour.normalizeMiningHourConfig(
+    {
+      enabled: true,
+      title: "  Friday   Power   Hour  ",
+      startsAtIso: "2026-11-25T13:00:00.000Z",
+      durationMinutes: 9999,
+      bonusNote: "  Double vibes  ",
+    },
+    baseNow,
+  );
+  assert.equal(clamped.title, "Friday Power Hour");
+  assert.equal(clamped.durationMinutes, 720);
+  assert.equal(clamped.bonusNote, "Double vibes");
+
+  const upcomingStatus = miningHour.getMiningHourStatus(clamped, baseNow);
+  assert.equal(upcomingStatus.phase, "upcoming");
+  assert.equal(upcomingStatus.startsInSec, 3600);
+  const upcomingBanner = miningHour.getMiningHourBannerPresentation(upcomingStatus);
+  assert.equal(upcomingBanner?.phase, "upcoming");
+  assert.match(upcomingBanner?.countdownText ?? "", /^Starts in 1h 0m$/);
+
+  const liveStatus = miningHour.getMiningHourStatus(clamped, Date.parse("2026-11-25T13:10:00.000Z"));
+  assert.equal(liveStatus.phase, "live");
+  const liveBanner = miningHour.getMiningHourBannerPresentation(liveStatus);
+  assert.equal(liveBanner?.phase, "live");
+
+  const endedStatus = miningHour.getMiningHourStatus(clamped, Date.parse("2026-11-26T05:00:00.000Z"));
+  assert.equal(endedStatus.phase, "ended");
+  assert.equal(miningHour.getMiningHourBannerPresentation(endedStatus), null);
+
+  const miningHourRouteSource = readFileSync("app/api/mining-hour/route.ts", "utf8");
+  assert.match(miningHourRouteSource, /readAdminSession\(request\)/, "mining-hour mutations must require admin session");
+  assert.match(miningHourRouteSource, /enforceSharedRateLimit/, "mining-hour route must enforce shared rate limits");
+  assert.match(miningHourRouteSource, /readBoundedJsonBody/, "mining-hour POST must bound request body size");
 }

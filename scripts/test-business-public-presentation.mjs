@@ -63,17 +63,17 @@ export function runPublicPresentationTests() {
     /placeBetsSilent\(tilesToBet, singleAmountRaw, overrides, txNonce, currentEpoch\)[\s\S]*placeBets\(tilesToBet, singleAmountRaw, overrides, txNonce, currentEpoch\)/,
     "auto-miner standard paths must bind each transaction to the planned epoch",
   );
-  assert.match(whitePaperText, /92% of fresh stake plus the full rollover/, "White Paper must explain that rollover is not charged fees again");
-  assert.match(whitePaperText, /0\.05% resolver reward[\s\S]*1\.95% is split approximately equally/, "White Paper must disclose the exact resolver-first protocol fee split");
+  assert.match(whitePaperText, /94% of fresh stake plus the full rollover/, "White Paper must explain that rollover is not charged fees again");
+  assert.match(whitePaperText, /1\.00% accrues to the timelocked treasury recipient, and 0\.05% rewards the resolver[\s\S]*0% token burn/, "White Paper must disclose the exact V11 protocol fee split");
   assert.doesNotMatch(whitePaperText, /2% goes to protocol accounting: half to treasury and half to a Safety Pool/, "White Paper must not describe the protocol fee as an exact half split before the resolver reward");
-  assert.doesNotMatch(whitePaperText, /funds are only claimable by winners/, "White Paper must not hide Safety Pool, resolver, fee, or bounded dust-settlement paths");
-  assert.match(whitePaperText, /No arbitrary owner withdrawal[\s\S]*one-year dust-settlement paths/, "White Paper must describe the bounded V9 fund-movement paths accurately");
+  assert.doesNotMatch(whitePaperText, /funds are only claimable by winners/, "White Paper must not hide Near-Miss, Season XP, resolver, treasury, or recycle paths");
+  assert.match(whitePaperText, /No arbitrary owner withdrawal[\s\S]*xpMerklePool/, "White Paper must describe the bounded V11 fund-movement paths accurately");
 
   const walletFaqModel = getFaqPresentationModel("Wallet & Security", 0);
   const walletFaqText = walletFaqModel.items.flatMap((item) => [item.q, ...[item.a].flat()]).join(" ");
   const strategyFaqText = presentationText(renderFaqCategory("Betting & Strategy"));
   const jackpotFaqText = presentationText(renderFaqCategory("Jackpots"));
-  assert.match(walletFaqText, /one year[\s\S]*timelocked fee-recipient address/, "FAQ must disclose the bounded unclaimed-funds settlement path");
+  assert.match(walletFaqText, /timelocks[\s\S]*shared XP pool/, "FAQ must disclose timelocked admin paths and bounded XP recycling");
   assert.match(strategyFaqText, /on-chain entertainment game[\s\S]*not an investment product[\s\S]*comfortable risking/, "FAQ must include concise player-facing risk and terms copy without promising profit");
   assert.doesNotMatch(`${jackpotFaqText}\n${whitePaperText}`, /Once per calendar (?:day|week)[\s\S]{0,140}triggers the (?:daily|weekly) jackpot/, "jackpot copy must not promise a fixed daily or weekly jackpot trigger");
   assert.match(termsPageText, /on-chain entertainment game[\s\S]*not an investment product[\s\S]*comfortable risking/, "Terms of Play must frame game risk without profit promises");
@@ -97,7 +97,7 @@ export function runPublicPresentationTests() {
     { name: "AssertionError" },
     "investment-promise mutant must be rejected",
   );
-  assert.match(whitePaperText, /explicit operator acceptance of this model[\s\S]*future hardening such as VRF or commit-reveal remains a separate protocol upgrade decision/, "White Paper must not imply VRF or commit-reveal is mandatory before mainnet launch");
+  assert.match(whitePaperText, /relies on chain blockhashes\/sequencer ordering rather than an external VRF oracle; future VRF hardening remains a separate protocol decision/, "White Paper must disclose blockhash/sequencer assumptions alongside commit-reveal");
   assert.doesNotMatch(`${readFileSync("app/opengraph-image.tsx", "utf8")}\n${readFileSync("app/api/jackpots/og/route.tsx", "utf8")}`, /letterSpacing:\s*["']-/, "OpenGraph images must not use negative letter spacing");
   const jackpotOgRouteSource = readFileSync("app/api/jackpots/og/route.tsx", "utf8");
   assert.match(jackpotOgRouteSource, /readVerifiedJackpotShare\(\s*request\.nextUrl\.searchParams\.get\("event"\)\s*\?\?\s*request\.nextUrl\.searchParams\.get\("tx"\),\s*\)/, "jackpot OpenGraph image must resolve a canonical event id before the legacy transaction fallback");

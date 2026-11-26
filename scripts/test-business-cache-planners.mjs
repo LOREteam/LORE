@@ -311,7 +311,7 @@ export async function runCacheAndPlannerTests() {
   const createPlanningClient = ({ existingBets = Array(25).fill(0n), tokenBalance }) => ({
     readContract: async ({ functionName }) => {
       if (functionName === "currentEpoch") return 42n;
-      if (functionName === "getUserBetsAll") return existingBets;
+      if (functionName === "getUserBets" || functionName === "getUserBetsAll") return existingBets;
       if (functionName === "balanceOf") return tokenBalance;
       throw new Error(`unexpected round-planning read: ${String(functionName)}`);
     },

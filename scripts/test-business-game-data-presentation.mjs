@@ -283,6 +283,30 @@ export function runGameDataPresentationTests() {
   const resolvingTile = firstMiningGridTileMarkup(renderMiningGrid({ isRevealing: true }));
   assert.match(resolvingTile, /disabled=""/);
   assert.match(resolvingTile, /ore-tile-resolving-dim/);
+  assert.match(
+    renderMiningGrid(),
+    /data-testid="mining-grid-heatmap-toggle"/,
+    "MiningGrid must expose the Heatmap toggle",
+  );
+  assert.match(
+    firstMiningGridTileMarkup(renderMiningGrid()),
+    /data-testid="tile-multiplier"/,
+    "active MiningGrid tiles must display live payout multipliers",
+  );
+  assert.equal(
+    miningGrid.deriveTileMultiplierDisplay({ tilePool: 0, totalFreshPool: 0, rolloverAmount: 0 }),
+    null,
+    "empty board with zero rollover must omit multiplier noise",
+  );
+  assert.equal(
+    miningGrid.deriveTileMultiplierDisplay({ tilePool: 0, totalFreshPool: 100, betPerTile: 10 }),
+    "10\u00d7",
+    "empty tile on funded board must reflect marginal payout multiplier",
+  );
+  assert.equal(miningGrid.deriveTileHeatTier(0, 100, true), "cold");
+  assert.equal(miningGrid.deriveTileHeatTier(20, 100, true), "cool");
+  assert.equal(miningGrid.deriveTileHeatTier(50, 100, true), "warm");
+  assert.equal(miningGrid.deriveTileHeatTier(90, 100, true), "hot");
   assert.equal(
     miningGrid.isMiningGridTileSelectable({ liveStateReady: true, isRevealing: false, isAnalyzing: true }),
     true,

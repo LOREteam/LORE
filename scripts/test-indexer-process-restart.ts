@@ -38,8 +38,8 @@ const MAX_CHILD_OUTPUT_BYTES = 256 * 1024;
 const BET_PLACED_EVENT = {
   anonymous: false,
   inputs: [
-    { indexed: true, name: "epoch", type: "uint256" },
     { indexed: true, name: "user", type: "address" },
+    { indexed: true, name: "epoch", type: "uint256" },
     { indexed: true, name: "tileId", type: "uint256" },
     { indexed: false, name: "amount", type: "uint256" },
   ],

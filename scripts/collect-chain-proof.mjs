@@ -11,7 +11,8 @@ import {
 } from "./chain-proof-policy.mjs";
 
 const require = createRequire(import.meta.url);
-const { LINEA_ORE_V10_ABI: READ_ABI } = require("../config/generated/lineaOreV10Abi.ts");
+const { LINEA_ORE_V11_ABI: V11_READ_ABI } = require("../config/generated/lineaOreV11Abi.ts");
+const { LINEA_ORE_V10_ABI: V10_READ_ABI } = require("../config/generated/lineaOreV10Abi.ts");
 
 const strict = process.argv.includes("--strict") || process.env.PROOF_STRICT === "1";
 const summaryOnly = process.argv.includes("--summary-only");
@@ -98,8 +99,8 @@ function printTable(headers, rows) {
   }
 }
 
-async function read(client, address, functionName, args = []) {
-  return client.readContract({ address, abi: READ_ABI, functionName, args });
+async function read(client, address, functionName, args = [], abi = V11_READ_ABI) {
+  return client.readContract({ address, abi, functionName, args });
 }
 
 function isAddress(value) {
@@ -226,44 +227,70 @@ if (summaryOnly) {
     }
     if (!bytecode || bytecode === "0x") issues.push("contract bytecode is empty at configured address");
 
+    let isV11 = true;
+    let token;
+    try {
+      token = await read(client, contractAddress, "lineaToken", [], V11_READ_ABI);
+    } catch {
+      isV11 = false;
+      token = await read(client, contractAddress, "token", [], V10_READ_ABI);
+    }
+    const activeAbi = isV11 ? V11_READ_ABI : V10_READ_ABI;
+
     const [
       owner,
-      token,
       currentEpoch,
       epochDuration,
       epochStartTime,
       feeRecipient,
       rolloverPool,
-      dailyJackpotPool,
-      weeklyJackpotPool,
-      accruedOwnerFees,
-      accruedBurnFees,
-      jackpotInfo,
-    ] = await Promise.all([
-      read(client, contractAddress, "owner"),
-      read(client, contractAddress, "token"),
-      read(client, contractAddress, "currentEpoch"),
-      read(client, contractAddress, "epochDuration"),
-      read(client, contractAddress, "epochStartTime"),
-      read(client, contractAddress, "feeRecipient"),
-      read(client, contractAddress, "rolloverPool"),
-      read(client, contractAddress, "dailyJackpotPool"),
-      read(client, contractAddress, "weeklyJackpotPool"),
-      read(client, contractAddress, "accruedOwnerFees"),
-      read(client, contractAddress, "accruedBurnFees"),
-      read(client, contractAddress, "getJackpotInfo"),
-    ]);
+      dailyOrSurgePool,
+      weeklyOrGrandPool,
+      accruedOwnerOrTreasuryFees,
+      accruedBurnOrXpFees,
+      jackpotMeta,
+    ] = isV11
+      ? await Promise.all([
+          read(client, contractAddress, "owner", [], V11_READ_ABI),
+          read(client, contractAddress, "currentEpoch", [], V11_READ_ABI),
+          read(client, contractAddress, "epochDuration", [], V11_READ_ABI),
+          read(client, contractAddress, "epochStartTime", [], V11_READ_ABI),
+          read(client, contractAddress, "treasuryRecipient", [], V11_READ_ABI),
+          read(client, contractAddress, "rolloverPool", [], V11_READ_ABI),
+          read(client, contractAddress, "surgeJackpotPool", [], V11_READ_ABI),
+          read(client, contractAddress, "grandJackpotPool", [], V11_READ_ABI),
+          read(client, contractAddress, "pendingTreasuryFee", [], V11_READ_ABI),
+          read(client, contractAddress, "xpMerklePool", [], V11_READ_ABI),
+          Promise.all([
+            read(client, contractAddress, "surgeWindowStart", [], V11_READ_ABI),
+            read(client, contractAddress, "grandWindowStart", [], V11_READ_ABI),
+          ]),
+        ])
+      : await Promise.all([
+          read(client, contractAddress, "owner", [], V10_READ_ABI),
+          read(client, contractAddress, "currentEpoch", [], V10_READ_ABI),
+          read(client, contractAddress, "epochDuration", [], V10_READ_ABI),
+          read(client, contractAddress, "epochStartTime", [], V10_READ_ABI),
+          read(client, contractAddress, "feeRecipient", [], V10_READ_ABI),
+          read(client, contractAddress, "rolloverPool", [], V10_READ_ABI),
+          read(client, contractAddress, "dailyJackpotPool", [], V10_READ_ABI),
+          read(client, contractAddress, "weeklyJackpotPool", [], V10_READ_ABI),
+          read(client, contractAddress, "accruedOwnerFees", [], V10_READ_ABI),
+          read(client, contractAddress, "accruedBurnFees", [], V10_READ_ABI),
+          read(client, contractAddress, "getJackpotInfo", [], V10_READ_ABI),
+        ]);
 
     if (configuredToken && isRealAddress(configuredToken) && token.toLowerCase() !== configuredToken.toLowerCase()) {
       issues.push("configured token does not match on-chain token()");
     }
     if (!isRealAddress(owner)) issues.push("on-chain owner is zero or invalid");
     if (!isRealAddress(token)) issues.push("on-chain token() is zero or invalid");
-    if (!isRealAddress(feeRecipient)) issues.push("on-chain feeRecipient is zero or invalid");
+    if (!isRealAddress(feeRecipient)) issues.push("on-chain feeRecipient/treasuryRecipient is zero or invalid");
     if (epochDuration <= 0n) issues.push("on-chain epochDuration must be positive");
     if (epochStartTime <= 0n) issues.push("on-chain epochStartTime must be positive");
 
     snapshot.topLevel = {
+      protocolVersion: isV11 ? "v11" : "v10",
       expectedChainId: chain.id,
       rpcChainId,
       blockNumber: blockNumber.toString(),
@@ -277,20 +304,21 @@ if (summaryOnly) {
       epochDuration: epochDuration.toString(),
       epochStartTime: epochStartTime.toString(),
       rolloverPoolWei: rolloverPool.toString(),
-      dailyJackpotPoolWei: dailyJackpotPool.toString(),
-      weeklyJackpotPoolWei: weeklyJackpotPool.toString(),
-      accruedOwnerFeesWei: accruedOwnerFees.toString(),
-      accruedBurnFeesWei: accruedBurnFees.toString(),
+      dailyJackpotPoolWei: dailyOrSurgePool.toString(),
+      weeklyJackpotPoolWei: weeklyOrGrandPool.toString(),
+      accruedOwnerFeesWei: accruedOwnerOrTreasuryFees.toString(),
+      accruedBurnFeesWei: accruedBurnOrXpFees.toString(),
     };
 
     printTable(["Field", "Value"], [
+      ["protocol version", isV11 ? "v11" : "v10"],
       ["expected chain id", String(chain.id)],
       ["RPC chain id", String(rpcChainId)],
       ["head block", blockNumber.toString()],
       ["contract", redactAddress(contractAddress)],
       ["bytecode present", fmtBool(Boolean(bytecode && bytecode !== "0x"))],
       ["owner", redactAddress(owner)],
-      ["fee recipient", redactAddress(feeRecipient)],
+      [isV11 ? "treasury recipient" : "fee recipient", redactAddress(feeRecipient)],
       ["token on-chain", redactAddress(token)],
       ["token configured", redactAddress(configuredToken)],
       ["token match", configuredToken && isRealAddress(configuredToken) ? fmtBool(token.toLowerCase() === configuredToken.toLowerCase()) : "not checked"],
@@ -298,84 +326,121 @@ if (summaryOnly) {
       ["epoch duration sec", epochDuration.toString()],
       ["epoch start time", epochStartTime.toString()],
       ["rollover pool LINEA", fmtWei(rolloverPool)],
-      ["daily jackpot pool LINEA", fmtWei(dailyJackpotPool)],
-      ["weekly jackpot pool LINEA", fmtWei(weeklyJackpotPool)],
-      ["accrued owner fees LINEA", fmtWei(accruedOwnerFees)],
-      ["accrued burn fees LINEA", fmtWei(accruedBurnFees)],
+      [isV11 ? "surge jackpot pool LINEA" : "daily jackpot pool LINEA", fmtWei(dailyOrSurgePool)],
+      [isV11 ? "grand jackpot pool LINEA" : "weekly jackpot pool LINEA", fmtWei(weeklyOrGrandPool)],
+      [isV11 ? "pending treasury fee LINEA" : "accrued owner fees LINEA", fmtWei(accruedOwnerOrTreasuryFees)],
+      [isV11 ? "xp merkle pool LINEA" : "accrued burn fees LINEA", fmtWei(accruedBurnOrXpFees)],
     ]);
 
     console.log("");
     console.log("## Jackpot Info");
-    snapshot.jackpotInfo = {
-      dailyPoolWei: jackpotInfo[0].toString(),
-      weeklyPoolWei: jackpotInfo[1].toString(),
-      lastDailyDay: jackpotInfo[2].toString(),
-      lastWeeklyWeek: jackpotInfo[3].toString(),
-      lastDailyEpoch: jackpotInfo[4].toString(),
-      lastWeeklyEpoch: jackpotInfo[5].toString(),
-      lastDailyAmountWei: jackpotInfo[6].toString(),
-      lastWeeklyAmountWei: jackpotInfo[7].toString(),
-    };
-    printTable(["Field", "Value"], [
-      ["daily pool LINEA", fmtWei(jackpotInfo[0])],
-      ["weekly pool LINEA", fmtWei(jackpotInfo[1])],
-      ["last daily day", jackpotInfo[2].toString()],
-      ["last weekly week", jackpotInfo[3].toString()],
-      ["last daily epoch", jackpotInfo[4].toString()],
-      ["last weekly epoch", jackpotInfo[5].toString()],
-      ["last daily amount LINEA", fmtWei(jackpotInfo[6])],
-      ["last weekly amount LINEA", fmtWei(jackpotInfo[7])],
-    ]);
+    if (isV11) {
+      snapshot.jackpotInfo = {
+        surgePoolWei: dailyOrSurgePool.toString(),
+        grandPoolWei: weeklyOrGrandPool.toString(),
+        surgeWindowStart: jackpotMeta[0].toString(),
+        grandWindowStart: jackpotMeta[1].toString(),
+      };
+      printTable(["Field", "Value"], [
+        ["surge pool LINEA", fmtWei(dailyOrSurgePool)],
+        ["grand pool LINEA", fmtWei(weeklyOrGrandPool)],
+        ["surge window start", jackpotMeta[0].toString()],
+        ["grand window start", jackpotMeta[1].toString()],
+      ]);
+    } else {
+      snapshot.jackpotInfo = {
+        dailyPoolWei: jackpotMeta[0].toString(),
+        weeklyPoolWei: jackpotMeta[1].toString(),
+        lastDailyDay: jackpotMeta[2].toString(),
+        lastWeeklyWeek: jackpotMeta[3].toString(),
+        lastDailyEpoch: jackpotMeta[4].toString(),
+        lastWeeklyEpoch: jackpotMeta[5].toString(),
+        lastDailyAmountWei: jackpotMeta[6].toString(),
+        lastWeeklyAmountWei: jackpotMeta[7].toString(),
+      };
+      printTable(["Field", "Value"], [
+        ["daily pool LINEA", fmtWei(jackpotMeta[0])],
+        ["weekly pool LINEA", fmtWei(jackpotMeta[1])],
+        ["last daily day", jackpotMeta[2].toString()],
+        ["last weekly week", jackpotMeta[3].toString()],
+        ["last daily epoch", jackpotMeta[4].toString()],
+        ["last weekly epoch", jackpotMeta[5].toString()],
+        ["last daily amount LINEA", fmtWei(jackpotMeta[6])],
+        ["last weekly amount LINEA", fmtWei(jackpotMeta[7])],
+      ]);
+    }
+
+    const unpackEpoch = (rawEpoch) => isV11
+      ? {
+          totalPool: rawEpoch[0],
+          rewardPool: rawEpoch[1],
+          nearMissOrRebatePool: rawEpoch[2],
+          winningTileRaw: BigInt(rawEpoch[5]),
+          resolved: Boolean(rawEpoch[7]),
+        }
+      : {
+          totalPool: rawEpoch[0],
+          rewardPool: rawEpoch[1],
+          nearMissOrRebatePool: 0n,
+          winningTileRaw: rawEpoch[2],
+          resolved: Boolean(rawEpoch[3]),
+        };
 
     const epochs = parseEpochs(epochArg, currentEpoch).slice(-25);
     console.log("");
     console.log("## Epoch Reads");
     const epochRows = [];
     for (const epoch of epochs) {
-      const [epochData, tileData, rebatePool, rewardClaimed, resolvedAt] = await Promise.all([
-        read(client, contractAddress, "epochs", [epoch]),
-        read(client, contractAddress, "getTileData", [epoch]),
-        read(client, contractAddress, "epochRebatePool", [epoch]),
-        read(client, contractAddress, "epochRewardClaimed", [epoch]),
-        read(client, contractAddress, "epochResolvedAt", [epoch]),
+      const [rawEpoch, tileData, legacyExtras] = await Promise.all([
+        read(client, contractAddress, "epochs", [epoch], activeAbi),
+        read(client, contractAddress, "getTileData", [epoch], activeAbi),
+        isV11
+          ? Promise.resolve([0n, 0n, 0n])
+          : Promise.all([
+              read(client, contractAddress, "epochRebatePool", [epoch], V10_READ_ABI),
+              read(client, contractAddress, "epochRewardClaimed", [epoch], V10_READ_ABI),
+              read(client, contractAddress, "epochResolvedAt", [epoch], V10_READ_ABI),
+            ]),
       ]);
+      const { totalPool, rewardPool, nearMissOrRebatePool, winningTileRaw, resolved } = unpackEpoch(rawEpoch);
+      const [legacyRebatePool, rewardClaimedTotal, resolvedAt] = legacyExtras;
+      const sidePool = isV11 ? nearMissOrRebatePool : legacyRebatePool;
       const tilePoolSum = sum(tileData[0]);
       const tileUsersSum = sum(tileData[1]);
-      const totalPool = epochData[0];
       const tileSumMatches = tilePoolSum === totalPool;
       if (!tileSumMatches) issues.push(`epoch ${epoch.toString()} tile pool sum does not match totalPool`);
-      if (epochData[3] && parseChainTileId(epochData[2], tileData[0].length) === null) {
+      if (resolved && parseChainTileId(winningTileRaw, tileData[0].length) === null) {
         issues.push(`epoch ${epoch.toString()} resolved with invalid winningTile`);
       }
       snapshot.epochs.push({
         epoch: epoch.toString(),
-        resolved: Boolean(epochData[3]),
-        winningTile: epochData[2].toString(),
+        resolved,
+        winningTile: winningTileRaw.toString(),
         totalPoolWei: totalPool.toString(),
         tilePoolSumWei: tilePoolSum.toString(),
         tilePoolSumMatches: tileSumMatches,
         tileUsersSum: tileUsersSum.toString(),
-        rewardPoolWei: epochData[1].toString(),
-        rebatePoolWei: rebatePool.toString(),
-        rewardClaimedWei: rewardClaimed.toString(),
+        rewardPoolWei: rewardPool.toString(),
+        rebatePoolWei: sidePool.toString(),
+        rewardClaimedWei: rewardClaimedTotal.toString(),
         resolvedAt: resolvedAt.toString(),
       });
       epochRows.push([
         epoch.toString(),
-        fmtBool(epochData[3]),
-        epochData[2].toString(),
+        fmtBool(resolved),
+        winningTileRaw.toString(),
         fmtWei(totalPool),
         fmtWei(tilePoolSum),
         fmtBool(tileSumMatches),
         tileUsersSum.toString(),
-        fmtWei(epochData[1]),
-        fmtWei(rebatePool),
-        fmtWei(rewardClaimed),
+        fmtWei(rewardPool),
+        fmtWei(sidePool),
+        fmtWei(rewardClaimedTotal),
         resolvedAt.toString(),
       ]);
     }
     printTable(
-      ["Epoch", "Resolved", "Winning tile", "Total pool", "Tile sum", "Tile sum OK", "Tile users", "Reward pool", "Rebate pool", "Reward claimed", "Resolved at"],
+      ["Epoch", "Resolved", "Winning tile", "Total pool", "Tile sum", "Tile sum OK", "Tile users", "Reward pool", isV11 ? "Near-miss pool" : "Rebate pool", "Reward claimed", "Resolved at"],
       epochRows,
     );
 
@@ -386,28 +451,40 @@ if (summaryOnly) {
         console.log("");
         console.log("## User Reward / Rebate Reads");
         const userRows = [];
-        const pendingResolverRewards = await read(client, contractAddress, "pendingResolverRewards", [userAddress]);
+        const pendingResolverRewards = await read(client, contractAddress, "pendingResolverRewards", [userAddress], activeAbi);
         for (const epoch of epochs) {
-          const [epochData, tileData, rebateInfo, bets, rewardClaimed] = await Promise.all([
-            read(client, contractAddress, "epochs", [epoch]),
-            read(client, contractAddress, "getTileData", [epoch]),
-            read(client, contractAddress, "getRebateInfo", [epoch, userAddress]),
-            read(client, contractAddress, "getUserBetsAll", [epoch, userAddress]),
-            read(client, contractAddress, "hasClaimed", [userAddress, epoch]),
-          ]);
-          const winningTile = parseChainTileId(epochData[2], Math.min(bets.length, tileData[0].length));
+          const [rawEpoch, tileData, rebateOrNearMiss, bets, rewardClaimed] = isV11
+            ? await Promise.all([
+                read(client, contractAddress, "epochs", [epoch], V11_READ_ABI),
+                read(client, contractAddress, "getTileData", [epoch], V11_READ_ABI),
+                read(client, contractAddress, "nearMissClaimed", [epoch, userAddress], V11_READ_ABI),
+                read(client, contractAddress, "getUserBets", [epoch, userAddress], V11_READ_ABI),
+                read(client, contractAddress, "rewardClaimed", [epoch, userAddress], V11_READ_ABI),
+              ])
+            : await Promise.all([
+                read(client, contractAddress, "epochs", [epoch], V10_READ_ABI),
+                read(client, contractAddress, "getTileData", [epoch], V10_READ_ABI),
+                read(client, contractAddress, "getRebateInfo", [epoch, userAddress], V10_READ_ABI),
+                read(client, contractAddress, "getUserBetsAll", [epoch, userAddress], V10_READ_ABI),
+                read(client, contractAddress, "hasClaimed", [userAddress, epoch], V10_READ_ABI),
+              ]);
+          const { rewardPool, winningTileRaw, resolved } = unpackEpoch(rawEpoch);
+          const winningTile = parseChainTileId(winningTileRaw, Math.min(bets.length, tileData[0].length));
           const winningIndex = winningTile === null ? -1 : winningTile - 1;
           const winningBet = winningIndex >= 0 ? bets[winningIndex] : 0n;
           const winningTilePool = winningIndex >= 0 ? tileData[0][winningIndex] : 0n;
-          const estimatedReward = epochData[3] && winningBet > 0n && winningTilePool > 0n
-            ? (epochData[1] * winningBet) / winningTilePool
+          const estimatedReward = resolved && winningBet > 0n && winningTilePool > 0n
+            ? (rewardPool * winningBet) / winningTilePool
             : 0n;
+          const userVolumeWei = isV11 ? sum(bets) : rebateOrNearMiss[1];
+          const pendingRebateWei = isV11 ? 0n : rebateOrNearMiss[2];
+          const sideClaimed = isV11 ? Boolean(rebateOrNearMiss) : Boolean(rebateOrNearMiss[3]);
           snapshot.userReads.push({
             epoch: epoch.toString(),
             userBetSumWei: sum(bets).toString(),
-            userVolumeWei: rebateInfo[1].toString(),
-            pendingRebateWei: rebateInfo[2].toString(),
-            rebateClaimed: Boolean(rebateInfo[3]),
+            userVolumeWei: userVolumeWei.toString(),
+            pendingRebateWei: pendingRebateWei.toString(),
+            rebateClaimed: sideClaimed,
             winningBetWei: winningBet.toString(),
             estimatedRewardWei: estimatedReward.toString(),
             rewardClaimed: Boolean(rewardClaimed),
@@ -415,16 +492,16 @@ if (summaryOnly) {
           userRows.push([
             epoch.toString(),
             fmtWei(sum(bets)),
-            fmtWei(rebateInfo[1]),
-            fmtWei(rebateInfo[2]),
-            fmtBool(rebateInfo[3]),
+            fmtWei(userVolumeWei),
+            fmtWei(pendingRebateWei),
+            fmtBool(sideClaimed),
             fmtWei(winningBet),
             fmtWei(estimatedReward),
             fmtBool(rewardClaimed),
           ]);
         }
         printTable(
-          ["Epoch", "User bet sum", "User volume", "Pending rebate", "Rebate claimed", "Winning bet", "Estimated reward", "Reward claimed"],
+          ["Epoch", "User bet sum", "User volume", "Pending rebate", isV11 ? "Near-miss claimed" : "Rebate claimed", "Winning bet", "Estimated reward", "Reward claimed"],
           userRows,
         );
         console.log("");

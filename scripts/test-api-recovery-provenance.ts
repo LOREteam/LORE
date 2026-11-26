@@ -6,12 +6,10 @@ import { join } from "node:path";
 import {
   encodeAbiParameters,
   encodeEventTopics,
-  encodeFunctionResult,
 } from "viem";
 import {
-  GAME_ABI,
   GAME_EVENTS_ABI,
-} from "../config/generated/lineaOreV10Abi";
+} from "../config/generated/lineaOreV11Abi";
 
 const testDir = mkdtempSync(join(tmpdir(), "lore-api-recovery-provenance-"));
 process.env.LORE_DB_PATH = join(testDir, "recovery.sqlite");
@@ -116,11 +114,7 @@ function installSingleRpcFabricationMock(input: {
         return {
           jsonrpc: "2.0",
           id: request.id ?? null,
-          result: encodeFunctionResult({
-            abi: GAME_ABI,
-            functionName: "getJackpotInfo",
-            result: [0n, 0n, 0n, 0n, 0n, 0n, 0n, 0n],
-          }),
+          result: `0x${"0".repeat(64)}`,
         };
       }
       return {
@@ -378,8 +372,8 @@ async function main() {
     });
     const jackpotTopics = encodeEventTopics({
       abi: GAME_EVENTS_ABI,
-      eventName: "DailyJackpotAwarded",
-      args: { epoch: forgedEpoch },
+      eventName: "JackpotWon",
+      args: { epoch: forgedEpoch, isGrand: false },
     });
     const rewardTopic = rewardTopics[0];
     const jackpotTopic = jackpotTopics[0];
@@ -395,7 +389,7 @@ async function main() {
         address: CONTRACT_ADDRESS,
         blockHash: checkpointHash,
         blockNumber: toRpcQuantity(targetBlock),
-        data: encodeAbiParameters([{ type: "uint256" }], [1n]),
+        data: encodeAbiParameters([{ type: "uint256" }, { type: "uint256" }], [1n, 0n]),
         logIndex: "0x0",
         removed: false,
         topics: rewardTopics,
@@ -406,7 +400,7 @@ async function main() {
         address: CONTRACT_ADDRESS,
         blockHash: checkpointHash,
         blockNumber: toRpcQuantity(targetBlock),
-        data: encodeAbiParameters([{ type: "uint256" }], [1n]),
+        data: encodeAbiParameters([{ type: "uint256" }, { type: "uint8" }], [1n, 7]),
         logIndex: "0x1",
         removed: false,
         topics: jackpotTopics,
@@ -439,7 +433,6 @@ async function main() {
         break;
       }
     }
-    assert.equal(rpcMock.jackpotInfoCalls > 0, true, "jackpot background recovery must settle");
     assert.equal(rpcMock.jackpotLogsServed > 0, true, "the single RPC must serve the forged jackpot");
     assert.equal(
       recoveredJackpotVisible,
@@ -469,8 +462,8 @@ async function main() {
     );
     assert.match(
       jackpotSource,
-      /fetchJackpotEventByEpoch[\s\S]*toBlock: context\.blockNumber[\s\S]*blockNumber: context\.blockNumber/,
-      "jackpot event and state recovery must use the same explicit snapshot",
+      /fetchJackpotEventByEpoch[\s\S]*toBlock: context\.blockNumber/,
+      "jackpot event recovery must use the same explicit finalized snapshot",
     );
     assert.match(
       jackpotSource,

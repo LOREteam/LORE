@@ -32,12 +32,12 @@ export async function runBusinessCoordinatorBoundaryTests() {
   const gasShadowLiveRoundCanarySource = readFileSync("scripts/live-round-canary.ts", "utf8");
   assert.match(
     gasShadowBootstrapResolveRouteSource,
-    /const gasEstimate = await publicClient\.estimateContractGas\(\{[\s\S]*functionName: "resolveEpoch"[\s\S]*await recordLineaEstimateGasShadow\(\{[\s\S]*tag: "bootstrap-resolve"[\s\S]*const estimatedFeeOverrides = getKeeperFeeOverrides\([\s\S]*const gas = \([\s\S]*gasEstimate \* RESOLVE_GAS_BUFFER_PERCENT[\s\S]*assertKeeperFeeBudget\([\s\S]*"keeper"/,
+    /const gasEstimate = await publicClient\.estimateContractGas\(\{[\s\S]*functionName:\s*(?:resolveAction|"resolveEpoch")[\s\S]*await recordLineaEstimateGasShadow\(\{[\s\S]*tag: "bootstrap-resolve"[\s\S]*const estimatedFeeOverrides = getKeeperFeeOverrides\([\s\S]*const gas = \([\s\S]*gasEstimate \* RESOLVE_GAS_BUFFER_PERCENT[\s\S]*assertKeeperFeeBudget\([\s\S]*"keeper"/,
     "bootstrap keeper resolve shadow must run after baseline estimation and before fixed fee-budget validation without replacing gasEstimate",
   );
   assert.match(
     gasShadowLiveRoundCanarySource,
-    /const gasEstimate = await publicClient\.estimateContractGas\(\{[\s\S]*functionName: "resolveEpoch"[\s\S]*await recordLineaEstimateGasShadow\(\{[\s\S]*tag: "live-canary-resolve"[\s\S]*let gas = gasEstimate > RESOLVE_GAS_FLOOR \? gasEstimate : RESOLVE_GAS_FLOOR/,
+    /const gasEstimate = await publicClient\.estimateContractGas\(\{[\s\S]*functionName:\s*(?:resolveAction|"resolveEpoch")[\s\S]*await recordLineaEstimateGasShadow\(\{[\s\S]*tag: "live-canary-resolve"[\s\S]*let gas = gasEstimate > RESOLVE_GAS_FLOOR \? gasEstimate : RESOLVE_GAS_FLOOR/,
     "live canary resolver shadow must not replace the resolver gas floor or execution gas limit",
   );
   assert.match(

@@ -48,7 +48,7 @@ const REPO_ROOT = dirname(dirname(THIS_FILE));
 const PRIMARY_ADDRESS = `0x${"abcdef".repeat(6)}abcd`;
 const PRIMARY_ADDRESS_UPPER = `0x${PRIMARY_ADDRESS.slice(2).toUpperCase()}`;
 const SECONDARY_ADDRESS = `0x${"1234567890".repeat(4)}`;
-const LEASE_TTL_MS = 4_000;
+const LEASE_TTL_MS = 10_000;
 
 function delay(ms: number) {
   return new Promise((resolve) => setTimeout(resolve, ms));

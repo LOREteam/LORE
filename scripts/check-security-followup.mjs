@@ -121,7 +121,7 @@ export function runSecurityFollowupCheck({
       /actions\/upload-artifact@[0-9a-f]{40}/.test(ciWorkflow) &&
       /permissionsReadOnly[\s\S]*usesPinned[\s\S]*checkoutPersistCredentialsFalse/.test(ciSecurity)),
     check("auto-resolve", "browser auto-resolve remains fetch-only and has no wallet resolve sweep", () =>
-      /export async function readEpochHasPool\(publicClient: PublicClient \| undefined, epochKey: string\)[\s\S]*if \(!publicClient\) return false[\s\S]*publicClient\.readContract\(\{[\s\S]*functionName:\s*"epochs"[\s\S]*return epochData\[0\] > 0n[\s\S]*catch \{[\s\S]*return false[\s\S]*fetch\("\/api\/bootstrap-resolve"/.test(autoResolve) &&
+      /export async function readEpochHasPool\(publicClient: PublicClient \| undefined, epochKey: string\)[\s\S]*if \(!publicClient\) return false[\s\S]*publicClient\.readContract\(\{[\s\S]*functionName:\s*"epochs"[\s\S]*(?:normalizeV11EpochTuple\(epochData\)|epochData\[0\] > 0n)[\s\S]*catch \{[\s\S]*return false[\s\S]*fetch\("\/api\/bootstrap-resolve"/.test(autoResolve) &&
       !/sendTransactionSilent|createWalletClient|writeContract|encodeFunctionData|functionName:\s*"resolveEpoch"|ENABLE_AUTO_RESOLVE_SWEEP/.test(autoResolve) &&
       appResolveEpochFiles.length === 0),
   ];

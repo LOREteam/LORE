@@ -7,6 +7,7 @@ import {
   getAddress,
   http,
   toFunctionSelector,
+  type Abi,
   type Address,
   type PublicClient,
 } from "viem";
@@ -131,8 +132,7 @@ async function readEpochWindow(publicClient: PublicClient) {
   const endTime = await publicClient.readContract({
     address: CONTRACT_ADDRESS,
     abi: GAME_ABI,
-    functionName: "getEpochEndTime",
-    args: [epoch],
+    functionName: "epochEndTime",
   });
   const now = Math.floor(Date.now() / 1000);
   return {
@@ -255,7 +255,7 @@ async function placeSingleBet(
     estimatedGas = await publicClient.estimateContractGas({
       account: account.address,
       address: CONTRACT_ADDRESS,
-      abi: GAME_ABI,
+      abi: GAME_ABI as Abi,
       functionName: "placeBet",
       args: [BigInt(tile), amount],
       ...feeOverrides,
@@ -305,7 +305,7 @@ async function placeBatchBet(
     estimatedGas = await publicClient.estimateContractGas({
       account: account.address,
       address: CONTRACT_ADDRESS,
-      abi: GAME_ABI,
+      abi: GAME_ABI as Abi,
       functionName: "placeBatchBetsBitmap",
       args: [tileMask, amount],
       ...feeOverrides,
@@ -320,7 +320,7 @@ async function placeBatchBet(
       account,
       chain: APP_CHAIN,
       address: CONTRACT_ADDRESS,
-      abi: GAME_ABI,
+      abi: GAME_ABI as Abi,
       functionName: "placeBatchBetsBitmap",
       args: [tileMask, amount],
       gas,
@@ -334,7 +334,7 @@ async function placeBatchBet(
       estimatedGas = await publicClient.estimateContractGas({
         account: account.address,
         address: CONTRACT_ADDRESS,
-        abi: GAME_ABI,
+        abi: GAME_ABI as Abi,
         functionName: "placeBatchBetsSameAmount",
         args: [tileArgs, amount],
         ...feeOverrides,
@@ -349,7 +349,7 @@ async function placeBatchBet(
         account,
         chain: APP_CHAIN,
         address: CONTRACT_ADDRESS,
-        abi: GAME_ABI,
+        abi: GAME_ABI as Abi,
         functionName: "placeBatchBetsSameAmount",
         args: [tileArgs, amount],
         gas,
@@ -364,7 +364,7 @@ async function placeBatchBet(
         estimatedGas = await publicClient.estimateContractGas({
           account: account.address,
           address: CONTRACT_ADDRESS,
-          abi: GAME_ABI,
+          abi: GAME_ABI as Abi,
           functionName: "placeBatchBets",
           args: [tileArgs, amountArgs],
           ...feeOverrides,
@@ -473,7 +473,7 @@ async function main() {
   const contractToken = await publicClient.readContract({
     address: CONTRACT_ADDRESS,
     abi: GAME_ABI,
-    functionName: "token",
+    functionName: "lineaToken",
   });
   if (String(contractToken).toLowerCase() !== LINEA_TOKEN_ADDRESS.toLowerCase()) {
     throw new Error(`Contract token mismatch: expected ${LINEA_TOKEN_ADDRESS}, got ${contractToken}`);
@@ -585,7 +585,7 @@ async function main() {
   const userBets = await publicClient.readContract({
     address: CONTRACT_ADDRESS,
     abi: GAME_ABI,
-    functionName: "getUserBetsAll",
+    functionName: "getUserBets",
     args: [epoch, account.address],
   });
   const verifiedSingle = userBets[singleTile - 1] ?? 0n;

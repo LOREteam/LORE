@@ -399,8 +399,7 @@ globalThis.fetch = async (input, init) => {
       }).toLowerCase();
       const endTimeCall = encodeFunctionData({
         abi: rpcState.abi,
-        functionName: "getEpochEndTime",
-        args: [rpcState.currentEpoch],
+        functionName: "epochEndTime",
       }).toLowerCase();
       const epochCall = encodeFunctionData({
         abi: rpcState.abi,
@@ -416,14 +415,26 @@ globalThis.fetch = async (input, init) => {
       } else if (data === endTimeCall) {
         result = encodeFunctionResult({
           abi: rpcState.abi,
-          functionName: "getEpochEndTime",
+          functionName: "epochEndTime",
           result: rpcState.endTime,
         });
       } else if (data === epochCall) {
         result = encodeFunctionResult({
           abi: rpcState.abi,
           functionName: "epochs",
-          result: [rpcState.totalPool, 0n, 0n, rpcState.isResolved, false, false],
+          result: [
+            rpcState.totalPool,
+            0n,
+            0n,
+            0n,
+            rpcState.revealBlock ?? 0n,
+            0,
+            rpcState.resolveCommitted ?? false,
+            rpcState.isResolved,
+            false,
+            false,
+            "0x0000000000000000000000000000000000000000",
+          ],
         });
       } else {
         throw new Error(`unexpected eth_call data ${data}`);
@@ -478,7 +489,7 @@ try {
   const epoch = 42n;
   const expectedData = encodeFunctionData({
     abi: RESOLVE_ABI,
-    functionName: "resolveEpoch",
+    functionName: "commitResolve",
     args: [epoch],
   });
   const expectedEnvelope = {
@@ -775,7 +786,7 @@ try {
   await rejectsIntegrity(await signedRecord({ value: 1n }), "value");
   const otherEpochData = encodeFunctionData({
     abi: RESOLVE_ABI,
-    functionName: "resolveEpoch",
+    functionName: "commitResolve",
     args: [epoch + 1n],
   });
   await rejectsIntegrity(await signedRecord({ data: otherEpochData }), "data");

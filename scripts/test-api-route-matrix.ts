@@ -400,12 +400,12 @@ function validateDepositsRecovery(result: WorkerResult) {
       assert.match(String(row.logIndex), /^\d+$/, "recovered rows need canonical log identity");
     }
   }
+  assert.equal(result.logCallCount, 1, "only one user's BetPlaced event-family scan may acquire the global recovery slot");
+  assert.equal(result.maxActiveLogCalls, 1, "recovery event-family RPC scans must remain sequential");
+  assert.equal(result.activeLogCalls, 0, "background recovery must settle without orphan RPC calls");
   assert.ok(responseRows.slice(0, 4).every((rows) => rows.length === 0), "slow recovery must stay off the foreground path");
   assert.equal(responseRows[4]?.length, 1, "the admitted user's settled cache must receive its recovered row");
   assert.equal(responseRows[5]?.length, 0, "the other user must not receive another user's in-flight recovery result");
-  assert.equal(result.logCallCount, 4, "only one user's four event-family scans may acquire the global recovery slot");
-  assert.equal(result.maxActiveLogCalls, 1, "recovery event-family RPC scans must remain sequential");
-  assert.equal(result.activeLogCalls, 0, "background recovery must settle without orphan RPC calls");
   const storedRows = asRecord(result.storedRows, "deposits recovery stored rows");
   assert.deepEqual(storedRows.first, [], "public recovery must not persist first-user rows");
   assert.deepEqual(storedRows.second, [], "public recovery must not persist second-user rows");
@@ -414,10 +414,10 @@ function validateDepositsRecovery(result: WorkerResult) {
 
 function assertDepositsGlobalBoundMutantRejected(tempRoot: string) {
   const mutant = runWorker(tempRoot, "deposits-recovery-global-bound-mutant");
-  assert.ok(Number(mutant.logCallCount) > 4, "fault probe must admit both users' recovery scans");
+  assert.ok(Number(mutant.logCallCount) > 1, "fault probe must admit both users' recovery scans");
   assert.throws(
     () => validateDepositsRecovery(mutant),
-    /only one user's four event-family scans may acquire the global recovery slot/,
+    /only one user's BetPlaced event-family scan may acquire the global recovery slot/,
     "per-user/unbounded recovery admission must fail the executable global-bound contract",
   );
 }

@@ -118,7 +118,6 @@ export function runIndexerStorageSummary({
   cwd = process.cwd(),
   env = process.env,
   execPath = process.execPath,
-  platform = process.platform,
   resolveTrustedNpmCliFn = resolveTrustedNpmCli,
   trustedNpmCommandFn = trustedNpmCommand,
   trustedNpmEnvironmentFn = trustedNpmEnvironment,

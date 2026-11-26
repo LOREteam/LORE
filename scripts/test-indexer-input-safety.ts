@@ -199,6 +199,12 @@ const knownUpstreamLimitErrors = [
     }),
     reason: "upstream_range",
   },
+  {
+    error: new Error("RPC Request failed", {
+      cause: { details: "ranges over 100 blocks are not supported on free plan" },
+    }),
+    reason: "upstream_range",
+  },
 ] as const;
 for (const { error, reason } of knownUpstreamLimitErrors) {
   const classified = getIndexerRpcResponseLimitError(error);

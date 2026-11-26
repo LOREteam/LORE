@@ -136,12 +136,12 @@ async function main() {
   try {
     assert.equal(
       depositsRouteSource.match(/buildRecoveredDepositIdentity\([\s\S]*?log\.logIndex,[\s\S]*?\)/g)?.length,
-      4,
+      1,
       "every recovered bet event family must derive identity from its canonical logIndex",
     );
     assert.equal(
       depositsRouteSource.match(/logIndex: identity\.logIndex/g)?.length,
-      4,
+      1,
       "every recovered deposit row must retain canonical logIndex for durable upsert",
     );
     assert.doesNotMatch(
