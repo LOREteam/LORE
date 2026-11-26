@@ -1,6 +1,9 @@
 "use client";
 
+import Link from "next/link";
 import React, { useState, useCallback } from "react";
+import { ACTIVE_TAB_STORAGE_KEY } from "../hooks/useAppShellState";
+import { DEMO_REOPEN_TUTORIAL_EVENT, useDemoMode } from "../hooks/useDemoMode";
 import { APP_CHAIN_NAME, APP_NETWORK } from "../lib/constants";
 import { cn } from "../lib/cn";
 import { UiButton } from "./ui/UiButton";
@@ -60,47 +63,45 @@ const faqData: FAQItem[] = [
   // Jackpots
   {
     category: "Jackpots",
-    q: "How do the Daily and Weekly Jackpots work?",
+    q: "How do the Surge and Grand Jackpots work?",
     a: [
-      "Every round, 2% of the pool accrues into the Daily Jackpot and 3% into the Weekly Jackpot. These pools grow with every single round.",
-      "After each UTC day window opens, eligible resolved rounds can trigger the daily jackpot. When the on-chain check hits, the ENTIRE accumulated daily pool is added to that round's winners on top of the normal 92% reward.",
-      "After each Monday-Sunday UTC week window opens, eligible resolved rounds can trigger the weekly jackpot - same logic, but the weekly pool is typically much larger.",
+      "Every non-empty round allocates 1.50% of fresh stake into the Surge Jackpot and 1.50% into the Grand Jackpot. Both pools grow continuously until won.",
+      "The Surge Jackpot uses a 2-hour window and the Grand Jackpot uses a 24-hour window with on-chain pity guarantees: once a window elapses, eligible resolved rounds with winners can trigger and pay out the ENTIRE accumulated jackpot pool on top of the 94% base reward.",
     ],
   },
   {
     category: "Jackpots",
     q: "When exactly does a jackpot trigger?",
     a: [
-      "The contract checks jackpots only when an epoch is resolved and there is at least one winner on the tile.",
-      "Each resolved epoch gets a deterministic on-chain daily/weekly check derived from public on-chain inputs. In the current V10 release, the winning tile uses the same reviewed entropy formula but no longer depends on the resolver address; jackpot timing still depends on resolve-time block inputs.",
-      "If a jackpot is not awarded yet, the pool simply carries forward and keeps growing until an eligible epoch wins it.",
+      "The contract checks jackpots only when an epoch is resolved and at least one player bet on the winning tile.",
+      "Triggers use the epoch's commit-reveal randomness (derived after the target reveal block via revealResolve). If neither jackpot triggers on a round, both pools keep accumulating for future rounds.",
     ],
   },
   {
     category: "Jackpots",
     q: "Can a jackpot trigger on a round where nobody hit the winning tile?",
-    a: "No. Jackpots only trigger when there is at least one winner on the tile. If nobody bet on the winning tile, the base reward (92%) goes into the rollover pool, and the jackpot pools remain untouched - they keep growing for the next eligible round.",
+    a: "No. Jackpots only trigger when there is at least one winner on the tile. If nobody bet on the winning tile, the base reward (94%) goes into the rollover pool, and the jackpot pools remain untouched - they keep growing for the next eligible round.",
   },
   {
     category: "Jackpots",
-    q: "Can both daily and weekly jackpots trigger on the same round?",
-    a: "Yes! If conditions are met for both, a single round can award both the daily and weekly jackpot at once. This would be a massive payout for that round's winners.",
+    q: "Can both Surge and Grand jackpots trigger on the same round?",
+    a: "Yes! If both jackpot conditions are met on a resolved winning round, both the Surge and Grand jackpots can trigger on that same epoch.",
   },
   {
     category: "Jackpots",
     q: "How should I think about randomness risk?",
     a: [
-      "The current V10 release derives the winning tile from block.prevrandao, the previous blockhash, epoch number, and current pool state. Bets are rejected in the final 2 seconds of the epoch so a normal bet and resolve cannot land in the same epoch-ending window.",
-      "This is auditable pseudo-randomness, not VRF or commit-reveal randomness. Removing the resolver address closes caller-address grinding, but a sequencer still has stronger influence over block inputs and transaction inclusion.",
+      "LineaOreV11 uses two-step commit-reveal resolution: commitResolve locks a future reveal block, and revealResolve finalizes the winning tile using blockhash(revealBlock), block.prevrandao, epoch number, and pool state (with recommitResolve if the 256-block window expires). Bets lock once the round timer ends and commit begins.",
+      "Commit-reveal prevents single-transaction resolve grinding, though it relies on chain blockhashes/sequencer ordering rather than an external VRF oracle.",
     ],
   },
   {
     category: "Jackpots",
     q: "What is the rollover pool?",
     a: [
-      "When nobody bets on the winning tile in a round, the 92% base reward doesn't disappear - it flows into the rollover pool.",
-      "The rollover pool is added in full to the NEXT round's base reward, making it bigger. It is not charged protocol, burn, or jackpot percentages a second time.",
-      "Fresh bets in that next round still fund the daily and weekly jackpots normally.",
+      "When nobody bets on the winning tile in a round, the 94% base reward doesn't disappear - it flows into the rollover pool.",
+      "The rollover pool is added in full to the NEXT round's base reward, making it bigger. It is not charged protocol, Near-Miss, Season XP, or jackpot percentages a second time.",
+      "Fresh bets in that next round still fund the Surge and Grand jackpots normally.",
     ],
   },
 
@@ -128,8 +129,8 @@ const faqData: FAQItem[] = [
     category: "Betting & Strategy",
     q: "What happens to my bet if no one bets on the winning tile?",
     a: [
-      "The 92% base reward rolls over to the next epoch, making the next round's pool bigger. The jackpot accruals (2% + 3%) still go to the jackpot pools as normal.",
-      "Your losing bet is already part of the pool - it feeds winners, jackpots, and rollover. Eventually someone will hit the winning tile and collect.",
+      "The 94% base reward rolls over to the next epoch, making the next round's pool bigger. The jackpot accruals (1.50% Surge + 1.50% Grand) still go to the jackpot pools as normal, and Near-Miss (0.95%) still settles to players on tiles orthogonally adjacent to the winning tile.",
+      "Your losing bet is already part of the pool - it feeds winners, Near-Miss consolation, jackpots, Season XP, and rollover.",
     ],
   },
   {
@@ -141,11 +142,12 @@ const faqData: FAQItem[] = [
     category: "Betting & Strategy",
     q: "What's the fee breakdown on each round?",
     a: [
-      "92% of fresh stake - base reward for winners, plus 100% of any rollover and any triggered jackpot",
-      "2% - accrues to the Daily Jackpot pool",
-      "3% - accrues to the Weekly Jackpot pool",
-      "2% - protocol fee: 0.05% resolver reward, then the remaining 1.95% is split approximately equally between treasury and the Safety Pool",
-      "1% - permanently burned (sent to 0x...dEaD)",
+      "94.00% of fresh stake - base reward for winning-tile players, plus 100% of any rollover and any triggered jackpot",
+      "1.50% - accrues to the Surge Jackpot pool (2-hour window)",
+      "1.50% - accrues to the Grand Jackpot pool (24-hour window)",
+      "0.95% - Near-Miss pool shared among players on tiles orthogonally adjacent to the winning tile",
+      "1.00% - Weekly Season XP Merkle pool distributed via weekly leaderboards",
+      "1.05% - protocol & keeper: 1.00% treasury fee + 0.05% resolver commit/reveal reward (0% token burn)",
     ],
   },
   {
@@ -153,7 +155,7 @@ const faqData: FAQItem[] = [
     q: "Is LORE an investment?",
     a: [
       "No. LORE is an on-chain entertainment game, not an investment product or a promise of profit.",
-      "The rules, pools, rewards, Safety Pool, and one-year unclaimed-funds path are visible on-chain, but outcomes are probabilistic and transaction fees still apply. Play only with funds you are comfortable risking.",
+      "The rules, pools, Near-Miss rewards, Season XP distributions, and bounded recycle paths are visible on-chain, but outcomes are probabilistic and transaction fees still apply. Play only with funds you are comfortable risking.",
     ],
   },
 
@@ -219,7 +221,7 @@ const faqData: FAQItem[] = [
   {
     category: "Wallet & Security",
     q: "Can the developer rug-pull the prize pool?",
-    a: "The contract has no arbitrary admin withdrawal function. Active prize and jackpot accounting cannot be manually drained. Winner rewards and Safety Pool rebates remain claimable for one year; after that deadline, anyone may close the unclaimed remainder, but the contract can send it only to the timelocked fee-recipient address. The code and settlement events are verifiable on-chain.",
+    a: "The contract has no arbitrary admin withdrawal function. Active player rewards, Near-Miss payouts, rollover, and jackpot pools cannot be manually drained. Treasury recipient and epoch-duration changes are behind on-chain timelocks, and unclaimed Season XP budgets recycle back into the shared XP pool after the seasonal claim delay. The code and settlement events are verifiable on-chain.",
   },
   {
     category: "Wallet & Security",
@@ -286,6 +288,13 @@ export const FAQ = React.memo(function FAQ({ initialCategory, initialOpenIndex }
   const initialModel = getFaqPresentationModel(initialCategory, initialOpenIndex);
   const [openIdx, setOpenIdx] = useState<number | null>(initialModel.openIndex);
   const [activeCategory, setActiveCategory] = useState<string>(initialModel.activeCategory);
+  const { demoState, setDemoEnabled } = useDemoMode();
+
+  const handleOpenTutorial = useCallback(() => {
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(new CustomEvent(DEMO_REOPEN_TUTORIAL_EVENT));
+    }
+  }, []);
 
   const toggle = useCallback((i: number) => {
     setOpenIdx((prev) => (prev === i ? null : i));
@@ -309,6 +318,47 @@ export const FAQ = React.memo(function FAQ({ initialCategory, initialOpenIndex }
             <p className="mt-3 text-sm text-gray-500 max-w-md mx-auto">
               Practical answers to real questions. For the full mechanics and lore, see the White Paper.
             </p>
+            <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+              <button
+                type="button"
+                data-testid="faq-tutorial-trigger"
+                onClick={handleOpenTutorial}
+                className="min-h-11 rounded-xl border border-white/10 bg-white/4 px-3.5 py-2 text-xs font-semibold text-gray-200 transition-colors hover:border-violet-400/35 hover:text-white focus-visible:ring-2 focus-visible:ring-violet-400"
+              >
+                3-Step Guide
+              </button>
+              <button
+                type="button"
+                data-testid="faq-demo-toggle"
+                onClick={() => setDemoEnabled(!demoState.enabled)}
+                aria-pressed={demoState.enabled}
+                className={cn(
+                  "min-h-11 rounded-xl border px-3.5 py-2 text-xs font-semibold transition-colors focus-visible:ring-2 focus-visible:ring-cyan-400",
+                  demoState.enabled
+                    ? "border-cyan-400/45 bg-cyan-500/18 text-cyan-100"
+                    : "border-cyan-400/25 bg-cyan-500/10 text-cyan-200 hover:bg-cyan-500/20",
+                )}
+              >
+                {demoState.enabled ? "Exit Demo Mode" : "Try Demo Mode"}
+              </button>
+              {demoState.enabled && (
+                <Link
+                  href="/"
+                  data-testid="faq-demo-hub-link"
+                  onClick={() => {
+                    try {
+                      window.localStorage.setItem(ACTIVE_TAB_STORAGE_KEY, "hub");
+                      window.dispatchEvent(new CustomEvent("lore:open-tab", { detail: "hub" }));
+                    } catch {
+                      // ignore storage errors
+                    }
+                  }}
+                  className="inline-flex min-h-11 items-center rounded-xl border border-emerald-400/35 bg-emerald-500/15 px-3.5 py-2 text-xs font-semibold text-emerald-100 transition-colors hover:bg-emerald-500/25 focus-visible:ring-2 focus-visible:ring-emerald-400"
+                >
+                  Open Hub in Demo &rarr;
+                </Link>
+              )}
+            </div>
           </div>
         </div>
 

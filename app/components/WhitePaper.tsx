@@ -74,23 +74,22 @@ export const WhitePaper = React.memo(function WhitePaper() {
             by the smart contract from public on-chain inputs. If your bet is on the winning tile, you take a proportional share of the entire round&apos;s reward pool.
           </P>
           <P>
-            On top of the base reward, the current live release adds a <B>dual jackpot system</B>: a <Accent>Daily Jackpot</Accent> (2%) and a <Accent>Weekly Jackpot</Accent> (3%).
-            Every round, a portion of the pool accrues into these jackpot reserves. Once per day and once per week, one lucky round
-            triggers the jackpot, and the <B>entire accumulated jackpot pool</B> is added to that round&apos;s winners.
+            On top of the base reward, V11 features a <B>dual pity-guaranteed jackpot system</B>: a <Accent>Surge Jackpot</Accent> (1.50%, 2-hour window) and a <Accent>Grand Jackpot</Accent> (1.50%, 24-hour window).
+            Every active round also funds <Accent>Near-Miss</Accent> consolation (0.95% for orthogonal neighbor tiles) and the <Accent>Weekly Season XP</Accent> pool (1.00%).
           </P>
           <P>
-            Every bet, every payout, every jackpot trigger, and every winner selection is verifiable on-chain.
-            The repository is currently tested on Linea Sepolia while the UI and docs are prepared for a mainnet deployment.
+            Every bet, payout, Near-Miss credit, jackpot trigger, and commit-reveal winner selection is verifiable on-chain.
+            The repository is currently running on Linea Sepolia while the UI and docs prepare for mainnet deployment.
           </P>
-          <InfoBox emoji="🎲" title="How Randomness Is Generated">
-            The current winner entropy formula is computed on-chain from:
-            <Code>keccak256(block.prevrandao, blockhash(block.number - 1), epoch, totalPoolWithRollover, dailyJackpotPool, weeklyJackpotPool) % 25 + 1</Code>.
+          <InfoBox emoji="🎲" title="How Randomness Is Generated (Commit-Reveal)">
+            V11 resolves each finished round in two steps (<Code>commitResolve</Code> -&gt; <Code>revealResolve</Code>) anchored to a future reveal block:
+            <Code>keccak256(blockhash(revealBlock), block.prevrandao, epoch, totalPool, nearMissPool)</Code>.
             <br /><br />
-            Each epoch is resolved atomically in a single transaction once its timer ends. Bets are rejected in the final 2 seconds of the epoch, so a normal bet and resolve cannot land in the same epoch-ending window. The hardened source removes <Code>msg.sender</Code> from winner entropy to prevent caller-address grinding, but this is still not VRF-grade randomness.
+            Once the round ends and <Code>commitResolve</Code> runs, betting locks and the contract waits <Code>REVEAL_DELAY_BLOCKS</Code> before <Code>revealResolve</Code> derives tile 1–25 (with <Code>recommitResolve</Code> fallback if the 256-block window expires). This prevents single-tx resolve grinding, though it still uses chain blockhashes rather than an external VRF oracle.
           </InfoBox>
           <InfoBox emoji="⛏" title="Core Idea">
-            Place your LINEA tokens on tiles you believe will win. The more you stake on a winning tile, the bigger your share of the prize pool.
-            And if you&apos;re in the right round at the right time, you might take home the <Accent>jackpot</Accent> too.
+            Place your LINEA tokens on tiles you believe will win. The more you stake on a winning tile, the bigger your share of the prize pool — and orthogonal neighbors receive Near-Miss consolation.
+            And if you&apos;re in a winning jackpot round, you share the accumulated <Accent>Surge</Accent> or <Accent>Grand</Accent> pool too.
           </InfoBox>
         </Section>
 
@@ -99,12 +98,12 @@ export const WhitePaper = React.memo(function WhitePaper() {
         <Section id="how" badge="02" title="How It Works" icon={GearIcon} delay={0.05}>
           <Timeline items={[
             { step: "1", title: "Epoch Starts", desc: "A new round begins with a fresh 5×5 grid. The countdown timer starts." },
-            { step: "2", title: "Place Bets", desc: "Select one or more tiles and stake LINEA tokens. Each tile accumulates its own pool from all players." },
-            { step: "3", title: "Epoch Ends", desc: "When the timer reaches zero, no more bets are accepted. The smart contract resolves the epoch." },
-            { step: "4", title: "Winner Revealed", desc: "The contract resolves the epoch in one transaction and maps the on-chain entropy hash to tile 1–25." },
-            { step: "5", title: "Fees Split", desc: "Fresh stake is split: 92% to winners, 2% to daily jackpot, 3% to weekly jackpot, 2% protocol fee, and 1% burn. A 0.05% resolver reward comes from the protocol fee; the remainder is split between treasury and Safety Pool." },
-            { step: "6", title: "Jackpot Check", desc: "If there is at least one winner, the contract runs daily/weekly checks at resolve time. On trigger, the full jackpot pool is added to this epoch." },
-            { step: "7", title: "Claim Rewards", desc: "Winners claim their share from the Rewards panel. If no one hit the winning tile, the base reward rolls into the next round and the jackpot pools keep growing." },
+            { step: "2", title: "Place Bets", desc: "Select one or more tiles and stake LINEA tokens via epoch-bound bitmap or array calls." },
+            { step: "3", title: "Commit Resolve", desc: "When the timer reaches zero, betting closes and commitResolve locks a future reveal block (empty rounds skip straight ahead in 1 tx)." },
+            { step: "4", title: "Winner Revealed", desc: "After the reveal delay passes, revealResolve reads blockhash(revealBlock) to determine winning tile 1–25." },
+            { step: "5", title: "Fees Split (Variant B)", desc: "Fresh stake is split: 94.00% to winners, 1.50% Surge Jackpot, 1.50% Grand Jackpot, 0.95% Near-Miss orthogonal neighbors, 1.00% Season XP Merkle pool, 1.00% treasury, and 0.05% resolver." },
+            { step: "6", title: "Jackpot Check", desc: "If there is at least one winner, the contract evaluates Surge (2h) and Grand (24h) jackpot triggers. On trigger, the full jackpot pool is added to this epoch." },
+            { step: "7", title: "Claim or Reinvest", desc: "Winners claim winning + Near-Miss rewards together via claimAll() or compound directly into the live round via reinvestBetsBitmapForEpoch()." },
           ]} />
         </Section>
 
@@ -114,30 +113,27 @@ export const WhitePaper = React.memo(function WhitePaper() {
           <P>
             LORE uses the <Accent>LINEA token</Accent> for all in-game operations.
             Fresh stake in each non-empty round is split as follows. Rollover from previous no-winner rounds is added
-            to the next base reward without being charged the percentages again:
+            to the next base reward without being charged percentages again:
           </P>
           <Grid2>
-            <StatCard label="Winners" value="92%" sub="of fresh stake, plus 100% of rollover" color="emerald" />
-            <StatCard label="Daily Jackpot" value="2%" sub="accrues every round, triggers once/day" color="amber" />
-            <StatCard label="Weekly Jackpot" value="3%" sub="accrues every round, triggers once/week" color="sky" />
-            <StatCard label="Protocol + Burn" value="3%" sub="2% protocol fee, including resolver and Safety Pool; 1% burn" color="violet" />
+            <StatCard label="Winners" value="94.00%" sub="of fresh stake, plus 100% of rollover" color="emerald" />
+            <StatCard label="Surge + Grand Jackpots" value="3.00%" sub="1.50% Surge (2h) + 1.50% Grand (24h)" color="amber" />
+            <StatCard label="Near-Miss + Season XP" value="1.95%" sub="0.95% orthogonal Near-Miss + 1.00% Weekly XP" color="sky" />
+            <StatCard label="Treasury + Resolver" value="1.05%" sub="1.00% timelocked treasury + 0.05% resolver (0% burn)" color="violet" />
           </Grid2>
-          <InfoBox emoji="🎰" title="Dual Jackpot System">
-            Every round, 2% feeds the <Accent>Daily Jackpot</Accent> pool and 3% feeds the <Accent>Weekly Jackpot</Accent> pool.
+          <InfoBox emoji="🎰" title="Dual Pity-Guaranteed Jackpot System">
+            Every round, 1.50% feeds the <Accent>Surge Jackpot</Accent> pool and 1.50% feeds the <Accent>Grand Jackpot</Accent> pool.
             These pools accumulate across all rounds until a jackpot triggers.
             <br /><br />
-            <B>Daily Jackpot</B> - after each calendar day window opens (UTC), eligible resolved rounds with winners can trigger the daily jackpot.
-            The <B>entire accumulated daily pool</B> is added to that round&apos;s reward, on top of the normal 92%.
+            <B>Surge Jackpot</B> - operates on a 2-hour window (<Code>SURGE_INTERVAL</Code>) with a pity guarantee: once elapsed, the first eligible resolved round with winners awards the <B>entire accumulated Surge pool</B> on top of the 94% base reward.
             <br /><br />
-            <B>Weekly Jackpot</B> - after each Monday-based week window opens, eligible resolved rounds can trigger the weekly jackpot.
-            Same logic: the entire weekly pool goes to that round&apos;s winning-tile holders.
+            <B>Grand Jackpot</B> - operates on a 24-hour window (<Code>GRAND_INTERVAL</Code>) with the same pity guarantee logic for the larger Grand pool.
             <br /><br />
-            If nobody bet on the winning tile in a round, the base reward (92%) goes back into the <Accent>rollover pool</Accent>, and jackpot pools keep growing - no jackpot can trigger without a real winner.
-            This means jackpots can only get <B>bigger</B> over time.
+            If nobody bet on the winning tile in a round, the base reward (94%) goes into the <Accent>rollover pool</Accent>, and jackpot pools keep growing - no jackpot can trigger without a real winner.
           </InfoBox>
-          <InfoBox emoji="🔥" title="Burn & Safety Pool Fee">
-            1% of every round is sent permanently to <Code>0x...dEaD</Code>, removing those tokens from circulation without changing the token contract&apos;s reported total supply.
-            2% goes to protocol accounting: 0.05% rewards the resolver, then the remaining 1.95% is split approximately equally between treasury and the Safety Pool.
+          <InfoBox emoji="🤝" title="Near-Miss, Season XP & Protocol Fee">
+            0.95% of fresh stake funds the round&apos;s <B>Near-Miss pool</B>, divided proportionally among players on tiles orthogonally adjacent (up/down/left/right) to the winning tile (if none hit adjacent tiles, it rolls over).
+            1.00% feeds the <B>Weekly Season XP Merkle pool</B> (<Code>xpMerklePool</Code>), 1.00% accrues to the timelocked treasury recipient, and 0.05% rewards the resolver who executes commit and reveal. There is 0% token burn.
           </InfoBox>
           <P>
             No one can print new tokens, freeze transfers, or blacklist your wallet - the token is simple and predictable.
@@ -188,28 +184,19 @@ export const WhitePaper = React.memo(function WhitePaper() {
 
         <Divider />
 
-        <Section id="rebate" badge="06" title="Safety Pool" icon={RefIcon} delay={0.25}>
+        <Section id="rebate" badge="06" title="Near-Miss & Season XP" icon={RefIcon} delay={0.25}>
           <P>
-            The current game uses an on-chain <Accent>Safety Pool</Accent>. A portion of every epoch is reserved
-            for players who participated in that round but missed the winning tile.
+            V11 replaces the legacy Safety Pool with <Accent>Near-Miss</Accent> consolation rewards on adjacent tiles plus a weekly <Accent>Season XP Merkle Pool</Accent>.
           </P>
           <Grid2>
-            <FeatureCard icon="⛏" title="Missed Tile Cover" desc="Only players with zero bet on the winning tile are eligible for that epoch's Safety Pool." />
-            <FeatureCard icon="📊" title="Volume Based" desc="The Safety Pool is split proportionally across eligible losing-player volume." />
-            <FeatureCard icon="💰" title="0.975% Safety Pool" desc="After the 0.05% resolver reward, half of the remaining protocol fee is reserved for eligible players." />
-            <FeatureCard icon="🏦" title="One-Year Claim Window" desc="Safety Pool payouts can be claimed individually or in batches for one year after resolution." />
+            <FeatureCard icon="🧭" title="Orthogonal Near-Miss" desc="Up/down/left/right neighbors of the winning tile on the 5×5 grid share 0.95% of fresh stake." />
+            <FeatureCard icon="📊" title="Proportional Split" desc="Near-Miss payouts split proportionally across your stake on adjacent neighbor tiles." />
+            <FeatureCard icon="🏆" title="1.00% Weekly Season XP" desc="Active play builds Season XP; weekly Merkle roots unlock extra pool claims via claimSeasonReward()." />
+            <FeatureCard icon="⚡" title="Unified ClaimAll" desc="Claim both winning-tile rewards and Near-Miss payouts together in one transaction." />
           </Grid2>
-          <InfoBox emoji="🤝" title="How Safety Pool Works">
-            Each non-empty round sends 2% of fresh stake to protocol accounting. The resolver receives 0.05%; the remaining
-            1.95% is split approximately equally between treasury and the epoch Safety Pool, with integer rounding assigned
-            by the contract. After the epoch resolves, players who had no bet on the winning tile can claim
-            in proportion to their eligible losing volume. If you hit the winning tile with any amount, you are not eligible
-            for that epoch&apos;s Safety Pool.
+          <InfoBox emoji="🤝" title="How Near-Miss & Season XP Work">
+            In every non-empty round, 0.95% goes into the epoch&apos;s Near-Miss pool for orthogonally adjacent tiles (rolling over if nobody bet on an adjacent tile), while 1.00% accrues into <Code>xpMerklePool</Code>. Winning rewards and Near-Miss shares are claimed together via <Code>claimAll()</Code> or compounded with <Code>reinvestBetsBitmapForEpoch()</Code>.
           </InfoBox>
-          <P>
-            To collect it, go to the <Accent>Safety Pool</Accent> tab. The UI shows your pending Safety Pool balance,
-            claimable epochs, and recent rows where missed rounds created a consolation payout.
-          </P>
         </Section>
 
         <Divider />
@@ -246,7 +233,7 @@ export const WhitePaper = React.memo(function WhitePaper() {
             <ContractCard
               name="Game Contract (configured deployment)"
               address={shortenAddress(CONTRACT_ADDRESS)}
-              functions={["placeBet()", "placeBatchBets()", "placeBatchBetsSameAmount()", "placeBatchBetsBitmap()", "placeBatchBetsBitmapForEpoch()", "claimReward()", "resolveEpoch()", "claimEpochRebate()", "claimEpochsRebate()", "flushProtocolFees()", "getJackpotInfo()", "getRebateSummary()"]}
+              functions={["placeBatchBetsBitmapForEpoch()", "placeBatchBetsForEpoch()", "reinvestBetsBitmapForEpoch()", "commitResolve()", "revealResolve()", "recommitResolve()", "claimAll()", "getClaimableSummary()", "claimTreasury()", "claimResolverRewards()"]}
             />
             <ContractCard
               name="LINEA Token"
@@ -258,22 +245,20 @@ export const WhitePaper = React.memo(function WhitePaper() {
             Key contract features:
           </P>
           <ul className="space-y-2 mb-6 ml-1">
-            <Li emoji="🎲">Transparent on-chain winner entropy: <Code>keccak256(block.prevrandao, blockhash(block.number - 1), epoch, totalPoolWithRollover, dailyJackpotPool, weeklyJackpotPool) % 25 + 1</Code></Li>
+            <Li emoji="🎲">Two-step commit-reveal randomness: <Code>keccak256(blockhash(revealBlock), block.prevrandao, epoch, totalPool, nearMissPool) % 25 + 1</Code></Li>
             <Li emoji="🔒">
-              No arbitrary owner withdrawal of active player rewards or jackpot balances. Funds move only through explicit
-              reward, Safety Pool, resolver reward, protocol-fee, and one-year dust-settlement paths.
+              No arbitrary owner withdrawal of player rewards, Near-Miss pools, rollover, or jackpot balances. Treasury and epoch-duration changes use timelocks, and expired unclaimed Season XP budgets recycle strictly back into <Code>xpMerklePool</Code>.
             </Li>
-            <Li emoji="📊"><Code>getTileData()</Code> returns all 25 stake totals; canonical bet events provide exact unique-player counts</Li>
-            <Li emoji="⏰">Epoch end times enforced on-chain - no bets after the deadline</Li>
-            <Li emoji="🎰">Daily/weekly jackpot checks are on-chain and based on elapsed UTC day/week windows at resolve time</Li>
-            <Li emoji="♻️">Rollover: if nobody hit the winning tile, the 92% base reward flows into the <Code>rolloverPool</Code>, inflating the next round</Li>
+            <Li emoji="📊"><Code>getTileData()</Code> returns all 25 stake totals and unique-user counts</Li>
+            <Li emoji="⏰">Epoch-bound bet selectors (<Code>placeBatchBetsBitmapForEpoch</Code>) and resolve commit locks prevent stale-epoch bets</Li>
+            <Li emoji="🎰">Surge (2h) and Grand (24h) jackpot triggers with on-chain pity guarantees at reveal time</Li>
+            <Li emoji="♻️">Rollover: if nobody hit the winning tile, the 94% base reward flows into <Code>rolloverPool</Code>, inflating the next round</Li>
             <Li emoji="🛡">Reentrancy protection on all state-changing functions; SafeERC20 for all token transfers</Li>
-            <Li emoji="📅">Weekly jackpot uses Monday-based weeks (Monday 00:00 UTC start) via <Code>MONDAY_OFFSET</Code></Li>
+            <Li emoji="🏆">Weekly Season XP rewards verified on-chain via OpenZeppelin Merkle proofs (<Code>claimSeasonReward</Code>)</Li>
           </ul>
-          <InfoBox emoji="🔍" title="Transparent On-Chain Entropy">
-            The winner tile and jackpot trigger checks are computed inside the smart contract using public on-chain data.
-            This is auditable pseudo-randomness, not VRF or commit-reveal randomness. Removing the resolver address closes caller-address grinding, but a sequencer still has stronger influence over block inputs and transaction inclusion.
-            Mainnet launch should include explicit operator acceptance of this model; future hardening such as VRF or commit-reveal remains a separate protocol upgrade decision.
+          <InfoBox emoji="🔍" title="Transparent Commit-Reveal Entropy">
+            V11 resolves winning tiles and jackpot checks using two-step commit-reveal anchored to a future reveal block (<Code>commitResolve</Code> -&gt; <Code>revealResolve</Code>).
+            This closes single-transaction resolve grinding, though it relies on chain blockhashes/sequencer ordering rather than an external VRF oracle; future VRF hardening remains a separate protocol decision.
           </InfoBox>
         </Section>
 
@@ -285,13 +270,13 @@ export const WhitePaper = React.memo(function WhitePaper() {
           </P>
           <FormulaBlock />
           <P>
-            The <Accent>rewardPool</Accent> = 92% of fresh stake plus the full rollover from previous no-winner rounds.
-            If a jackpot triggers on your round, the entire accumulated jackpot pool is <B>added on top</B>.
+            The <Accent>rewardPool</Accent> = 94% of fresh stake plus the full rollover from previous no-winner rounds.
+            If a jackpot triggers on your round, the entire accumulated Surge or Grand jackpot pool is <B>added on top</B>.
           </P>
           <P>
             Example: the pool is <Accent>100 LINEA</Accent>, you bet <Accent>10 LINEA</Accent> on the winning tile,
-            and the total staked on that tile is <Accent>40 LINEA</Accent>. Base reward: <Code>92 × 10 / 40 = 23 LINEA</Code>.
-            If the daily jackpot of <Accent>50 LINEA</Accent> triggers on this round, you also get <Code>50 × 10 / 40 = 12.5 LINEA</Code> extra – total <B>35.5 LINEA</B>.
+            and the total staked on that tile is <Accent>40 LINEA</Accent>. Base reward: <Code>94 × 10 / 40 = 23.5 LINEA</Code>.
+            If the Surge jackpot of <Accent>50 LINEA</Accent> triggers on this round, you also get <Code>50 × 10 / 40 = 12.5 LINEA</Code> extra – total <B>36 LINEA</B>.
           </P>
           <InfoBox emoji="📈" title="Strategy Tips">
             With 25 tiles and uniform betting, each tile has a ~4% chance of winning.
@@ -358,11 +343,11 @@ export const WhitePaper = React.memo(function WhitePaper() {
 
         <Section id="tech" badge="13" title="Tech Stack" icon={CodeIcon} delay={0.6}>
           <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-            <TechBadge name="Next.js 15" color="white" />
+            <TechBadge name="Next.js 16" color="white" />
             <TechBadge name="React 19" color="sky" />
             <TechBadge name="TypeScript" color="blue" />
             <TechBadge name="Tailwind CSS" color="cyan" />
-            <TechBadge name="Wagmi v2" color="violet" />
+            <TechBadge name="Wagmi v3" color="violet" />
             <TechBadge name="Viem" color="emerald" />
             <TechBadge name="Privy SDK" color="purple" />
             <TechBadge name="Solidity" color="amber" />
@@ -388,8 +373,8 @@ export const WhitePaper = React.memo(function WhitePaper() {
           <InfoBox emoji="⚖" title="Play on your terms">
             Use only funds you are comfortable risking, keep enough ETH for network fees, and review every wallet
             action before confirming it. By playing, you confirm that you meet the age and legal requirements that
-            apply in your jurisdiction. Rewards and Safety Pool rebates remain claimable for one year after a round
-            resolves; any unclaimed remainder may then be settled to the timelocked fee recipient. LORE is an
+            apply in your jurisdiction. Rewards and Near-Miss payouts remain claimable via <Code>claimAll()</Code>, while
+            expired Season XP Merkle budgets recycle strictly back to the shared <Code>xpMerklePool</Code>. LORE is an
             entertainment product, not an investment or a promise of profit.
           </InfoBox>
           <P>
@@ -435,7 +420,7 @@ function Hero() {
           <div className="w-px h-8 bg-white/10" />
           <Stat label="Grid" value="5 × 5" />
           <div className="w-px h-8 bg-white/10" />
-          <Stat label="Winners" value="92%" sub="+ jackpot bonuses" />
+          <Stat label="Winners" value="94%" sub="+ Near-Miss & jackpots" />
         </div>
       </div>
     </div>
@@ -679,16 +664,16 @@ function FormulaBlock() {
           <span className="block text-center text-amber-400 pt-0.5 text-base">tileTotal</span>
         </span>
       </div>
-      <div className="text-[10px] text-gray-500 mt-3">rewardPool = base reward (92% of fresh pool + rollover) + dailyJackpot (if triggered) + weeklyJackpot (if triggered)</div>
+      <div className="text-[10px] text-gray-500 mt-3">rewardPool = base reward (94% of fresh pool + rollover) + surgeJackpot (if triggered) + grandJackpot (if triggered)</div>
     </UiPanel>
   );
 }
 
 function RoadmapTimeline() {
   const phases = [
-    { phase: "Phase 1", status: "live", title: "Core Game", items: ["5×5 mining grid", "Manual betting", "Reward claiming", "Analytics module"] },
-    { phase: "Phase 2", status: "live", title: "Auto-Miner & Safety Pool", items: ["Automated betting bot", "Privy embedded wallet", "Safety Pool consolation system", "Session persistence"] },
-    { phase: "Phase 3", status: "live", title: "Jackpots & Leaderboards", items: ["Daily Jackpot (2%)", "Weekly Jackpot (3%)", "Rollover pool", "Leaderboard system", "Achievements"] },
+    { phase: "Phase 1", status: "live", title: "Core Game", items: ["5×5 mining grid", "Manual & epoch-bound betting", "Reward claiming & Reinvest", "Analytics module"] },
+    { phase: "Phase 2", status: "live", title: "Auto-Miner & Near-Miss", items: ["Automated betting bot", "Privy embedded wallet", "0.95% orthogonal Near-Miss consolation", "Session persistence"] },
+    { phase: "Phase 3", status: "live", title: "Surge/Grand & Season XP", items: ["Surge (1.5%, 2h) & Grand (1.5%, 24h) Jackpots", "Commit-reveal randomness", "Weekly Season XP Merkle pool (1%)", "Leaderboards & Achievements"] },
     { phase: "Phase 4", status: "next", title: "Mainnet Hardening", items: ["Final mainnet contract config", "Resolver monitoring", "Mobile QA", "Public API for stats"] },
   ];
 

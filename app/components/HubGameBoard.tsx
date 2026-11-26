@@ -27,6 +27,7 @@ interface HubGameBoardProps {
   gridDisplayEpoch: string | null;
   coldBootDefaults: boolean;
   liveStateReady: boolean;
+  betPerTile?: number;
   tileViewData: TileViewRow[];
   gridSelectedTiles: number[];
   winningTileId: number | null;
@@ -165,6 +166,7 @@ export const HubGameBoard = React.memo(function HubGameBoard({
   gridDisplayEpoch,
   coldBootDefaults,
   liveStateReady,
+  betPerTile = 10,
   tileViewData,
   gridSelectedTiles,
   winningTileId,
@@ -237,12 +239,13 @@ export const HubGameBoard = React.memo(function HubGameBoard({
   const onboarding = getOnboardingState({ walletAddress, walletConnected, formattedBalance, formattedEthBalance, lowEthBalance });
   const onboardingComplete = Object.values(onboarding).every(Boolean);
   const onboardingAction = getOnboardingNextAction({ onboarding, walletCta: rewardsWalletCta });
-  const nextOnboardingIndex = Object.values(onboarding).findIndex((complete) => !complete);
+
   return (
     <div className="gameplay-board-zone min-[900px]:col-span-9 flex min-w-0 flex-col gap-1.5">
       <MiningGrid
         coldBootDefaults={coldBootDefaults}
         liveStateReady={liveStateReady}
+        betPerTile={betPerTile}
         tileViewData={tileViewData}
         selectedTiles={gridSelectedTiles}
         winningTileId={winningTileId}
@@ -272,43 +275,56 @@ export const HubGameBoard = React.memo(function HubGameBoard({
         reducedMotion={reducedMotion}
       />
 
-      {!onboardingComplete && (
-        <section aria-label="Getting started checklist" className="rounded-xl border border-sky-300/22 bg-sky-400/7 p-3">
-          <div className="flex items-baseline justify-between gap-3">
-            <h2 className="text-sm font-black uppercase tracking-[0.12em] text-sky-100">Getting started</h2>
-            <span className="text-xs font-semibold text-sky-200/80">
-              {Object.values(onboarding).filter(Boolean).length}/5 complete
-            </span>
-          </div>
-          <ol className="mt-3 grid gap-2 text-sm sm:grid-cols-2 lg:grid-cols-5">
-            <OnboardingStep complete={onboarding.wallet} current={nextOnboardingIndex === 0} label="Create wallet" detail={onboarding.wallet ? "Ready" : "Log in to create your LORE wallet"} />
-            <OnboardingStep complete={onboarding.backup} current={nextOnboardingIndex === 1} label="Back up key" detail={onboarding.backup ? "Saved" : "Export the private key before funding"} />
-            <OnboardingStep complete={onboarding.eth} current={nextOnboardingIndex === 2} label="Add ETH" detail={onboarding.eth ? "Gas ready" : !hasKnownFormattedBalance(formattedEthBalance) ? "ETH balance unavailable — check Wallet Settings" : "Fund ETH for gas"} />
-            <OnboardingStep complete={onboarding.linea} current={nextOnboardingIndex === 3} label="Add LINEA" detail={onboarding.linea ? "Balance detected" : "Fund LINEA for a stake"} />
-            <OnboardingStep complete={onboarding.firstBet} current={nextOnboardingIndex === 4} label="First bet" detail={onboarding.firstBet ? "Confirmed on-chain" : "Choose tiles and confirm a bet"} />
-          </ol>
-          {onboardingAction && (
-            <UiButton
-              onClick={() => {
-                if (onboardingAction.kind === "login") {
-                  requestWalletLogin();
-                } else if (onboardingAction.kind === "create") {
-                  void onCreateEmbeddedWallet();
-                } else if (onboardingAction.kind === "settings") {
-                  onOpenWalletSettings();
-                } else {
-                  document.getElementById("bet-panel")?.scrollIntoView({ behavior: "smooth", block: "center" });
-                }
-              }}
-              variant="primary"
-              size="sm"
-              className="mt-3 min-h-11 px-3"
-            >
-              {onboardingAction.label}
-            </UiButton>
-          )}
-        </section>
-      )}
+      {!onboardingComplete && (() => {
+        const doneCount = Object.values(onboarding).filter(Boolean).length;
+        const incompleteSteps = [
+          { key: "wallet" as const, label: "Create wallet", detail: onboarding.wallet ? "Ready" : "Log in to create your LORE wallet" },
+          { key: "backup" as const, label: "Back up key", detail: onboarding.backup ? "Saved" : "Export the private key before funding" },
+          { key: "eth" as const, label: "Add ETH", detail: onboarding.eth ? "Gas ready" : !hasKnownFormattedBalance(formattedEthBalance) ? "ETH balance unavailable — check Wallet Settings" : "Fund ETH for gas" },
+          { key: "linea" as const, label: "Add LINEA", detail: onboarding.linea ? "Balance detected" : "Fund LINEA for a stake" },
+          { key: "firstBet" as const, label: "First bet", detail: onboarding.firstBet ? "Confirmed on-chain" : "Choose tiles and confirm a bet" },
+        ].filter((s) => !onboarding[s.key]);
+        return (
+          <section aria-label="Getting started checklist" className="rounded-xl border border-sky-300/25 bg-[#090d1a]/82 px-3 py-1.5 backdrop-blur-md">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-baseline gap-2">
+                <h2 className="text-[11px] font-black uppercase tracking-[0.12em] text-sky-100 sm:text-xs">Getting started</h2>
+                <span className="text-[10px] font-semibold text-sky-200/70">{doneCount}/5</span>
+                <div className="hidden items-center gap-0.5 sm:flex">{Array.from({ length: 5 }, (_, i) => <span key={i} className={`h-1 w-3 rounded-full ${i < doneCount ? "bg-emerald-400/70" : "bg-white/12"}`} />)}</div>
+              </div>
+              {onboardingAction && (
+                <UiButton
+                  onClick={() => {
+                    if (onboardingAction.kind === "login") {
+                      requestWalletLogin();
+                    } else if (onboardingAction.kind === "create") {
+                      void onCreateEmbeddedWallet();
+                    } else if (onboardingAction.kind === "settings") {
+                      onOpenWalletSettings();
+                    } else {
+                      document.getElementById("bet-panel")?.scrollIntoView({ behavior: "smooth", block: "center" });
+                    }
+                  }}
+                  variant="primary"
+                  size="xs"
+                  className="min-h-8 shrink-0 px-2.5 text-[11px] max-[899px]:min-h-11"
+                >
+                  {onboardingAction.label}
+                </UiButton>
+              )}
+            </div>
+            {incompleteSteps.length > 0 && (
+              <div className="mt-1 flex flex-wrap gap-1.5">
+                {incompleteSteps.map((s) => (
+                  <span key={s.key} className="inline-flex items-center gap-1 rounded-md border border-white/12 bg-white/8 px-2 py-0.5 text-[10px] font-semibold text-slate-100">
+                    <span className="text-sky-300">→</span> {s.label}
+                  </span>
+                ))}
+              </div>
+            )}
+          </section>
+        );
+      })()}
 
       <section
         aria-label="Unclaimed rewards"
@@ -399,15 +415,4 @@ export function getOnboardingNextAction({
   }
   if (!onboarding.firstBet) return { kind: "bet", label: "Choose tiles and bet" };
   return null;
-}
-
-function OnboardingStep({ complete, current, label, detail }: { complete: boolean; current: boolean; label: string; detail: string }) {
-  return (
-    <li className={`rounded-lg border px-3 py-2 ${complete ? "border-emerald-300/24 bg-emerald-400/8" : "border-white/8 bg-black/14"}`}>
-      <div className={`text-xs font-black uppercase tracking-[0.1em] ${complete ? "text-emerald-200" : "text-slate-100"}`}>
-        {complete ? "Done" : current ? "Next" : "To do"} · {label}
-      </div>
-      <p className="mt-1 text-xs leading-snug text-slate-300">{detail}</p>
-    </li>
-  );
 }

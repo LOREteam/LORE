@@ -135,28 +135,39 @@ export const ChatWindow = React.memo(function ChatWindow({
 
     let frameId = 0;
     const fallbackStyle = {
-      width: "24rem",
-      top: "13.75rem",
+      width: "22rem",
+      height: "min(27rem, calc(100dvh - 11rem))",
       right: "0.75rem",
       bottom: "4.5rem",
     } satisfies React.CSSProperties;
 
     const measureFloatingRect = () => {
-      const walletCard = document.getElementById("header-wallet-card");
       const dock = document.querySelector(".hud-dock");
-      if (!(walletCard instanceof HTMLElement) || !(dock instanceof HTMLElement)) {
+      if (!(dock instanceof HTMLElement)) {
         setDesktopFloatingStyle(fallbackStyle);
         return;
       }
 
-      const walletRect = walletCard.getBoundingClientRect();
       const dockRect = dock.getBoundingClientRect();
-      const dockGapPx = 4;
-      const nextBottom = Math.max(window.innerHeight - dockRect.top + dockGapPx, 0);
+      const betPanel = document.getElementById("bet-panel");
+      const betPanelRect = betPanel instanceof HTMLElement ? betPanel.getBoundingClientRect() : null;
+      const dockGapPx = 8;
+      const nextBottom = Math.max(window.innerHeight - dockRect.top + dockGapPx, 12);
+      const maxAvailableHeight = Math.max(dockRect.top - 24, 280);
+      const targetHeight = betPanelRect && betPanelRect.width > 0
+        ? Math.min(500, Math.max(dockRect.top - betPanelRect.top - dockGapPx, 320), maxAvailableHeight)
+        : Math.min(440, maxAvailableHeight);
+      const targetRight = Math.max(window.innerWidth - dockRect.right, 12);
+      const rightColumnSpan = betPanelRect && betPanelRect.width > 0
+        ? Math.round(dockRect.right - betPanelRect.left)
+        : 0;
+      const targetWidthPx = rightColumnSpan > 0
+        ? Math.min(352, Math.max(rightColumnSpan, 208))
+        : null;
       setDesktopFloatingStyle({
-        top: `${Math.max(walletRect.bottom + 8, 0)}px`,
-        right: `${Math.max(window.innerWidth - walletRect.right, 0)}px`,
-        width: `${walletRect.width}px`,
+        height: `${targetHeight}px`,
+        right: `${targetRight}px`,
+        width: targetWidthPx ? `${targetWidthPx}px` : "clamp(17.5rem, 21vw, 21.5rem)",
         bottom: `${nextBottom}px`,
       });
     };
@@ -168,6 +179,7 @@ export const ChatWindow = React.memo(function ChatWindow({
 
     const walletCard = document.getElementById("header-wallet-card");
     const dock = document.querySelector(".hud-dock");
+    const betPanel = document.getElementById("bet-panel");
     const resizeObserver =
       typeof ResizeObserver === "undefined"
         ? null
@@ -177,6 +189,7 @@ export const ChatWindow = React.memo(function ChatWindow({
 
     if (walletCard instanceof HTMLElement) resizeObserver?.observe(walletCard);
     if (dock instanceof HTMLElement) resizeObserver?.observe(dock);
+    if (betPanel instanceof HTMLElement) resizeObserver?.observe(betPanel);
     measureFloatingRect();
     window.addEventListener("resize", scheduleMeasure);
     return () => {
@@ -290,16 +303,19 @@ export const ChatWindow = React.memo(function ChatWindow({
         variant === "floating"
           ? isDesktopViewport
             ? desktopFloatingStyle ?? {
-                width: "24rem",
-                top: "13.75rem",
-                right: "0.75rem",
+                width: "clamp(17.5rem, 21vw, 21.5rem)",
+                height: "min(27.5rem, calc(100dvh - 11rem))",
+                right: "1rem",
                 bottom: "4.5rem",
               }
             : {
-                width: "min(20rem, calc(100vw - 12.75rem))",
-                height: "min(35.25rem, calc(100dvh - 7.5rem))",
-                right: "max(10.75rem, calc(env(safe-area-inset-right, 0px) + 10.25rem))",
-                bottom: "max(calc(7rem + 1cm), calc(env(safe-area-inset-bottom, 0px) + 6.55rem + 1cm))",
+                left: "0.5rem",
+                right: "0.5rem",
+                width: "auto",
+                maxWidth: "24rem",
+                marginLeft: "auto",
+                height: "min(30rem, calc(100dvh - 10.5rem))",
+                bottom: "max(4.6rem, calc(env(safe-area-inset-bottom, 0px) + 4.45rem))",
               }
           : variant === "embedded" && isDesktopViewport && embeddedDesktopHeight
             ? { height: embeddedDesktopHeight }
@@ -310,7 +326,7 @@ export const ChatWindow = React.memo(function ChatWindow({
         <div className="absolute inset-x-5 top-0 h-px bg-linear-to-r from-transparent via-violet-400/35 to-transparent" />
       </div>
 
-      <div className="relative flex items-center gap-2 border-b border-violet-500/14 px-4 py-2.5">
+      <div className="relative flex items-center gap-2 border-b border-violet-500/14 px-3 py-2">
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-2">
             <span className="text-[1rem] font-semibold tracking-[-0.02em] text-slate-100">Chat</span>
@@ -332,7 +348,7 @@ export const ChatWindow = React.memo(function ChatWindow({
             onClick={handleOpenProfile}
             aria-label="Profile"
             title="Profile"
-            className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl border border-transparent text-slate-500 transition-all duration-200 hover:border-violet-500/20 hover:bg-white/4 hover:text-violet-300"
+            className="flex h-10 w-10 max-[899px]:h-11 max-[899px]:w-11 shrink-0 items-center justify-center rounded-xl border border-transparent text-slate-500 transition-all duration-200 hover:border-violet-500/20 hover:bg-white/4 hover:text-violet-300"
           >
             <svg aria-hidden="true" width="17" height="17" viewBox="0 0 17 17" fill="none">
               <circle cx="8.5" cy="5.5" r="2.9" fill="currentColor" opacity="0.85" />
@@ -350,7 +366,7 @@ export const ChatWindow = React.memo(function ChatWindow({
             onClick={onClose}
             aria-label="Close chat panel"
             title="Close chat"
-            className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl border border-transparent text-slate-500 transition-all duration-200 hover:border-violet-500/20 hover:bg-white/4 hover:text-slate-200"
+            className="flex h-10 w-10 max-[899px]:h-11 max-[899px]:w-11 shrink-0 items-center justify-center rounded-xl border border-transparent text-slate-500 transition-all duration-200 hover:border-violet-500/20 hover:bg-white/4 hover:text-slate-200"
           >
             <svg aria-hidden="true" width="14" height="14" viewBox="0 0 14 14" fill="none">
               <path d="M3 3l8 8M11 3l-8 8" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
@@ -463,7 +479,7 @@ export const ChatWindow = React.memo(function ChatWindow({
               </div>
             )
           ) : (
-            <div className="flex h-11 items-center justify-center rounded-xl border border-dashed border-violet-500/14 bg-[#161627] px-4 text-sm text-slate-500">
+            <div className="flex h-11 items-center justify-center rounded-xl border border-dashed border-violet-500/14 bg-[#161627] px-2.5 text-[12px] whitespace-nowrap text-slate-500">
               Connect wallet to chat
             </div>
           )}

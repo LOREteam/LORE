@@ -99,6 +99,7 @@ export const Sidebar = React.memo(function Sidebar({
   const goHub = createTabHandler("hub");
   const goAnalytics = createTabHandler("analytics");
   const goRebate = createTabHandler("rebate");
+  const goRewards = createTabHandler("rewards");
   const goLeaderboards = createTabHandler("leaderboards");
   const goWhitepaper = createTabHandler("whitepaper");
   const goFaq = createTabHandler("faq");
@@ -137,9 +138,9 @@ export const Sidebar = React.memo(function Sidebar({
       </div>
 
       <div className="relative z-10 flex min-h-0 flex-1 flex-col">
-        <div className="flex items-center gap-2 px-4 pb-1.5 pt-2.5">
+        <div className="flex items-center gap-2 px-4 pb-1 pt-2">
           <div className="relative group">
-            <div className="h-12 w-12 animate-crystal" style={{ transformStyle: "preserve-3d" }}>
+            <div className="h-10 w-10 animate-crystal" style={{ transformStyle: "preserve-3d" }}>
               <Image
                 src="/icon.png"
                 alt="LORE"
@@ -189,7 +190,7 @@ export const Sidebar = React.memo(function Sidebar({
 
         <div className="mx-3.5 h-px bg-linear-to-r from-transparent via-white/8 to-transparent" />
 
-        <nav aria-label="Main navigation" className="mt-1 space-y-1 px-3 pb-2 pt-1.5">
+        <nav aria-label="Main navigation" className="mt-1 space-y-0.5 px-3 pb-1.5 pt-1">
           <NavItem
             active={activeTab === "hub"}
             onClick={goHub}
@@ -210,6 +211,13 @@ export const Sidebar = React.memo(function Sidebar({
             icon="M12 3.75c2.25 1.65 4.75 2.45 7.5 2.45v5.35c0 4.35-2.9 8-7.5 9.2-4.6-1.2-7.5-4.85-7.5-9.2V6.2c2.75 0 5.25-.8 7.5-2.45zM9.25 12.35l1.85 1.85 3.9-4.45"
             label="Safety Pool"
             delay="0.2s"
+          />
+          <NavItem
+            active={activeTab === "rewards"}
+            onClick={goRewards}
+            icon="M11.48 3.499a.562.562 0 011.04 0l2.125 5.111a.563.563 0 00.475.345l5.518.442c.499.04.701.663.321.988l-4.204 3.602a.563.563 0 00-.182.557l1.285 5.385a.562.562 0 01-.84.61l-4.725-2.885a.563.563 0 00-.586 0L6.982 20.54a.562.562 0 01-.84-.61l1.285-5.386a.562.562 0 00-.182-.557l-4.204-3.602a.563.563 0 01.321-.988l5.518-.442a.563.563 0 00.475-.345L11.48 3.5z"
+            label="Rewards & XP"
+            delay="0.22s"
           />
           <NavItem
             active={activeTab === "leaderboards"}
@@ -234,16 +242,16 @@ export const Sidebar = React.memo(function Sidebar({
           />
         </nav>
 
-        <div className="secondary-info-zone mx-4 mt-1 flex min-h-0 flex-1 flex-col gap-2 animate-fade-in" style={{ animationDelay: "0.6s" }}>
-          <div className="h-px bg-linear-to-r from-transparent via-white/6 to-transparent" />
-          <p className="px-1 pt-1 text-slate-500 font-bold uppercase tracking-[0.14em]" style={{ fontSize: "11px" }}>
+        <div className="secondary-info-zone no-scrollbar mx-4 mt-1 flex min-h-0 flex-1 flex-col gap-1.5 overflow-y-auto animate-fade-in" style={{ animationDelay: "0.6s" }}>
+          <div className="h-px shrink-0 bg-linear-to-r from-transparent via-white/6 to-transparent" />
+          <p className="px-1 pt-0.5 text-slate-500 font-bold uppercase tracking-[0.14em]" style={{ fontSize: "10px" }}>
             Protocol Stats
           </p>
 
           <UiPanel
             tone="subtle"
             padding="sm"
-            className="space-y-2.5 border-violet-500/10 bg-linear-to-br from-violet-500/6 to-cyan-500/4"
+            className="shrink-0 space-y-2 border-violet-500/10 bg-linear-to-br from-violet-500/6 to-cyan-500/4"
           >
             <StatRow
               icon="M12 8c-1.657 0-3 .895-3 2s1.343 2 3 2 3 .895 3 2-1.343 2-3 2m0-8c1.11 0 2.08.402 2.599 1M12 8V7m0 1v8m0 0v1m0-1c-1.11 0-2.08-.402-2.599-1M21 12a9 9 0 11-18 0 9 9 0 0118 0z"
@@ -253,11 +261,11 @@ export const Sidebar = React.memo(function Sidebar({
             />
             <div className="h-px bg-white/4" />
             <StatRow
-              icon="M17.657 18.657A8 8 0 016.343 7.343S7 9 9 10c0-2 .5-5 2.986-7C14 5 16.09 5.777 17.656 7.343A7.975 7.975 0 0120 13a7.975 7.975 0 01-2.343 5.657z"
-              label="Total Burn"
-              value={stats ? `${stats.totalBurn} LINEA` : statsStatus === "error" ? "Unavailable" : undefined}
+              icon="M9 12.75L11.25 15 15 9.75M21 12a9 9 0 11-18 0 9 9 0 0118 0z"
+              label="Resolved Rounds"
+              value={stats ? stats.resolvedEpochs.toLocaleString() : statsStatus === "error" ? "Unavailable" : undefined}
               loading={statsLoading && !stats}
-              accent="orange"
+              accent="violet"
             />
             {statsStatus === "stale" && (
               <p role="status" aria-live="polite" className="text-[10px] font-medium leading-snug text-amber-300">
@@ -266,13 +274,13 @@ export const Sidebar = React.memo(function Sidebar({
             )}
           </UiPanel>
 
-          <p className="px-1 pt-1 text-slate-500 font-bold uppercase tracking-[0.14em]" style={{ fontSize: "11px" }}>
+          <p className="px-1 pt-0.5 text-slate-500 font-bold uppercase tracking-[0.14em]" style={{ fontSize: "10px" }}>
             Hot Tiles
           </p>
           <UiPanel
             tone="subtle"
             padding="sm"
-            className="border-violet-500/10 bg-linear-to-br from-violet-500/6 to-cyan-500/4"
+            className="shrink-0 border-violet-500/10 bg-linear-to-br from-violet-500/6 to-cyan-500/4"
           >
             <div className="flex min-w-0 gap-1">
               {renderedHotTiles.map((tile, index) => {
@@ -302,11 +310,11 @@ export const Sidebar = React.memo(function Sidebar({
             </p>
           </UiPanel>
 
-          <div className="mt-1 h-px shrink-0 bg-linear-to-r from-transparent via-white/6 to-transparent" />
+          <div className="mt-0.5 h-px shrink-0 bg-linear-to-r from-transparent via-white/6 to-transparent" />
           <UiPanel
             tone="warning"
             padding="sm"
-            className="flex min-h-0 flex-1 overflow-y-auto border-amber-500/10 bg-linear-to-br from-amber-500/4 to-violet-500/4 p-0"
+            className="shrink-0 border-amber-500/10 bg-linear-to-br from-amber-500/4 to-violet-500/4 p-0"
           >
             <div className="px-1 py-0.5">
               <div className="mb-2.5 flex items-center justify-between gap-1">
@@ -373,7 +381,7 @@ export const Sidebar = React.memo(function Sidebar({
               )}
             </div>
           </UiPanel>
-          <div className="mb-[6mm] flex justify-center gap-1">
+          <div className="mb-1 flex shrink-0 justify-center gap-1 pt-0.5">
             <a
               href="/privacy"
               className="inline-flex min-h-11 items-center rounded-full px-3 py-2 text-[10px] font-bold uppercase tracking-[0.16em] text-slate-600 transition-colors hover:text-violet-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400/70"
@@ -594,14 +602,14 @@ const NavItem = React.memo(function NavItem({
       onClick={onClick}
       aria-current={active ? "page" : undefined}
       className={cn(
-        "group flex w-full items-center gap-3 px-3 py-2 font-semibold transition-all duration-200 animate-slide-up",
+        "group flex w-full items-center gap-3 px-3 py-1.5 font-semibold transition-all duration-200 animate-slide-up",
         uiTokens.radius.sm,
         uiTokens.focusRing,
         active
           ? "bg-violet-500/15 text-violet-400 shadow-sm shadow-violet-500/10"
           : "text-gray-500 hover:bg-white/4 hover:text-gray-300",
       )}
-      style={{ animationDelay: delay, fontSize: 15 }}
+      style={{ animationDelay: delay, fontSize: 14 }}
     >
       <svg
         className={`h-[20px] w-[20px] shrink-0 transition-transform duration-200 ${active ? "" : "group-hover:scale-110"}`}

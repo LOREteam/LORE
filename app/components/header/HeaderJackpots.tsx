@@ -65,7 +65,7 @@ function JackpotCard({
         </div>
         <div className="min-w-0 self-stretch">
           <div className="flex h-full min-w-0 flex-col justify-center">
-            <p className={`truncate text-[6.5px] font-black uppercase leading-none tracking-[0.13em] sm:text-[7px] ${theme.card.labelClass}`}>
+            <p className={`truncate text-[7.5px] font-black uppercase leading-none tracking-[0.12em] sm:text-[8px] ${theme.card.labelClass}`}>
               {theme.cardCaption}
             </p>
             <h3 className={`mt-0.5 truncate text-[11px] font-black uppercase leading-none tracking-[0.05em] sm:text-xs ${theme.card.titleClass}`}>
@@ -74,7 +74,7 @@ function JackpotCard({
             <div className="mt-1 flex min-w-0 items-center gap-1.5">
               <span
                 className={`lore-hud truncate font-black uppercase leading-none ${
-                  isAwardedWindow ? "text-[9px] tracking-[0.08em] sm:text-[10px]" : "text-[8px]"
+                  isAwardedWindow ? "text-[9px] tracking-[0.08em] sm:text-[10px]" : "text-[8px] sm:text-[8.5px]"
                 } ${theme.card.bodyClass}`}
               >
                 {isAwardedWindow ? `Next in ${window.leftLabel}` : window.leftLabel}
@@ -85,7 +85,7 @@ function JackpotCard({
 
         <div className="self-stretch text-right">
           <div className="flex h-full flex-col justify-center">
-            <div className={`text-[6.5px] font-black uppercase leading-none tracking-[0.12em] ${theme.card.labelClass}`}>
+            <div className={`text-[7.5px] font-black uppercase leading-none tracking-[0.12em] sm:text-[8px] ${theme.card.labelClass}`}>
               {metricLabel}
             </div>
             <div
@@ -95,7 +95,7 @@ function JackpotCard({
             >
               {metricValue}
             </div>
-            <div className={`mt-0.5 text-[7px] font-black uppercase leading-none tracking-[0.08em] ${theme.card.subtleClass}`}>
+            <div className={`mt-0.5 text-[7.5px] font-black uppercase leading-none tracking-[0.08em] sm:text-[8px] ${theme.card.subtleClass}`}>
               {metricUnit}
             </div>
           </div>

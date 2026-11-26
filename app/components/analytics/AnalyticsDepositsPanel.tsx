@@ -32,7 +32,6 @@ export const AnalyticsDepositsPanel = React.memo(function AnalyticsDepositsPanel
   deposits,
   depositsError,
   depositsLoading,
-  depositsRefreshing,
   depositsMetadataLoading,
   depositsLastLoadedAt,
   depositReadState,

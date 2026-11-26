@@ -35,7 +35,7 @@ interface FloatingActionsProps {
 export const FloatingActions = React.memo(function FloatingActions({ walletAddress, onChatOpenChange, chatOpen = false }: FloatingActionsProps) {
   return (
     <div
-      className="mobile-hud-chat fixed right-2 z-[200] sm:right-[21px]"
+      className="mobile-hud-chat fixed right-2 z-[200] sm:right-4"
       data-chat-open={chatOpen ? "true" : "false"}
     >
       <div className="hud-dock flex items-center gap-1 rounded-2xl border border-white/8 bg-[#070712]/88 p-1 shadow-[0_12px_34px_rgba(2,6,23,0.4)] backdrop-blur-xl">

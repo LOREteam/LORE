@@ -128,8 +128,6 @@ export function HeaderWalletCard({
   const explorerAddressUrl = getExplorerAddressUrl(embeddedWalletAddress);
   const ethBalancePresentation = getHeaderWalletBalancePresentation("ETH", privyEthBalance, privyEthBalanceStatus);
   const tokenBalancePresentation = getHeaderWalletBalancePresentation("LINEA", privyTokenBalance, privyTokenBalanceStatus);
-  const ethUpdatedAt = formatHeaderWalletBalanceUpdatedAt(privyEthBalanceStatus.updatedAt);
-  const tokenUpdatedAt = formatHeaderWalletBalanceUpdatedAt(privyTokenBalanceStatus.updatedAt);
   const ethBalanceClass = ethBalancePresentation.state === "error"
     ? "font-semibold text-red-100"
     : ethBalancePresentation.state === "unavailable"
@@ -283,11 +281,7 @@ export function HeaderWalletCard({
                 {tokenBalancePresentation.state === "error" && <span className="ml-1 text-[11px] font-bold uppercase tracking-[0.06em] text-red-100">RPC error</span>}
               </span>
             </div>
-            {(ethUpdatedAt || tokenUpdatedAt) && (
-              <p className="text-[11px] font-semibold tracking-[0.04em] text-gray-300" data-balance-last-updated>
-                Last updated: {ethUpdatedAt && `ETH ${ethUpdatedAt}`}{ethUpdatedAt && tokenUpdatedAt && " · "}{tokenUpdatedAt && `LINEA ${tokenUpdatedAt}`}
-              </p>
-            )}
+
           </div>
         </>
       ) : embeddedWalletSyncing ? (

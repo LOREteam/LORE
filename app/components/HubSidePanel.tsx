@@ -27,6 +27,13 @@ interface RunningParams {
   rounds: number;
 }
 
+interface TileViewRow {
+  tileId: number;
+  users: number;
+  poolDisplay: string;
+  hasMyBet: boolean;
+}
+
 interface HubSidePanelProps {
   chatOpen: boolean;
   coldBootDefaults: boolean;
@@ -39,6 +46,7 @@ interface HubSidePanelProps {
   onCreateEmbeddedWallet: () => Promise<void>;
   liveStateReady: boolean;
   readOnlyReason?: string | null;
+  tileViewData?: TileViewRow[];
   gridSelectedTiles: number[];
   selectedTilesCount: number;
   feeEstimate: string | null;
@@ -69,6 +77,7 @@ export const HubSidePanel = React.memo(function HubSidePanel({
   onCreateEmbeddedWallet,
   liveStateReady,
   readOnlyReason = null,
+  tileViewData,
   gridSelectedTiles,
   selectedTilesCount,
   feeEstimate,
@@ -124,64 +133,59 @@ export const HubSidePanel = React.memo(function HubSidePanel({
 
   return (
     <>
-      <div id="bet-panel" className="gameplay-action-rail min-[900px]:col-span-3 min-w-0 flex flex-col gap-1.5">
-        {chatOpen ? (
-          <div id="chat-panel-slot" className="min-h-141 flex-1" />
-        ) : (
-          <>
-            <div className={selectedTilesCount > 0 ? "hidden min-[900px]:block" : undefined}>
-              <ManualBetPanel
-                coldBootDefaults={coldBootDefaults}
-                formattedBalance={formattedBalance}
-                walletAuthenticated={walletAuthenticated}
-                walletConnected={walletConnected}
-                embeddedWalletSyncing={embeddedWalletSyncing}
-                walletSetupCreating={walletSetupCreating}
-                liveStateReady={liveStateReady}
-                readOnlyReason={readOnlyReason}
-                selectedTilesCount={selectedTilesCount}
-                feeEstimate={feeEstimate}
-                feeEstimateUnavailable={feeEstimateUnavailable}
-                isPending={isPending}
-                isRevealing={isRevealing}
-                isAutoMining={isAutoMining}
-                mobileActionDocked
-                manualBetForm={manualBetForm}
-                onMine={handleManualAction}
-                onQuickPickTiles={onQuickPickTiles}
-                onWalletSetup={handleWalletSetup}
-              />
-            </div>
+      <div id="bet-panel" className="gameplay-action-rail min-[900px]:col-span-3 min-[900px]:pb-2 min-w-0 flex flex-col gap-1.5">
+        <div className={selectedTilesCount > 0 ? "hidden min-[900px]:block" : undefined}>
+          <ManualBetPanel
+            coldBootDefaults={coldBootDefaults}
+            formattedBalance={formattedBalance}
+            walletAuthenticated={walletAuthenticated}
+            walletConnected={walletConnected}
+            embeddedWalletSyncing={embeddedWalletSyncing}
+            walletSetupCreating={walletSetupCreating}
+            liveStateReady={liveStateReady}
+            readOnlyReason={readOnlyReason}
+            tileViewData={tileViewData}
+            selectedTilesCount={selectedTilesCount}
+            feeEstimate={feeEstimate}
+            feeEstimateUnavailable={feeEstimateUnavailable}
+            isPending={isPending}
+            isRevealing={isRevealing}
+            isAutoMining={isAutoMining}
+            mobileActionDocked
+            manualBetForm={manualBetForm}
+            onMine={handleManualAction}
+            onQuickPickTiles={onQuickPickTiles}
+            onWalletSetup={handleWalletSetup}
+          />
+        </div>
 
-            <AutoMinerPanel
-              form={autoMinerForm}
-              coldBootDefaults={coldBootDefaults}
-              isAutoMining={isAutoMining}
-              isPending={isPending}
-              isRevealing={isRevealing}
-              liveStateReady={liveStateReady}
-              readOnlyReason={readOnlyReason}
-              autoMinePhase={autoMinePhase}
-              autoMineProgress={autoMineProgress}
-              walletAuthenticated={walletAuthenticated}
-              walletConnected={walletConnected}
-              embeddedWalletSyncing={embeddedWalletSyncing}
-              walletSetupCreating={walletSetupCreating}
-              lowEthForGas={lowEthBalance}
-              mobileActionDocked
-              onToggle={handleAutoAction}
-              onWalletSetup={handleWalletSetup}
-            />
+        <AutoMinerPanel
+          form={autoMinerForm}
+          coldBootDefaults={coldBootDefaults}
+          isAutoMining={isAutoMining}
+          isPending={isPending}
+          isRevealing={isRevealing}
+          liveStateReady={liveStateReady}
+          readOnlyReason={readOnlyReason}
+          autoMinePhase={autoMinePhase}
+          autoMineProgress={autoMineProgress}
+          walletAuthenticated={walletAuthenticated}
+          walletConnected={walletConnected}
+          embeddedWalletSyncing={embeddedWalletSyncing}
+          walletSetupCreating={walletSetupCreating}
+          lowEthForGas={lowEthBalance}
+          mobileActionDocked
+          onToggle={handleAutoAction}
+          onWalletSetup={handleWalletSetup}
+        />
 
-            {walletSetupError && (
-              <p role="alert" className="hidden min-[900px]:block px-1 text-center text-[11px] font-semibold text-red-300">
-                {walletSetupError}
-              </p>
-            )}
-
-            <div className="h-[8.5rem] min-[900px]:hidden" aria-hidden="true" />
-          </>
+        {walletSetupError && (
+          <p role="alert" className="hidden min-[900px]:block px-1 text-center text-[11px] font-semibold text-red-300">
+            {walletSetupError}
+          </p>
         )}
+
+        <div className="h-[8.5rem] min-[900px]:hidden" aria-hidden="true" />
       </div>
 
       <MobileMiningActionBar
@@ -291,7 +295,7 @@ function useVisualViewportKeyboardInset(): number {
 
 function compactManualActionLabel(label: string): string {
   if (label.startsWith("BET ON ")) return "MANUAL BET";
-  if (label === "LOGIN TO BET") return "LOGIN";
+  if (label === "LOGIN TO BET") return "LOGIN · BET";
   if (label === "BET PENDING") return "PENDING";
   if (label === "BETTING PAUSED") return "PAUSED";
   if (label === "CREATING WALLET...") return "CREATING...";
@@ -300,7 +304,7 @@ function compactManualActionLabel(label: string): string {
 
 function compactAutoActionLabel(label: string): string {
   if (label === "START BOT") return "AUTO-MINER";
-  if (label === "LOGIN TO START") return "LOGIN";
+  if (label === "LOGIN TO START") return "LOGIN · BOT";
   if (label === "TX PENDING") return "PENDING";
   if (label === "BETTING PAUSED") return "PAUSED";
   if (label === "CREATING WALLET...") return "CREATING...";
@@ -398,7 +402,7 @@ function MobileMiningActionBar({
   return (
     <div
       data-testid="mobile-mining-action-bar"
-      className="mobile-mine-action fixed left-2 right-16 z-[190] min-[900px]:hidden sm:left-4 sm:right-[5.25rem]"
+      className="mobile-mine-action fixed left-2 right-2 z-[190] min-[900px]:hidden sm:left-4 sm:right-4"
       style={keyboardInset > 0
         ? { bottom: `calc(${keyboardInset}px + max(0.55rem, env(safe-area-inset-bottom)))` }
         : undefined}

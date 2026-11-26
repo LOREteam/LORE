@@ -3,6 +3,7 @@
 import React, { useMemo } from "react";
 import type { DepositEntry, DepositReadState } from "../hooks/useDepositHistory";
 import type { JackpotHistoryEntry } from "../hooks/useJackpotHistory";
+import type { WalletTransfersSummary } from "../hooks/useWalletTransfers";
 import { useAnalyticsRuntime } from "../hooks/useAnalyticsRuntime";
 import { AnalyticsAchievementsPanel } from "./analytics/AnalyticsAchievementsPanel";
 import { AnalyticsDepositsPanel } from "./analytics/AnalyticsDepositsPanel";
@@ -37,6 +38,9 @@ interface AnalyticsProps {
   jackpotHistoryLoading: boolean;
   jackpotHistoryError: string | null;
   onRefreshJackpotHistory: () => void;
+  walletTransfers?: WalletTransfersSummary | null;
+  walletTransfersLoading?: boolean;
+  onLoadWalletTransfers?: () => void;
 }
 
 export const Analytics = React.memo(function Analytics({
@@ -58,6 +62,9 @@ export const Analytics = React.memo(function Analytics({
   jackpotHistoryLoading,
   jackpotHistoryError,
   onRefreshJackpotHistory,
+  walletTransfers = null,
+  walletTransfersLoading = false,
+  onLoadWalletTransfers,
 }: AnalyticsProps) {
   // Cross-reference jackpot history with deposits so that jackpot badges
   // display correctly even when the /api/epochs cache has stale flags.
@@ -102,7 +109,7 @@ export const Analytics = React.memo(function Analytics({
   });
 
   return (
-    <div className="flex-1 flex flex-col gap-4 overflow-y-auto animate-fade-in">
+    <div className="flex-1 flex flex-col gap-4 overflow-y-auto pb-24 lg:pb-20 animate-fade-in">
       <AnalyticsAchievementsPanel
         achievementCards={achievementCards}
         deposits={enrichedDeposits}
@@ -135,7 +142,12 @@ export const Analytics = React.memo(function Analytics({
         onRefreshJackpotHistory={onRefreshJackpotHistory}
       />
 
-      <AnalyticsActivityPanel walletAddress={walletAddress} />
+      <AnalyticsActivityPanel
+        walletAddress={walletAddress}
+        walletTransfers={walletTransfers}
+        walletTransfersLoading={walletTransfersLoading}
+        onLoadWalletTransfers={onLoadWalletTransfers}
+      />
 
       <AnalyticsBlockchainHistoryPanel
         historyViewData={historyViewData}

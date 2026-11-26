@@ -290,12 +290,12 @@ html[data-motion="reduced"] *::after {
 }
 
 .mobile-hud-chat {
-  bottom: calc(max(0.55rem, env(safe-area-inset-bottom)) + 0.3rem);
+  bottom: max(0.55rem, env(safe-area-inset-bottom));
   z-index: 200;
 }
 
 .mobile-mine-action {
-  bottom: calc(max(0.55rem, env(safe-area-inset-bottom)) + 3.55rem);
+  bottom: calc(max(0.55rem, env(safe-area-inset-bottom)) + 3.85rem);
   z-index: 190;
 }
 
@@ -307,11 +307,11 @@ html[data-tutorial-open="true"] .mobile-mine-action {
 
 @media (min-width: 640px) {
   .mobile-hud-chat {
-    bottom: 23px;
+    bottom: 14px;
   }
 
   .mobile-mine-action {
-    bottom: calc(0.75rem + 3.75rem);
+    bottom: calc(0.75rem + 3.85rem);
   }
 }
 

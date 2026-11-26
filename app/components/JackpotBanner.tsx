@@ -3,7 +3,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { type PublicClient } from "viem";
 import { usePublicClient } from "wagmi";
-import { GAME_EVENTS_ABI } from "../../config/generated/lineaOreV10Abi";
+import { GAME_EVENTS_ABI } from "../../config/generated/lineaOreV11Abi";
 import { formatBalanceFixed, formatDecimalTextFixed, formatScaledUnitsFixed } from "../lib/balanceFormatting";
 import { cn } from "../lib/cn";
 import { APP_CHAIN_ID, CONTRACT_ADDRESS, CONTRACT_DEPLOY_BLOCK } from "../lib/constants";
@@ -28,9 +28,7 @@ function getGameEvent<Name extends (typeof GAME_EVENTS_ABI)[number]["name"]>(nam
   return event as Extract<(typeof GAME_EVENTS_ABI)[number], { name: Name }>;
 }
 
-const DAILY_JACKPOT_EVENT = getGameEvent("DailyJackpotAwarded");
-const WEEKLY_JACKPOT_EVENT = getGameEvent("WeeklyJackpotAwarded");
-const EPOCH_RESOLVED_EVENT = getGameEvent("EpochResolved");
+const JACKPOT_WON_EVENT = getGameEvent("JackpotWon");
 const JACKPOT_SPARKLES = [
   { id: 0, left: "14%", top: "18%", size: 18, delay: "0s", duration: "2.8s", rotate: 12, opacity: 0.92 },
   { id: 1, left: "28%", top: "68%", size: 12, delay: "0.35s", duration: "2.35s", rotate: 32, opacity: 0.68 },
@@ -112,6 +110,32 @@ export function formatJackpotDisplayAmount(text: string | null): string | null {
   return trimmedFractional ? `${groupedWhole}.${trimmedFractional}` : groupedWhole;
 }
 
+export function buildJackpotShareIntentUrl({
+  jackpotLabel,
+  amountText,
+  epoch,
+  tileId,
+}: {
+  jackpotLabel: string;
+  amountText: string;
+  epoch: string | null;
+  tileId: number | null;
+}): string {
+  const contextLine = [
+    epoch ? `Epoch #${epoch}` : null,
+    tileId !== null ? `Tile #${tileId}` : null,
+  ].filter((line): line is string => line !== null).join(" - ");
+  const lines = [
+    `I just mined the ${jackpotLabel} in LORE.`,
+    `Won: ${amountText} LINEA`,
+    contextLine || null,
+    "playlore.xyz",
+    "#LORE #Linea",
+  ].filter((line): line is string => line !== null);
+  const tweetParams = new URLSearchParams({ text: lines.join("\n") });
+  return `https://x.com/intent/tweet?${tweetParams.toString()}`;
+}
+
 function getPreviousEpoch(epoch: string | null) {
   if (!epoch) return null;
   const epochNumber = Number(epoch);
@@ -186,46 +210,20 @@ async function fetchOnChainJackpotAmount({
 
   for (const candidateEpoch of candidateEpochs) {
     const epochArg = BigInt(candidateEpoch);
-    if (isDailyJackpot) {
-      const logs = await publicClient.getLogs({
-        address: CONTRACT_ADDRESS,
-        event: DAILY_JACKPOT_EVENT,
-        args: { epoch: epochArg },
-        fromBlock,
-        toBlock: headBlock,
-      });
-      total = logs.reduce<string | null>(
-        (sum, log) => addJackpotAmountText(sum, formatJackpotAmountWei(log.args.amount)),
-        total,
-      );
-    }
-    if (isWeeklyJackpot) {
-      const logs = await publicClient.getLogs({
-        address: CONTRACT_ADDRESS,
-        event: WEEKLY_JACKPOT_EVENT,
-        args: { epoch: epochArg },
-        fromBlock,
-        toBlock: headBlock,
-      });
-      total = logs.reduce<string | null>(
-        (sum, log) => addJackpotAmountText(sum, formatJackpotAmountWei(log.args.amount)),
-        total,
-      );
-    }
-    if (total) return total;
-
-    const resolvedLogs = await publicClient.getLogs({
+    const logs = await publicClient.getLogs({
       address: CONTRACT_ADDRESS,
-      event: EPOCH_RESOLVED_EVENT,
+      event: JACKPOT_WON_EVENT,
       args: { epoch: epochArg },
       fromBlock,
       toBlock: headBlock,
     });
-    const resolvedAmount = resolvedLogs.reduce(
-      (sum, log) => addJackpotAmountText(sum, formatJackpotAmountWei(log.args.jackpotBonus)),
-      null as string | null,
-    );
-    if (resolvedAmount) return resolvedAmount;
+    for (const log of logs) {
+      const isGrand = Boolean(log.args.isGrand);
+      if ((isGrand && isWeeklyJackpot) || (!isGrand && isDailyJackpot)) {
+        total = addJackpotAmountText(total, formatJackpotAmountWei(log.args.amount));
+      }
+    }
+    if (total) return total;
   }
 
   return total;
@@ -435,7 +433,6 @@ export const JackpotBanner = React.memo(function JackpotBanner({
   const activeEpoch = activeWin?.epoch ?? null;
   const activeTileId = activeWin?.tileId ?? null;
   const amountText = formatJackpotDisplayAmount(activeAmountText);
-  const amountShareText = amountText ? `${amountText} LINEA` : "";
   const isModalOpen = showBanner && !isDismissed && Boolean(activeWin) && Boolean(amountText);
   const jackpotDescription = [
     amountText ? `Won ${amountText} LINEA.` : null,
@@ -446,20 +443,14 @@ export const JackpotBanner = React.memo(function JackpotBanner({
   const share = useCallback(() => {
     if (typeof window === "undefined") return;
     if (!amountText) return;
-    const lines = [
-      `I just mined the ${jackpotLabel} in LORE.`,
-      `Won: ${amountShareText}`,
-      [activeEpoch ? `Epoch #${activeEpoch}` : null, activeTileId !== null ? `Tile #${activeTileId}` : null].filter(Boolean).join(" - ") || null,
-      "playlore.xyz",
-      "#LORE #Linea",
-    ].filter((l) => l !== null);
-
-    const tweetParams = new URLSearchParams({
-      text: lines.join("\n"),
+    const tweetUrl = buildJackpotShareIntentUrl({
+      jackpotLabel,
+      amountText,
+      epoch: activeEpoch,
+      tileId: activeTileId,
     });
-    const tweetUrl = `https://x.com/intent/tweet?${tweetParams.toString()}`;
     window.open(tweetUrl, "_blank", "noopener,noreferrer");
-  }, [activeEpoch, activeTileId, amountShareText, amountText, jackpotLabel]);
+  }, [activeEpoch, activeTileId, amountText, jackpotLabel]);
 
   useEffect(() => {
     if (!isModalOpen) return;

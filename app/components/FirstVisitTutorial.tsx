@@ -31,81 +31,37 @@ type TutorialStep = {
 
 const TUTORIAL_STEPS: TutorialStep[] = [
   {
-    eyebrow: "Welcome",
-    title: "How one round works",
-    body: "Each epoch ends with one winning tile. Choose your tiles before the timer reaches zero, wait for reveal, then bets on the winning tile split the reward pool.",
+    eyebrow: "Step 1 · Mining Grid",
+    title: "Pick tiles, check live multipliers, or try Demo Mode",
+    body: "Select any tile on the 5×5 grid before the epoch countdown ends. Live payout multipliers and heatmap intensity update on every tile, and Demo Mode lets you test rounds risk-free.",
     bullets: [
-      "The header timer shows how much time is left in the current epoch.",
-      "Hot Tiles shows which tiles won most often across the last 40 resolved rounds.",
-      "If you win, the result appears in the Recent Wins ticker, Analytics, and the Rewards panel where you can claim it.",
+      "Use Coldest 5 to pick the lightest pools or Repeat Last to restore your previous manual selection.",
+      "Toggle Demo Mode right on the Hub or in Wallet Settings to practice with virtual LINEA before playing live.",
+      "Auto-Miner automates multiple consecutive rounds once your Bet Size, Targets, and Cycles are set.",
     ],
     tab: "hub",
   },
   {
-    eyebrow: "Mining Hub",
-    title: "Start with manual betting",
-    body: "The Hub is the main game screen. Select one or more tiles, set the amount per tile, and send the bet before reveal starts.",
-    bullets: [
-      "The total equals your amount per tile multiplied by the number of selected tiles.",
-      "Lucky 3 and Lucky 5 quickly pick random tiles for manual bets.",
-      "The header shows the live epoch, countdown, pool, and wallet balances.",
-    ],
-    tab: "hub",
-  },
-  {
-    eyebrow: "Automation",
-    title: "Auto-Miner plays multiple rounds for you",
-    body: "Auto-Miner repeats bets for multiple rounds using the settings in its panel.",
-    bullets: [
-      "Bet Size is the amount placed on each tile.",
-      "Targets is how many random tiles Auto-Miner selects in each round.",
-      "Cycles is how many rounds it will try to play before stopping.",
-    ],
-    tab: "hub",
-  },
-  {
-    eyebrow: "Settings",
-    title: "Wallet settings are your control center",
-    body: "Open Wallet Settings from the header wallet card whenever you need to manage the embedded Privy wallet or the app's wallet tools.",
+    eyebrow: "Step 2 · Wallet & Access",
+    title: "Connect your wallet and open Wallet Settings",
+    body: "Wallet Settings from the header wallet card is your control center for funding, transfers, Demo Mode, sound toggles, and key backups.",
     bullets: [
       "After email sign-in, Privy normally creates the embedded wallet. If it is not ready, create it in Wallet Settings; then copy its address, export a private-key backup, and fund it with ETH or LINEA. Sign in with the same enabled method to restore normal access while it remains available; keep the backup as an independent recovery route.",
-      "Transfer is for withdrawing ETH or LINEA and reviewing transfer history.",
-      "General and Scan cover sound settings, reduced motion, pending-transaction tools, and deep reward scans.",
+      "Use Transfer to withdraw ETH or LINEA and General for Demo Mode, sound filters, and animation settings.",
+      "Hot Tiles, live chat, and the header countdown stay accessible without leaving the Hub grid.",
     ],
     tab: "hub",
   },
   {
-    eyebrow: "Analytics",
-    title: "Track your activity and progress",
-    body: "Analytics shows what happened in your own betting history and in recent on-chain rounds.",
+    eyebrow: "Step 3 · Rewards & Meta",
+    title: "Claim winning rounds, Safety Pool, and Achievements",
+    body: "When a round resolves on a winning tile, results appear in the live ticker, Recent Wins, Analytics, and Rewards for one-click claiming.",
     bullets: [
-      "Achievements tracks milestones unlocked from your deposit history.",
-      "My Deposits shows your bets, outcomes, and wallet activity.",
-      "Blockchain History and Jackpot History show recent resolved rounds and jackpot events.",
+      "The Rewards panel tracks claimable epoch payouts plus Safety Pool rebates for rounds where you missed the winning tile.",
+      "Analytics records your deposit history and unlocks achievement badges you can show in chat.",
+      "White Paper and FAQ in the sidebar document payout splits, Jackpots, gas, approvals, and wallet recovery.",
     ],
-    tab: "analytics",
-  },
-  {
-    eyebrow: "Rewards",
-    title: "Safety Pool and Leaderboards cover the meta game",
-    body: "Beyond direct wins, the app tracks consolation payouts for missed rounds and on-chain rankings.",
-    bullets: [
-      "Safety Pool shows claimable LINEA from epochs where you played but missed the winning tile.",
-      "Leaderboards rank biggest wins, luck ratio, most wins, whales, and the most successful tile.",
-      "These tabs are most useful once you have played enough rounds to build history.",
-    ],
-    tab: "rebate",
-  },
-  {
-    eyebrow: "Reference",
-    title: "White Paper and FAQ explain the rest",
-    body: "White Paper and FAQ cover the rules, wallet flow, jackpots, and common troubleshooting questions.",
-    bullets: [
-      "White Paper explains round flow, fee split, jackpots, Auto-Miner, Safety Pool, and the wallet model.",
-      "FAQ answers practical questions about gas, approvals, failed bets, claims, and wallet recovery.",
-      "You can skip this tutorial now and reopen those docs later from the sidebar.",
-    ],
-    tab: "faq",
+    tab: "hub",
   },
 ];
 
@@ -137,6 +93,15 @@ export function FirstVisitTutorial({ activeTab, onTabChange }: FirstVisitTutoria
     } catch {
       setVisible(true);
     }
+  }, []);
+
+  useEffect(() => {
+    const handleReopen = () => {
+      setStepIndex(0);
+      setVisible(true);
+    };
+    window.addEventListener("lore:open-tutorial", handleReopen);
+    return () => window.removeEventListener("lore:open-tutorial", handleReopen);
   }, []);
 
   const currentStep = TUTORIAL_STEPS[stepIndex];

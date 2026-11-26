@@ -11,6 +11,13 @@ import {
 } from "../hooks/usePrivyLoginAccessibility";
 import { APP_CHAIN_ID } from "../lib/constants";
 import { fetchWithTimeout } from "../lib/fetchWithTimeout";
+import {
+  createDefaultMiningHourConfig,
+  formatMiningHourCountdown,
+  getMiningHourStatus,
+  toLocalDatetimeInputValue,
+  type MiningHourConfig,
+} from "../lib/miningHour";
 import { readJsonResponse } from "../lib/readJsonResponse";
 import { sanitizeSupportLogPayload } from "../lib/sentrySanitize";
 import {
@@ -270,6 +277,16 @@ function fmtMode(value?: string | null) {
   return value.replace(/_/g, " ");
 }
 
+function formatReadOnlyBettingMode(value: boolean | null | undefined): "on" | "off" | "unknown" {
+  if (value === true) return "on";
+  if (value === false) return "off";
+  return "unknown";
+}
+
+export function ReadOnlyBettingMode({ value }: { value: boolean | null | undefined }) {
+  return <b className="text-slate-200">{formatReadOnlyBettingMode(value)}</b>;
+}
+
 function statusToneClass(status?: string | null) {
   if (status === "healthy" || status === "ok") return "border-emerald-500/30 bg-emerald-500/10 text-emerald-200";
   if (status === "degraded") return "border-amber-500/30 bg-amber-500/10 text-amber-200";
@@ -346,6 +363,12 @@ export default function AdminOpsClient() {
   const [processStates, setProcessStates] = useState<Record<"indexer" | "bot", AdminProcessState> | null>(null);
   const [copyState, setCopyState] = useState<"idle" | "copied" | "failed">("idle");
   const [processActionBusy, setProcessActionBusy] = useState<"indexer" | "bot" | null>(null);
+  const [miningHourConfig, setMiningHourConfig] = useState<MiningHourConfig>(() => createDefaultMiningHourConfig());
+  const [miningHourStartLocal, setMiningHourStartLocal] = useState<string>(() =>
+    toLocalDatetimeInputValue(new Date().toISOString()),
+  );
+  const [miningHourBusy, setMiningHourBusy] = useState(false);
+  const [miningHourMessage, setMiningHourMessage] = useState<string | null>(null);
   const showLoginReload = Boolean(
     privyLogin.uiState.error &&
       (privyLogin.uiState.error.includes("still loading") || privyLogin.uiState.error.includes("timed out")),
@@ -443,6 +466,64 @@ export default function AdminOpsClient() {
     }
   }, [canSeePrivateDiagnostics, isLocalHost]);
 
+  const fetchMiningHour = useCallback(async () => {
+    try {
+      const response = await fetchWithTimeout("/api/mining-hour", { cache: "no-store" });
+      const payload = await readJsonResponse<{ status?: string; config?: MiningHourConfig }>(response).catch(() => null);
+      if (response.ok && payload?.config) {
+        setMiningHourConfig(payload.config);
+        setMiningHourStartLocal(toLocalDatetimeInputValue(payload.config.startsAtIso));
+      }
+    } catch {
+      // ignore non-blocking Mining Hour load failure in admin panel
+    }
+  }, []);
+
+  const handleMiningHourAction = useCallback(
+    async (action: "save" | "start_now" | "disable") => {
+      if (miningHourBusy) return;
+      setMiningHourBusy(true);
+      setMiningHourMessage(null);
+      try {
+        const parsedStart = Date.parse(miningHourStartLocal);
+        const startsAtIso = Number.isFinite(parsedStart)
+          ? new Date(parsedStart).toISOString()
+          : miningHourConfig.startsAtIso;
+        const response = await fetchWithTimeout("/api/mining-hour", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          cache: "no-store",
+          body: JSON.stringify({
+            action,
+            enabled: action === "disable" ? false : action === "start_now" ? true : miningHourConfig.enabled,
+            title: miningHourConfig.title,
+            startsAtIso,
+            durationMinutes: miningHourConfig.durationMinutes,
+            bonusNote: miningHourConfig.bonusNote,
+          }),
+        });
+        const payload = await readJsonResponse<{ config?: MiningHourConfig; error?: string }>(response).catch(() => null);
+        if (!response.ok || !payload?.config) {
+          throw new Error(payload?.error || `Mining Hour update HTTP ${response.status}`);
+        }
+        setMiningHourConfig(payload.config);
+        setMiningHourStartLocal(toLocalDatetimeInputValue(payload.config.startsAtIso));
+        setMiningHourMessage(
+          action === "start_now"
+            ? "Mining Hour started right now."
+            : action === "disable"
+              ? "Mining Hour disabled."
+              : "Mining Hour schedule saved.",
+        );
+      } catch (error) {
+        setMiningHourMessage(describeAdminClientError(error));
+      } finally {
+        setMiningHourBusy(false);
+      }
+    },
+    [miningHourBusy, miningHourConfig, miningHourStartLocal],
+  );
+
   const refreshAdminSession = useCallback(async () => {
     if (!authenticated || !isAdminWallet) {
       setAdminAuthReady(false);
@@ -472,13 +553,14 @@ export default function AdminOpsClient() {
 
   useEffect(() => {
     void fetchHealth();
+    void fetchMiningHour();
     const intervalId = window.setInterval(() => {
       if (document.visibilityState === "visible") {
         void fetchHealth();
       }
     }, 15_000);
     return () => clearInterval(intervalId);
-  }, [fetchHealth]);
+  }, [fetchHealth, fetchMiningHour]);
 
   useEffect(() => {
     if (!canSeePrivateDiagnostics) {
@@ -981,6 +1063,7 @@ export default function AdminOpsClient() {
               onClick={() => {
                 void fetchHealth();
                 void fetchOps();
+                void fetchMiningHour();
               }}
               className="inline-flex items-center rounded-full border border-violet-500/30 bg-violet-500/10 px-3 py-1.5 text-xs font-semibold uppercase tracking-[0.18em] text-violet-200 hover:bg-violet-500/20 disabled:opacity-50"
             >
@@ -1102,6 +1185,119 @@ export default function AdminOpsClient() {
           </div>
         ) : null}
 
+        {adminAuthReady ? (
+          <div
+            data-testid="admin-mining-hour-panel"
+            className="space-y-3 rounded border border-cyan-500/25 bg-cyan-500/5 p-4"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <div className="text-xs uppercase tracking-wider text-cyan-300">Mining Hour Scheduler</div>
+                <p className="text-xs text-gray-400">
+                  Focus players into a coordinated window you can announce in advance, toggle live with one click, or disable anytime.
+                </p>
+              </div>
+              {(() => {
+                const status = getMiningHourStatus(miningHourConfig);
+                const label =
+                  status.phase === "live"
+                    ? `LIVE · ${formatMiningHourCountdown(status.endsInSec)} left`
+                    : status.phase === "upcoming"
+                      ? `UPCOMING · in ${formatMiningHourCountdown(status.startsInSec)}`
+                      : status.phase === "ended"
+                        ? "ENDED"
+                        : "DISABLED";
+                return (
+                  <span className="rounded-full border border-cyan-400/30 bg-cyan-500/15 px-3 py-1 font-mono text-[11px] font-semibold uppercase tracking-wider text-cyan-200">
+                    {label}
+                  </span>
+                );
+              })()}
+            </div>
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-4">
+              <label className="space-y-1 text-xs text-gray-300">
+                <span className="block uppercase tracking-wider text-gray-400">Title</span>
+                <input
+                  type="text"
+                  value={miningHourConfig.title}
+                  maxLength={80}
+                  onChange={(e) => setMiningHourConfig((prev) => ({ ...prev, title: e.target.value }))}
+                  className="w-full rounded border border-white/15 bg-black/30 px-2.5 py-1.5 text-sm text-white"
+                />
+              </label>
+              <label className="space-y-1 text-xs text-gray-300">
+                <span className="block uppercase tracking-wider text-gray-400">Start Time (Local)</span>
+                <input
+                  type="datetime-local"
+                  value={miningHourStartLocal}
+                  onChange={(e) => setMiningHourStartLocal(e.target.value)}
+                  className="w-full rounded border border-white/15 bg-black/30 px-2.5 py-1.5 text-sm text-white"
+                />
+              </label>
+              <label className="space-y-1 text-xs text-gray-300">
+                <span className="block uppercase tracking-wider text-gray-400">Duration (min)</span>
+                <input
+                  type="number"
+                  min={5}
+                  max={720}
+                  value={miningHourConfig.durationMinutes}
+                  onChange={(e) =>
+                    setMiningHourConfig((prev) => ({
+                      ...prev,
+                      durationMinutes: Math.max(5, Math.min(720, Number(e.target.value) || 60)),
+                    }))
+                  }
+                  className="w-full rounded border border-white/15 bg-black/30 px-2.5 py-1.5 text-sm text-white"
+                />
+              </label>
+              <label className="space-y-1 text-xs text-gray-300">
+                <span className="block uppercase tracking-wider text-gray-400">Banner Note</span>
+                <input
+                  type="text"
+                  value={miningHourConfig.bonusNote}
+                  maxLength={120}
+                  onChange={(e) => setMiningHourConfig((prev) => ({ ...prev, bonusNote: e.target.value }))}
+                  className="w-full rounded border border-white/15 bg-black/30 px-2.5 py-1.5 text-sm text-white"
+                />
+              </label>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <label className="mr-2 flex items-center gap-2 text-xs text-gray-300">
+                <input
+                  type="checkbox"
+                  checked={miningHourConfig.enabled}
+                  onChange={(e) => setMiningHourConfig((prev) => ({ ...prev, enabled: e.target.checked }))}
+                />
+                <span>Session Enabled</span>
+              </label>
+              <AdminOpsButton
+                disabled={miningHourBusy}
+                onClick={() => void handleMiningHourAction("start_now")}
+                className="inline-flex items-center rounded-full border border-emerald-400/35 bg-emerald-500/15 px-3 py-1.5 text-xs font-semibold uppercase tracking-wider text-emerald-200 hover:bg-emerald-500/25 disabled:opacity-50"
+              >
+                Start Now ({miningHourConfig.durationMinutes}m)
+              </AdminOpsButton>
+              <AdminOpsButton
+                disabled={miningHourBusy}
+                onClick={() => void handleMiningHourAction("save")}
+                className="inline-flex items-center rounded-full border border-sky-400/35 bg-sky-500/15 px-3 py-1.5 text-xs font-semibold uppercase tracking-wider text-sky-200 hover:bg-sky-500/25 disabled:opacity-50"
+              >
+                Save Schedule
+              </AdminOpsButton>
+              <AdminOpsButton
+                disabled={miningHourBusy}
+                onClick={() => void handleMiningHourAction("disable")}
+                className="inline-flex items-center rounded-full border border-rose-400/35 bg-rose-500/15 px-3 py-1.5 text-xs font-semibold uppercase tracking-wider text-rose-200 hover:bg-rose-500/25 disabled:opacity-50"
+              >
+                Disable Session
+              </AdminOpsButton>
+              {miningHourMessage ? (
+                <span className="text-xs text-cyan-200">{miningHourMessage}</span>
+              ) : null}
+            </div>
+          </div>
+        ) : null}
+
         <div className="space-y-3 rounded border border-white/10 bg-white/2 p-4">
           <div className="flex items-center justify-between gap-3">
             <div className="text-xs uppercase tracking-wider text-gray-400">What Needs Attention Now</div>
@@ -1130,7 +1326,7 @@ export default function AdminOpsClient() {
               Visibility: <b className="text-slate-200">{runtimeHealth?.visibility ?? "..."}</b>
             </div>
             <div className="text-sm text-gray-400">
-              Read-only betting: <b className="text-slate-200">{runtimeHealth?.publicConfig?.readOnlyMode ? "on" : "off"}</b>
+              Read-only betting: <ReadOnlyBettingMode value={runtimeHealth?.publicConfig?.readOnlyMode} />
             </div>
           </div>
           <div className="space-y-2 rounded border border-white/10 bg-white/2 p-4">

@@ -65,7 +65,7 @@ export function HeaderPoolChart({
 
   return (
     <div className="pool-vault-panel min-[900px]:col-span-5 min-[900px]:h-22.5 relative rounded-xl bg-[#080812] border border-white/6 shadow-[inset_0_1px_0_rgba(255,255,255,0.03)] overflow-hidden min-h-17 sm:min-h-16">
-      <div className="absolute inset-y-0 left-2.5 z-20 flex w-[6.95rem] flex-col justify-center gap-0.75 pointer-events-none sm:left-3 sm:w-[8.8rem] sm:gap-1">
+      <div className="pointer-events-none absolute inset-y-0 left-2.5 z-20 flex w-[6.75rem] flex-col justify-center gap-0.75 pr-2 sm:left-3 sm:w-[8.5rem] sm:gap-1">
         <div>
           <div className="text-[8px] uppercase font-bold text-slate-500 tracking-wider leading-none">
             Total Pool
@@ -142,7 +142,7 @@ export function HeaderPoolChart({
               className={`pool-crystal-art ${depositPulseActive ? "pool-crystal-art-flash" : ""}`}
             />
             {stableLinePath && (
-              <div className="absolute -left-[4.5rem] right-0 top-[24%] z-10 h-[48%] sm:top-[32%] sm:h-[44%]">
+              <div className="absolute left-0 right-11 top-[26%] z-10 h-[46%] sm:top-[32%] sm:h-[44%]">
                 <svg className="absolute inset-0 h-full w-full overflow-visible" viewBox="0 0 100 100" preserveAspectRatio="none">
                   <defs>
                     <linearGradient id={chartStrokeId} x1="0%" y1="0%" x2="100%" y2="0%">
@@ -164,7 +164,7 @@ export function HeaderPoolChart({
         onClick={onToggleMute}
         variant="ghost"
         size="xs"
-        className="absolute right-0 top-0 z-20 h-11 w-11 rounded-full border-0 bg-transparent p-0 text-violet-200 hover:bg-white/6 hover:text-violet-100"
+        className="absolute right-0.5 top-0.5 z-20 h-11 w-11 rounded-full border-0 bg-[#080812]/65 p-0 text-violet-200 backdrop-blur-sm hover:bg-white/10 hover:text-violet-100"
         title={muted ? "Unmute sounds" : "Mute sounds"}
         aria-label={muted ? "Unmute sounds" : "Mute sounds"}
       >

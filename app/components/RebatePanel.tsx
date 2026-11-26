@@ -93,7 +93,7 @@ export const RebatePanel = React.memo(function RebatePanel({
   };
 
   return (
-    <div className="flex-1 overflow-y-auto pb-12 animate-fade-in">
+    <div className="flex-1 overflow-y-auto pb-24 animate-fade-in">
       <div className="max-w-2xl mx-auto px-4 md:px-8 pt-6">
         <div className="mb-6">
           <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-emerald-500/10 border border-emerald-500/25 mb-4 animate-slide-up">

@@ -4,6 +4,7 @@ import React from "react";
 import { getAddress } from "viem";
 import type { SoundName } from "../../hooks/useSound";
 import { SOUND_LABELS } from "../../hooks/useSound";
+import { DEMO_REOPEN_TUTORIAL_EVENT, useDemoMode } from "../../hooks/useDemoMode";
 import { shortenAddress } from "../../lib/utils";
 import { UiButton } from "../ui/UiButton";
 import { UiPanel } from "../ui/UiPanel";
@@ -41,6 +42,7 @@ export function WalletSettingsOverviewPanel({
   reducedMotion,
   onReducedMotionChange,
 }: WalletSettingsOverviewPanelProps) {
+  const { demoState, setDemoEnabled, resetDemoBalance } = useDemoMode();
   const normalizeWalletAddress = (address: string | null | undefined) => {
     if (!address) return null;
     try {
@@ -194,6 +196,54 @@ export function WalletSettingsOverviewPanel({
           </div>
         </UiPanel>
       )}
+
+      <UiPanel tone="subtle" padding="sm" className="animate-slide-up" style={{ animationDelay: "0.04s" }}>
+        <div className="flex items-start justify-between gap-3">
+          <div className="min-w-0">
+            <div className="text-[9px] text-cyan-300 font-semibold uppercase tracking-wider mb-1">Demo Mode</div>
+            <p className="text-[10px] text-gray-500 leading-relaxed">
+              Practice rounds on the Hub with virtual LINEA ({demoState.balance.toFixed(2)} available) and zero on-chain transactions.
+            </p>
+            <div className="mt-2 flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                data-testid="settings-demo-reset"
+                onClick={resetDemoBalance}
+                className="rounded-md border border-white/10 bg-white/5 px-2 py-1 text-[10px] font-semibold text-gray-300 hover:bg-white/10"
+              >
+                Reset 1,000 Virtual LINEA
+              </button>
+              <button
+                type="button"
+                data-testid="settings-replay-tutorial"
+                onClick={() => {
+                  if (typeof window !== "undefined") {
+                    window.dispatchEvent(new CustomEvent(DEMO_REOPEN_TUTORIAL_EVENT));
+                  }
+                }}
+                className="rounded-md border border-violet-400/25 bg-violet-500/10 px-2 py-1 text-[10px] font-semibold text-violet-200 hover:bg-violet-500/20"
+              >
+                Replay 3-Step Guide
+              </button>
+            </div>
+          </div>
+          <button
+            type="button"
+            role="switch"
+            data-testid="settings-demo-switch"
+            aria-checked={demoState.enabled}
+            aria-label={demoState.enabled ? "Disable Demo Mode" : "Enable Demo Mode"}
+            onClick={() => setDemoEnabled(!demoState.enabled)}
+            className={`mt-0.5 flex h-6 w-11 shrink-0 items-center rounded-full border p-0.5 transition-colors ${
+              demoState.enabled
+                ? "justify-end border-cyan-400/40 bg-cyan-500/25"
+                : "justify-start border-white/10 bg-white/5"
+            }`}
+          >
+            <span className="block h-5 w-5 rounded-full bg-white shadow-sm" />
+          </button>
+        </div>
+      </UiPanel>
     </>
   );
 }

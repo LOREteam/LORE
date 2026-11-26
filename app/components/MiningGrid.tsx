@@ -5,6 +5,7 @@ import Image from "next/image";
 import { formatDecimalTextFixed } from "../lib/balanceFormatting";
 import { GRID_SIZE } from "../lib/constants";
 import { pickRandom, yourWinQuotes, roundWinQuotes } from "../lib/loreTexts";
+import { safeParseFloat } from "../lib/utils";
 import { Confetti } from "./Confetti";
 
 const TILE_INDICES = Array.from({ length: GRID_SIZE }, (_, i) => i);
@@ -78,6 +79,50 @@ export function parseMiningGridTileId(value: string | undefined): number | null 
   return Number.isSafeInteger(tileId) && tileId >= 1 && tileId <= GRID_SIZE ? tileId : null;
 }
 
+export type TileHeatTier = "neutral" | "cold" | "cool" | "warm" | "hot";
+
+export function deriveTileMultiplierDisplay({
+  tilePool,
+  totalFreshPool,
+  rolloverAmount = 0,
+  betPerTile = 10,
+  hasMyBet = false,
+  rewardShare = 0.92,
+}: {
+  tilePool: number;
+  totalFreshPool: number;
+  rolloverAmount?: number;
+  betPerTile?: number;
+  hasMyBet?: boolean;
+  rewardShare?: number;
+}): string | null {
+  if (!Number.isFinite(totalFreshPool) || !Number.isFinite(rolloverAmount)) return null;
+  if (totalFreshPool <= 0 && rolloverAmount <= 0) return null;
+  const stake = Number.isFinite(betPerTile) && betPerTile > 0 ? betPerTile : 10;
+  const incrementalStake = hasMyBet && tilePool > 0 ? 0 : stake;
+  const projectedRewardPool = (totalFreshPool + incrementalStake) * rewardShare + Math.max(0, rolloverAmount);
+  const projectedTilePool = Math.max(0, tilePool) + incrementalStake;
+  if (projectedTilePool <= 0) return null;
+  const multiplier = projectedRewardPool / projectedTilePool;
+  if (!Number.isFinite(multiplier) || multiplier <= 0) return null;
+  if (multiplier >= 100) return "99+\u00d7";
+  if (multiplier >= 10) return `${multiplier.toFixed(0)}\u00d7`;
+  return `${multiplier.toFixed(1)}\u00d7`;
+}
+
+export function deriveTileHeatTier(
+  tilePool: number,
+  maxTilePool: number,
+  hasPoolActivity: boolean,
+): TileHeatTier {
+  if (!hasPoolActivity || maxTilePool <= 0) return "neutral";
+  if (tilePool <= 0) return "cold";
+  const ratio = tilePool / maxTilePool;
+  if (ratio <= 0.25) return "cool";
+  if (ratio <= 0.6) return "warm";
+  return "hot";
+}
+
 function buildTileAriaLabel({
   tileId,
   users,
@@ -120,6 +165,8 @@ interface MiningGridProps {
     poolDisplay: string;
     hasMyBet: boolean;
   }>;
+  betPerTile?: number;
+  rolloverAmount?: number;
   coldBootDefaults?: boolean;
   liveStateReady?: boolean;
   selectedTiles: number[];
@@ -163,6 +210,8 @@ function tileRowsEqual(a: MiningGridProps["tileViewData"], b: MiningGridProps["t
 
 function miningGridPropsEqual(prev: MiningGridProps, next: MiningGridProps) {
   return (
+    prev.betPerTile === next.betPerTile &&
+    prev.rolloverAmount === next.rolloverAmount &&
     prev.coldBootDefaults === next.coldBootDefaults &&
     prev.liveStateReady === next.liveStateReady &&
     prev.winningTileId === next.winningTileId &&
@@ -178,6 +227,8 @@ function miningGridPropsEqual(prev: MiningGridProps, next: MiningGridProps) {
 
 function MiningGridView({
   tileViewData,
+  betPerTile = 10,
+  rolloverAmount = 0,
   coldBootDefaults = false,
   liveStateReady = true,
   selectedTiles,
@@ -195,9 +246,21 @@ function MiningGridView({
   const gridRef = useRef<HTMLDivElement | null>(null);
   const roundTransitionActive = isRevealing || isAnalyzing;
 
+  const [heatmapEnabled, setHeatmapEnabled] = useState(false);
   const [loreMsg, setLoreMsg] = useState<string | null>(null);
   const [showConfetti, setShowConfetti] = useState(false);
   const [confettiIsMyWin, setConfettiIsMyWin] = useState(false);
+  const { totalFreshPool, maxTilePool, tilePools } = useMemo(() => {
+    const pools = TILE_INDICES.map((i) => safeParseFloat(tileViewData[i]?.poolDisplay ?? "0"));
+    let total = 0;
+    let maxPool = 0;
+    for (const value of pools) {
+      total += value;
+      if (value > maxPool) maxPool = value;
+    }
+    return { totalFreshPool: total, maxTilePool: maxPool, tilePools: pools };
+  }, [tileViewData]);
+  const hasPoolActivity = totalFreshPool > 0;
   const winningTileHasMyBet = useMemo(
     () => winningTileId !== null && Boolean(tileViewData.find((t) => t.tileId === winningTileId)?.hasMyBet),
     [tileViewData, winningTileId],
@@ -237,7 +300,7 @@ function MiningGridView({
   }, [onTileClick]);
 
   return (
-    <div className="ore-board-shell relative w-full aspect-square min-h-72 overflow-hidden rounded-[1.1rem] border border-violet-200/22 bg-[#070611]/90 shadow-[inset_0_1px_0_rgba(255,255,255,0.06),0_0_32px_rgba(124,58,237,0.12),0_18px_54px_rgba(0,0,0,0.36)] sm:min-h-80 min-[900px]:aspect-auto min-[900px]:h-[calc(100dvh-13rem)] min-[900px]:min-h-88">
+    <div className="ore-board-shell relative flex w-full aspect-square min-h-72 flex-col overflow-hidden rounded-[1.1rem] border border-violet-200/22 bg-[#070611]/90 shadow-[inset_0_1px_0_rgba(255,255,255,0.06),0_0_32px_rgba(124,58,237,0.12),0_18px_54px_rgba(0,0,0,0.36)] sm:min-h-80 min-[900px]:aspect-auto min-[900px]:h-[clamp(19rem,calc(100dvh-20.5rem),37rem)] min-[900px]:min-h-76">
       <Image
         src="/jackpot-og-weekly-painted.png"
         alt=""
@@ -249,14 +312,45 @@ function MiningGridView({
         aria-hidden="true"
       />
       <div className="pointer-events-none absolute inset-0 bg-[linear-gradient(180deg,rgba(7,6,17,0.76),rgba(7,6,17,0.9))]" />
+      <div className="relative z-10 flex items-center justify-between gap-2 border-b border-white/6 bg-black/28 px-2.5 py-1">
+        <span className="truncate text-[9px] font-bold uppercase tracking-[0.12em] text-slate-400">
+          {heatmapEnabled
+            ? "Odds Heatmap · Cold = Highest Payout"
+            : "Live Grid · \u00d7N = Est. Payout"}
+        </span>
+        <button
+          type="button"
+          data-testid="mining-grid-heatmap-toggle"
+          aria-pressed={heatmapEnabled}
+          onClick={() => setHeatmapEnabled((current) => !current)}
+          className={`shrink-0 rounded-md border px-2 py-0.5 text-[9px] font-black uppercase tracking-[0.1em] transition-colors ${
+            heatmapEnabled
+              ? "border-cyan-300/45 bg-cyan-400/14 text-cyan-200 shadow-[0_0_10px_rgba(34,211,238,0.18)]"
+              : "border-white/12 bg-white/5 text-slate-300 hover:border-violet-300/35 hover:text-white"
+          }`}
+        >
+          {heatmapEnabled ? "Heatmap On" : "Heatmap"}
+        </button>
+      </div>
       <div
         ref={gridRef}
         data-round-transition={roundTransitionActive ? "true" : undefined}
-        className="ore-grid relative z-10 grid h-full grid-cols-5 grid-rows-5 gap-1 p-1.5 sm:gap-1.5 sm:p-2"
+        className="ore-grid relative z-10 grid min-h-0 flex-1 grid-cols-5 grid-rows-5 gap-1 p-1.5 sm:gap-1.5 sm:p-2"
       >
         {TILE_INDICES.map((i) => {
           const tile = tileViewData[i] ?? { tileId: i + 1, users: 0, poolDisplay: "0.00", hasMyBet: false };
           const tileId = tile.tileId;
+          const tilePool = tilePools[i] ?? 0;
+          const multiplierLabel = deriveTileMultiplierDisplay({
+            tilePool,
+            totalFreshPool,
+            rolloverAmount,
+            betPerTile,
+            hasMyBet: tile.hasMyBet,
+          });
+          const heatTier = heatmapEnabled
+            ? deriveTileHeatTier(tilePool, maxTilePool, hasPoolActivity)
+            : "neutral";
 
           return (
             <Tile
@@ -266,6 +360,8 @@ function MiningGridView({
               users={tile.users}
               displayAmount={liveStateReady || coldBootDefaults ? tile.poolDisplay : "..."}
               liveStateReady={liveStateReady}
+              multiplierLabel={multiplierLabel}
+              heatTier={heatTier}
               isWinner={winningTileId === tileId}
               isSelected={selectionSet.has(tileId)}
               hasMyBet={tile.hasMyBet}
@@ -300,12 +396,22 @@ function MiningGridView({
 
 export const MiningGrid = React.memo(MiningGridView, miningGridPropsEqual);
 
+const HEAT_TIER_STYLE: Record<TileHeatTier, string> = {
+  neutral: "border-violet-300/16 bg-[#060514] hover:border-violet-300/35 hover:bg-[#100d22] hover:shadow-[0_0_20px_rgba(139,92,246,0.16)]",
+  cold: "border-cyan-400/40 bg-cyan-500/10 hover:border-cyan-300/65 hover:bg-cyan-500/16 hover:shadow-[0_0_18px_rgba(34,211,238,0.2)]",
+  cool: "border-sky-400/32 bg-sky-500/8 hover:border-sky-300/55 hover:bg-sky-500/14",
+  warm: "border-amber-400/32 bg-amber-500/8 hover:border-amber-300/55 hover:bg-amber-500/14",
+  hot: "border-rose-400/38 bg-rose-500/10 hover:border-rose-300/60 hover:bg-rose-500/16",
+};
+
 const Tile = React.memo(function Tile({
   tileId,
   coldBootDefaults,
   users,
   displayAmount,
   liveStateReady,
+  multiplierLabel,
+  heatTier,
   isWinner,
   isSelected,
   hasMyBet,
@@ -318,6 +424,8 @@ const Tile = React.memo(function Tile({
   users: number;
   displayAmount: string;
   liveStateReady: boolean;
+  multiplierLabel: string | null;
+  heatTier: TileHeatTier;
   isWinner: boolean;
   isSelected: boolean;
   hasMyBet: boolean;
@@ -327,7 +435,7 @@ const Tile = React.memo(function Tile({
 }) {
   const isMyWin = isWinner && hasMyBet;
   const isNeutralWinner = isWinner && !hasMyBet;
-  const { isLiveDisplayReady, compactAmount, hasDisplayedStake, showUserBadge, displayedUsers } = deriveMiningGridTilePresentation({
+  const { isLiveDisplayReady, compactAmount, showUserBadge, displayedUsers } = deriveMiningGridTilePresentation({
     displayAmount,
     users,
     hasMyBet,
@@ -344,7 +452,7 @@ const Tile = React.memo(function Tile({
     isMyWin,
     liveStateReady,
   });
-  // 4 distinct colors: 1 default (slate), 2 my bet (emerald), 3 round win (amber), 4 my win (sky)
+  // 4 distinct colors: 1 default (slate/heat), 2 my bet (emerald), 3 round win (amber), 4 my win (sky)
   let base: string;
   if (isMyWin) {
     base = reducedMotion
@@ -359,7 +467,7 @@ const Tile = React.memo(function Tile({
   } else if (hasMyBet) {
     base = "border-emerald-400/45 bg-transparent hover:border-emerald-300/65 hover:shadow-[0_0_18px_rgba(52,211,153,0.24)]";
   } else {
-    base = "border-violet-300/16 bg-[#060514] hover:border-violet-300/35 hover:bg-[#100d22] hover:shadow-[0_0_20px_rgba(139,92,246,0.16)]";
+    base = HEAT_TIER_STYLE[heatTier];
   }
 
   const faded = isRevealing && !isWinner
@@ -376,7 +484,7 @@ const Tile = React.memo(function Tile({
           ? "ore-tile-selected"
           : "";
   const isSelectable = isMiningGridTileSelectable({ liveStateReady, isRevealing, isAnalyzing });
-  const disabledClass = !isSelectable ? "cursor-not-allowed" : "";
+  const disabledClass = !isSelectable ? "cursor-not-allowed" : "active:scale-[0.97]";
 
   return (
     <button
@@ -440,6 +548,24 @@ const Tile = React.memo(function Tile({
           {compactAmount}
         </span>
       </div>
+
+      {isLiveDisplayReady && multiplierLabel && !isWinner && (
+        <div className="relative z-10 flex w-full justify-end">
+          <span
+            data-testid="tile-multiplier"
+            className={`lore-nums rounded px-1 py-0.5 text-[7px] font-black leading-none sm:text-[8.5px] ${
+              heatTier === "cold"
+                ? "bg-cyan-400/18 text-cyan-200"
+                : heatTier === "hot"
+                  ? "bg-rose-400/16 text-rose-200"
+                  : "bg-white/6 text-violet-200/85"
+            }`}
+          >
+            {multiplierLabel}
+          </span>
+        </div>
+      )}
+
       {isNeutralWinner && (
         <>
           <div className="absolute inset-0 rounded-lg border-2 border-amber-400/45 pointer-events-none z-0 shadow-[inset_0_0_12px_rgba(251,191,36,0.07)]" />

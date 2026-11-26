@@ -37,11 +37,15 @@ async function loadStaticTabWithRetry<T>(loader: () => Promise<T>): Promise<T> {
 
 const loadAnalytics = () => loadStaticTabWithRetry(() => import("./Analytics")).then((mod) => mod.Analytics);
 const loadRebatePanel = () => loadStaticTabWithRetry(() => import("./RebatePanel")).then((mod) => mod.RebatePanel);
+const loadRewardsXpPanel = () => loadStaticTabWithRetry(() => import("./RewardsXpPanel")).then((mod) => mod.RewardsXpPanel);
 
 const LazyAnalytics = dynamic(loadAnalytics, {
   loading: TabPanelFallback,
 });
 const LazyRebatePanel = dynamic(loadRebatePanel, {
+  loading: TabPanelFallback,
+});
+const LazyRewardsXpPanel = dynamic(loadRewardsXpPanel, {
   loading: TabPanelFallback,
 });
 
@@ -70,6 +74,9 @@ export const PageTabPanels = React.memo(function PageTabPanels({
       break;
     case "rebate":
       activePanel = <LazyRebatePanel {...rebateProps} />;
+      break;
+    case "rewards":
+      activePanel = <LazyRewardsXpPanel walletAddress={analyticsProps.walletAddress ?? hubProps.walletAddress} />;
       break;
     case "leaderboards":
       activePanel = <Leaderboards {...leaderboardsProps} />;

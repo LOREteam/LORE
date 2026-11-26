@@ -2,11 +2,13 @@
 
 import React from "react";
 import type { AutoMinePhase } from "../hooks/useMining.types";
+import { LAST_BET_UPDATED_EVENT, readStoredLastBet } from "../hooks/useMiningGuards";
 import { GRID_SIZE } from "../lib/constants";
 import { processingQuotes } from "../lib/loreTexts";
 import { useAutoMinerForm } from "../hooks/useAutoMinerForm";
 import type { ManualBetFormState } from "../hooks/useManualBetForm";
 import { formatDecimalTextFixed } from "../lib/balanceFormatting";
+import { safeParseFloat } from "../lib/utils";
 import { requestWalletLogin } from "../lib/walletLoginRequest";
 import { LoreText } from "./LoreText";
 import { cn } from "../lib/cn";
@@ -15,12 +17,65 @@ import { UiInput } from "./ui/UiInput";
 import { UiPanel } from "./ui/UiPanel";
 import { uiTokens } from "./ui/tokens";
 
-const PANEL_TITLE_BAR = "bet-panel-titlebar mb-2 flex items-center gap-2 border-b border-white/6 pb-2";
+export interface BetPanelTileView {
+  tileId: number;
+  users: number;
+  poolDisplay: string;
+  hasMyBet: boolean;
+}
+
+const MANUAL_STAKE_PRESETS = ["10", "50", "100"] as const;
+
+export function pickColdestTiles(
+  tileViewData: readonly BetPanelTileView[] | undefined,
+  count = 5,
+  randomFn: () => number = Math.random,
+): number[] {
+  const safeCount = Math.max(1, Math.min(GRID_SIZE, Math.floor(count)));
+  if (!tileViewData || tileViewData.length === 0) {
+    const fallback = Array.from({ length: GRID_SIZE }, (_, index) => index + 1);
+    for (let i = fallback.length - 1; i > 0; i -= 1) {
+      const j = Math.floor(randomFn() * (i + 1));
+      [fallback[i], fallback[j]] = [fallback[j], fallback[i]];
+    }
+    return fallback.slice(0, safeCount).sort((a, b) => a - b);
+  }
+
+  const ranked = tileViewData
+    .filter((row) => Number.isSafeInteger(row.tileId) && row.tileId >= 1 && row.tileId <= GRID_SIZE)
+    .map((row) => ({
+      tileId: row.tileId,
+      pool: safeParseFloat(row.poolDisplay),
+      users: Number.isFinite(row.users) ? row.users : 0,
+      tieBreaker: randomFn(),
+    }))
+    .sort((left, right) => {
+      if (left.pool !== right.pool) return left.pool - right.pool;
+      if (left.users !== right.users) return left.users - right.users;
+      if (left.tieBreaker !== right.tieBreaker) return left.tieBreaker - right.tieBreaker;
+      return left.tileId - right.tileId;
+    });
+
+  return ranked
+    .slice(0, safeCount)
+    .map((item) => item.tileId)
+    .sort((a, b) => a - b);
+}
+
+export function scaleManualBetAmount(rawAmount: string, factor: number): string {
+  const current = safeParseFloat(rawAmount);
+  const base = current > 0 ? current : 10;
+  const scaled = Math.max(0.01, base * factor);
+  const rounded = Math.round(scaled * 10_000) / 10_000;
+  return String(rounded);
+}
+
+const PANEL_TITLE_BAR = "bet-panel-titlebar mb-1.5 flex items-center gap-2 border-b border-white/6 pb-1.5";
 const PANEL_TITLE = "text-[11px] font-black uppercase tracking-[0.08em] text-white";
-const FIELD_LABEL = "mb-1 block px-0.5 text-[10px] font-black uppercase tracking-[0.08em] text-slate-500";
+const FIELD_LABEL = "mb-0.5 block truncate px-0.5 text-[9.5px] font-black uppercase tracking-[0.05em] text-slate-500";
 const ACTION_BUTTON_CLASS = "h-11 text-[11px] font-black";
 const QUICK_BUTTON_CLASS =
-  "console-chip h-11 rounded-lg border px-2 text-[9px] font-black uppercase tracking-[0.08em] transition-all duration-200 hover:-translate-y-0.5 disabled:pointer-events-none disabled:opacity-40";
+  "console-chip h-11 min-[900px]:h-9 whitespace-nowrap rounded-lg border px-1 text-[8.5px] font-black uppercase tracking-[0.02em] transition-all duration-200 hover:-translate-y-0.5 disabled:pointer-events-none disabled:opacity-40";
 
 type MiningActionVariant = "primary" | "danger" | "locked" | "pending";
 
@@ -231,6 +286,7 @@ interface ManualBetProps {
   coldBootDefaults?: boolean;
   liveStateReady?: boolean;
   readOnlyReason?: string | null;
+  tileViewData?: readonly BetPanelTileView[];
   selectedTilesCount: number;
   feeEstimate: string | null;
   feeEstimateUnavailable: boolean;
@@ -252,6 +308,7 @@ export const ManualBetPanel = React.memo(function ManualBetPanel({
   coldBootDefaults = false,
   liveStateReady = true,
   readOnlyReason = null,
+  tileViewData,
   selectedTilesCount,
   feeEstimate,
   feeEstimateUnavailable,
@@ -275,6 +332,22 @@ export const ManualBetPanel = React.memo(function ManualBetPanel({
     disabledReason,
     isDisabled,
   } = manualBetForm;
+  const [lastBet, setLastBet] = React.useState<{ tiles: number[]; amount: string } | null>(null);
+
+  React.useEffect(() => {
+    if (typeof window === "undefined") return;
+    const syncLastBet = () => {
+      setLastBet(readStoredLastBet(window.localStorage));
+    };
+    syncLastBet();
+    window.addEventListener(LAST_BET_UPDATED_EVENT, syncLastBet);
+    window.addEventListener("storage", syncLastBet);
+    return () => {
+      window.removeEventListener(LAST_BET_UPDATED_EVENT, syncLastBet);
+      window.removeEventListener("storage", syncLastBet);
+    };
+  }, []);
+
   const manualStatusText =
     !liveStateReady && !coldBootDefaults
       ? "Waiting for live epoch sync"
@@ -283,6 +356,7 @@ export const ManualBetPanel = React.memo(function ManualBetPanel({
     ? "Bet transaction pending."
     : manualStatusText ?? readOnlyReason ?? "";
   const quickPickDisabled = Boolean(readOnlyReason) || !liveStateReady || isPending || isRevealing || isAutoMining;
+  const betInputDisabled = Boolean(readOnlyReason) || isPending || isRevealing;
   const manualAction = deriveManualMiningAction({
     coldBootDefaults,
     isDisabled,
@@ -307,17 +381,14 @@ export const ManualBetPanel = React.memo(function ManualBetPanel({
           : disabledReason && !isPending
             ? "manual-bet-disabled-reason"
             : undefined;
-  const handleQuickPick = React.useCallback(
-    (count: number) => {
-      const tiles = Array.from({ length: GRID_SIZE }, (_, index) => index + 1);
-      for (let index = tiles.length - 1; index > 0; index -= 1) {
-        const swapIndex = Math.floor(Math.random() * (index + 1));
-        [tiles[index], tiles[swapIndex]] = [tiles[swapIndex], tiles[index]];
-      }
-      onQuickPickTiles(tiles.slice(0, count).sort((a, b) => a - b));
-    },
-    [onQuickPickTiles],
-  );
+  const handleColdestPick = React.useCallback(() => {
+    onQuickPickTiles(pickColdestTiles(tileViewData, 5));
+  }, [onQuickPickTiles, tileViewData]);
+  const handleRepeatLast = React.useCallback(() => {
+    if (!lastBet) return;
+    onQuickPickTiles(lastBet.tiles);
+    setBetAmount(lastBet.amount);
+  }, [lastBet, onQuickPickTiles, setBetAmount]);
 
   if (isAutoMining) {
     return (
@@ -340,7 +411,7 @@ export const ManualBetPanel = React.memo(function ManualBetPanel({
     <UiPanel
       tone="default"
       padding="sm"
-      className={`${uiTokens.shadow.panelInset} control-panel control-panel-manual p-2.5 sm:p-3`}
+      className={`${uiTokens.shadow.panelInset} control-panel control-panel-manual p-2 sm:p-2.5`}
     >
       <div className={PANEL_TITLE_BAR}>
         <div className="flex items-center gap-1.5">
@@ -353,7 +424,7 @@ export const ManualBetPanel = React.memo(function ManualBetPanel({
         {manualAnnouncement}
       </span>
 
-      <div className="mb-2">
+      <div className="mb-1.5">
         <label
           htmlFor="bet-amount-per-tile"
           className={FIELD_LABEL}
@@ -366,16 +437,50 @@ export const ManualBetPanel = React.memo(function ManualBetPanel({
           inputMode="decimal"
           value={betAmount}
           onChange={(e) => setBetAmount(e.target.value.slice(0, 20))}
-          disabled={Boolean(readOnlyReason) || isPending || isRevealing}
+          disabled={betInputDisabled}
           maxLength={20}
           tone={betAmountError ? "danger" : "default"}
           errorText={betAmountError ?? undefined}
           className="console-input lore-nums h-11 px-3 text-base font-black"
         />
+        <div className="mt-1.5 grid grid-cols-5 gap-1">
+          <button
+            type="button"
+            disabled={betInputDisabled}
+            onClick={() => setBetAmount(scaleManualBetAmount(betAmount, 0.5))}
+            className="h-8 rounded-md border border-white/10 bg-white/4 text-[10px] font-black uppercase tracking-wider text-slate-300 transition hover:border-violet-400/35 hover:bg-violet-500/12 hover:text-white disabled:pointer-events-none disabled:opacity-40"
+          >
+            0.5&times;
+          </button>
+          <button
+            type="button"
+            disabled={betInputDisabled}
+            onClick={() => setBetAmount(scaleManualBetAmount(betAmount, 2))}
+            className="h-8 rounded-md border border-white/10 bg-white/4 text-[10px] font-black uppercase tracking-wider text-slate-300 transition hover:border-violet-400/35 hover:bg-violet-500/12 hover:text-white disabled:pointer-events-none disabled:opacity-40"
+          >
+            2&times;
+          </button>
+          {MANUAL_STAKE_PRESETS.map((preset) => (
+            <button
+              key={preset}
+              type="button"
+              disabled={betInputDisabled}
+              onClick={() => setBetAmount(preset)}
+              className={cn(
+                "lore-nums h-8 rounded-md border text-[10px] font-black transition disabled:pointer-events-none disabled:opacity-40",
+                betAmount === preset
+                  ? "border-emerald-400/45 bg-emerald-500/14 text-emerald-200"
+                  : "border-white/10 bg-white/4 text-slate-300 hover:border-emerald-400/30 hover:bg-emerald-500/10 hover:text-white",
+              )}
+            >
+              {preset}
+            </button>
+          ))}
+        </div>
       </div>
 
       <div
-        className={`console-readout mb-2 flex min-h-9 items-center justify-between rounded-lg border px-2.5 py-1 transition-colors duration-200 ${
+        className={`console-readout mb-1.5 flex min-h-8 items-center justify-between rounded-lg border px-2.5 py-1 transition-colors duration-200 ${
           manualInsufficient ? "border-red-500/30 bg-red-500/8" : "border-emerald-300/12"
         }`}
       >
@@ -424,25 +529,30 @@ export const ManualBetPanel = React.memo(function ManualBetPanel({
         </div>
       )}
 
-      <div className="mb-2 grid grid-cols-3 gap-1.5">
+      <div className="mb-1.5 grid grid-cols-[1.08fr_1.32fr_0.72fr] gap-1">
         <button
           type="button"
+          data-testid="quick-pick-coldest-5"
           disabled={quickPickDisabled}
-          onClick={() => handleQuickPick(3)}
-          className={`${QUICK_BUTTON_CLASS} border-violet-500/25 bg-violet-500/10 text-violet-100 hover:border-violet-400/45 hover:bg-violet-500/18`}
-        >
-          Lucky 3
-        </button>
-        <button
-          type="button"
-          disabled={quickPickDisabled}
-          onClick={() => handleQuickPick(5)}
+          onClick={handleColdestPick}
+          title="Pick the 5 tiles with the lowest staked LINEA (highest multiplier)"
           className={`${QUICK_BUTTON_CLASS} border-sky-500/25 bg-sky-500/10 text-sky-100 hover:border-sky-400/45 hover:bg-sky-500/18`}
         >
-          Lucky 5
+          Coldest 5
         </button>
         <button
           type="button"
+          data-testid="quick-pick-repeat-last"
+          disabled={quickPickDisabled || !lastBet}
+          onClick={handleRepeatLast}
+          title={lastBet ? `Repeat last bet (${lastBet.tiles.length} tiles × ${lastBet.amount} LINEA)` : "No previous manual bet saved yet"}
+          className={`${QUICK_BUTTON_CLASS} border-violet-500/25 bg-violet-500/10 text-violet-100 hover:border-violet-400/45 hover:bg-violet-500/18`}
+        >
+          Repeat Last
+        </button>
+        <button
+          type="button"
+          data-testid="quick-pick-clear"
           disabled={quickPickDisabled || selectedTilesCount === 0}
           onClick={() => onQuickPickTiles([])}
           className={`${QUICK_BUTTON_CLASS} border-white/10 bg-white/5 text-slate-200 hover:border-white/20 hover:bg-white/9`}
@@ -609,7 +719,7 @@ export const AutoMinerPanel = React.memo(function AutoMinerPanel({
     <UiPanel
       tone="default"
       padding="md"
-      className={`${uiTokens.shadow.panelInset} control-panel control-panel-auto ${compact ? "p-2" : "p-2.5 sm:p-3"}`}
+      className={`${uiTokens.shadow.panelInset} control-panel control-panel-auto ${compact ? "p-2" : "p-2 sm:p-2.5"}`}
     >
       <span className="sr-only" role="status" aria-live="polite" aria-atomic="true">
         {autoMinerAnnouncement}
@@ -638,6 +748,9 @@ export const AutoMinerPanel = React.memo(function AutoMinerPanel({
           <div className={PANEL_TITLE_BAR}>
             <div className="h-3.5 w-1.5 rounded-full bg-sky-400 shadow-[0_0_8px_rgba(56,189,248,0.32)]" />
             <span className={PANEL_TITLE}>Auto-Miner</span>
+            <span className="rounded bg-sky-400/15 px-1.5 py-0.5 text-[8px] font-bold uppercase tracking-wider text-sky-300">
+              1-Click Mode
+            </span>
             {autoMinePhase !== "idle" && (
               <span className={`ml-auto rounded-full border px-2 py-0.5 text-[8px] font-bold uppercase tracking-[0.18em] ${phaseMeta.badgeClass}`}>
                 {phaseMeta.label}
@@ -645,7 +758,7 @@ export const AutoMinerPanel = React.memo(function AutoMinerPanel({
             )}
           </div>
 
-          <div className="mb-1.5 grid grid-cols-2 gap-1.5">
+          <div className="mb-1.5 grid grid-cols-3 gap-1.5">
             <SmallInput
               label="Bet Size"
               value={displayBetSize}
@@ -667,22 +780,20 @@ export const AutoMinerPanel = React.memo(function AutoMinerPanel({
               accent="sky"
               compact
             />
+            <SmallInput
+              label="Cycles"
+              value={displayCycles}
+              onChange={handleCyclesChange}
+              disabled={Boolean(readOnlyReason) || isPending || isRevealing || isAutoMining}
+              type="number"
+              min={1}
+              accent="sky"
+              compact
+            />
           </div>
 
-          <SmallInput
-            label="Cycles"
-            value={displayCycles}
-            onChange={handleCyclesChange}
-            disabled={Boolean(readOnlyReason) || isPending || isRevealing || isAutoMining}
-            type="number"
-            min={1}
-            className="mb-2"
-            accent="sky"
-            compact
-          />
-
           <div
-            className={`console-readout mb-2 flex min-h-10 items-center justify-between rounded-lg border px-2.5 py-1 transition-colors duration-200 ${
+            className={`console-readout mb-1.5 flex min-h-9 items-center justify-between rounded-lg border px-2.5 py-1 transition-colors duration-200 ${
               insufficientBalance ? "border-red-500/30 bg-red-500/8" : "border-sky-300/12"
             }`}
           >
@@ -851,7 +962,7 @@ const SmallInput = React.memo(function SmallInput({
         errorText={errorText ?? undefined}
         className={cn(
           "console-input lore-nums font-bold text-white",
-          compact ? "h-11 px-2.5 py-1 text-sm" : "h-11 px-3 py-1 text-sm",
+          compact ? "h-11 min-[900px]:h-9 px-2 py-1 text-sm" : "h-11 px-3 py-1 text-sm",
           inputAccent,
         )}
       />
