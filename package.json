@@ -68,6 +68,8 @@
     "proof:contract-compiler-advisories:v10:summary": "node scripts/check-solidity-compiler-advisories.mjs --summary-only",
     "proof:contract-compile:v10": "node scripts/check-contract-compilation-provenance.mjs --target=v10",
     "proof:contract-compile:v10:summary": "node scripts/check-contract-compilation-provenance.mjs --target=v10 --summary-only",
+    "proof:contract-compile:v11": "node scripts/check-contract-compilation-provenance.mjs --target=v11",
+    "proof:contract-compile:v11:summary": "node scripts/check-contract-compilation-provenance.mjs --target=v11 --summary-only",
     "proof:contract-deployed:v10": "npm run proof:contract-compile:v10 && tsx scripts/verify-v10-deployed.ts",
     "proof:contract-deployed:v10:summary": "node scripts/run-v10-deployed-summary.mjs",
     "proof:contract-deployed:v10:fresh": "npm run proof:contract-compile:v10 && tsx scripts/verify-v10-deployed.ts --fresh",

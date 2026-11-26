@@ -9,7 +9,7 @@ export type LineaNetwork = "mainnet" | "sepolia";
 export const DEFAULT_LINEA_NETWORK: LineaNetwork = "sepolia";
 
 export const DEFAULT_SEPOLIA_CONTRACT_ADDRESS =
-  "0x985c71613bb73fac5653c253a8ba37cd0ec8ab9a" as const;
+  "0xf38f9bfafbf03eb6ae9ba35e905d6d947de98fba" as const;
 
 export const DEFAULT_SEPOLIA_LINEA_TOKEN_ADDRESS =
   "0xad986c50d411055484d38bf779ba2450a42afd60" as const;
@@ -22,7 +22,7 @@ export const DEFAULT_SEPOLIA_EXPECTED_CURRENT_FEE_RECIPIENT_ADDRESS =
 
 export const DEFAULT_SEPOLIA_EXPECTED_CURRENT_EPOCH_DURATION = 60;
 
-export const DEFAULT_INDEXER_START_BLOCK = 31_678_224;
+export const DEFAULT_INDEXER_START_BLOCK = 33_814_197;
 
 export const DEFAULT_INDEXER_RECONCILE_INTERVAL_MS = 120_000;
 export const DEFAULT_INDEXER_RECONCILE_MAX_EPOCHS_PER_PASS = 8;
@@ -252,7 +252,8 @@ export function getContractHasRebateApi(
   const envValue = parseBooleanEnv(explicitFlag);
   if (envValue !== null) return envValue;
 
-  return true;
+  void contractAddress;
+  return false;
 }
 
 export function getContractRequiresEpochBoundBets(explicitFlag?: string | null) {

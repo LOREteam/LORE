@@ -1,0 +1,75 @@
+{
+  "compilerVersion": "0.8.36+commit.8a079791.Emscripten.clang",
+  "settings": {
+    "optimizer": true,
+    "runs": 200,
+    "viaIR": false,
+    "evmVersion": "osaka"
+  },
+  "sourceSha256": "7560bc84d93912a26370a84fe0f92c50bbd7a52ca2b81eabfb1b7f160add9a11",
+  "abiSha256": "4b6dd32a0c6a5932cefeaac6dd9e22fb893c110fe75881df852f167588f5726e",
+  "bytecodeSha256": "b8d4a45bb74d179e1149bb7f617b74afd8bb3326a4d54d73e4af68fe2dc1b84e",
+  "bytecodeBytes": 14959,
+  "openzeppelinContractsVersion": "5.6.1",
+  "sourceUnitsSha256": {
+    "contracts/LineaOreV11.sol": "7560bc84d93912a26370a84fe0f92c50bbd7a52ca2b81eabfb1b7f160add9a11",
+    "@openzeppelin/contracts/access/Ownable.sol": "38578bd71c0a909840e67202db527cc6b4e6b437e0f39f0c909da32c1e30cb81",
+    "@openzeppelin/contracts/access/Ownable2Step.sol": "c75345d7b9feef17ae29f2a800ca2f65f8021cf80436a41d6ec00f57f5180f36",
+    "@openzeppelin/contracts/interfaces/IERC1363.sol": "9c3a75a925a6dac9e88b03cddc58d42fe3131b0aaaad84408521f3f7af2f991b",
+    "@openzeppelin/contracts/interfaces/IERC165.sol": "dfb3f56fa928a7c6cae41a7ce2c86b9210fa18d33fa26389099d66a0fa790368",
+    "@openzeppelin/contracts/interfaces/IERC20.sol": "0158e2d3e0e28bedd99eec13dcf1a8aa3a70a5b7e4bb2ad709609c95fcc740d1",
+    "@openzeppelin/contracts/token/ERC20/IERC20.sol": "01b6f5c4fa45fd38822b286ecef6daf983d27306dd6362496fa71b3e4600b72c",
+    "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol": "c2394cb2a327f234711da34884947f4aa0f6dd2791d1d6303a0c7acfaf81bca3",
+    "@openzeppelin/contracts/utils/Context.sol": "847fda5460fee70f56f4200f59b82ae622bb03c79c77e67af010e31b7e2cc5b6",
+    "@openzeppelin/contracts/utils/cryptography/Hashes.sol": "ecdbce11c5ecdf32b306e26b8ab1b878327c08154b4ccd04518b6b64b298cf31",
+    "@openzeppelin/contracts/utils/cryptography/MerkleProof.sol": "fd5635e85da7518bf1a153eaa99d3fad8bb6700f9d5d9cb70ddde75935cb122c",
+    "@openzeppelin/contracts/utils/introspection/IERC165.sol": "9055c2994b37dea1a41b7b7926dcb510f05dbe2540b0aafc5fbee9558fffd0ca",
+    "@openzeppelin/contracts/utils/math/Math.sol": "bdfdbe133991c0c78042957ff5cd97167926fcaf6d15664f3835a076cb066457",
+    "@openzeppelin/contracts/utils/math/SafeCast.sol": "5779bc848bde39f1ad7bc02b4f708a0040888e0083b1a33f119cd94639350134",
+    "@openzeppelin/contracts/utils/Panic.sol": "270fc8401c1a13fae6a7a4a2dd6e381b95d658896701e51f0d3e2688acab3dec",
+    "@openzeppelin/contracts/utils/ReentrancyGuardTransient.sol": "cff7c20aed945d939b764d876adbd42e1b7725d62d5b1f2bd303db237567b575",
+    "@openzeppelin/contracts/utils/TransientSlot.sol": "ea92f361d697ba8b1fbd322b4d84b989998862c21fbebfa4b45289dc94a9eea2"
+  },
+  "runtimeBytecodeSha256": "49dbe2478f4d0d49177b6d310dddb9d3e72c9a1d31b527f6bff52fce7b5ab768",
+  "runtimeBytecodeBytes": 14167,
+  "normalizedExecutableRuntimeSha256": "57e034ca4ff12954c477a3e5c05917334cee3215045186e6fee8bee2317fbf2b",
+  "executableRuntimeBytes": 14114,
+  "runtimeImmutableReferences": [
+    {
+      "start": 2320,
+      "length": 32
+    },
+    {
+      "start": 2688,
+      "length": 32
+    },
+    {
+      "start": 2874,
+      "length": 32
+    },
+    {
+      "start": 4647,
+      "length": 32
+    },
+    {
+      "start": 5701,
+      "length": 32
+    },
+    {
+      "start": 7412,
+      "length": 32
+    },
+    {
+      "start": 8992,
+      "length": 32
+    },
+    {
+      "start": 9120,
+      "length": 32
+    },
+    {
+      "start": 9183,
+      "length": 32
+    }
+  ]
+}

@@ -1,4 +1,4 @@
-import { RESOLVE_ABI as GENERATED_RESOLVE_ABI } from "./generated/lineaOreV10Abi";
+import { RESOLVE_ABI as GENERATED_RESOLVE_ABI } from "./generated/lineaOreV11Abi";
 
 /**
  * Shared V9-compatible resolve ABI fragments used by the keeper bot and

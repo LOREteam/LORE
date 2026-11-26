@@ -25,6 +25,14 @@ const TARGETS = {
     compilerPackage: "solc",
     expectedCompiler: "0.8.36+commit.8a079791",
   },
+  v11: {
+    contractPath: "contracts/LineaOreV11.sol",
+    contractName: "LineaOreV11",
+    manifestPath: "contracts/LineaOreV11.compilation.json",
+    compilerConfigPath: "contracts/LineaOreV10.compiler-config.json",
+    compilerPackage: "solc",
+    expectedCompiler: "0.8.36+commit.8a079791",
+  },
 };
 const targetName = process.argv.find((arg) => arg.startsWith("--target="))?.slice("--target=".length) || "v9";
 const SUMMARY_ONLY = process.argv.includes("--summary-only");
@@ -480,7 +488,7 @@ const observed = {
   bytecodeSha256: sha256(compiledBytecode),
   bytecodeBytes: compiledBytecode.length / 2,
 };
-if (targetName === "v10") {
+if (targetName === "v10" || targetName === "v11") {
   const lockfile = JSON.parse(readBoundedUtf8File("package-lock.json", MAX_PACKAGE_LOCK_BYTES, "package lock"));
   observed.openzeppelinContractsVersion = lockfile.packages?.["node_modules/@openzeppelin/contracts"]?.version;
   observed.sourceUnitsSha256 = Object.fromEntries([
@@ -494,7 +502,7 @@ if (targetName === "v10") {
     .flat()
     .map(({ start, length }) => ({ start, length }))
     .sort((left, right) => left.start - right.start);
-  if (immutableReferences.length === 0) throw new Error("V10 token immutable references are missing");
+  if (immutableReferences.length === 0) throw new Error(`${target.contractName} token immutable references are missing`);
   observed.normalizedExecutableRuntimeSha256 = sha256(normalizeImmutables(executableRuntime, immutableReferences));
   observed.executableRuntimeBytes = executableRuntime.length / 2;
   observed.runtimeImmutableReferences = immutableReferences;
