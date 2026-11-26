@@ -138,4 +138,46 @@ test("HeaderJackpots renders active Daily and Weekly jackpot cards and awarded s
   );
   assert.match(awardedMarkup, /data-testid="jackpot-daily-metric"[^>]*>AWARDED</);
   assert.match(awardedMarkup, /#42/);
+
+  const nowSec = Math.floor(nowMs / 1000);
+  const v11WindowMarkup = renderToStaticMarkup(
+    React.createElement(HeaderJackpots, {
+      jackpotInfo: {
+        dailyPool: 0.12,
+        weeklyPool: 0.2,
+        lastDailyDay: nowSec - 600,
+        lastWeeklyWeek: nowSec - 3600,
+        lastDailyJackpotEpoch: null,
+        lastWeeklyJackpotEpoch: null,
+        lastDailyJackpotAmount: 0,
+        lastWeeklyJackpotAmount: 0,
+      },
+      historyReady: true,
+      initialNowMs: nowMs,
+      isPageVisible: true,
+      jackpotHistory: [],
+    }),
+  );
+  assert.match(v11WindowMarkup, /1h 50m left/);
+  assert.match(v11WindowMarkup, /2d 23h left/);
+
+  const v11PityReadyMarkup = renderToStaticMarkup(
+    React.createElement(HeaderJackpots, {
+      jackpotInfo: {
+        dailyPool: 5,
+        weeklyPool: 25,
+        lastDailyDay: nowSec - 7_500,
+        lastWeeklyWeek: nowSec - 260_000,
+        lastDailyJackpotEpoch: null,
+        lastWeeklyJackpotEpoch: null,
+        lastDailyJackpotAmount: 0,
+        lastWeeklyJackpotAmount: 0,
+      },
+      historyReady: true,
+      initialNowMs: nowMs,
+      isPageVisible: true,
+      jackpotHistory: [],
+    }),
+  );
+  assert.match(v11PityReadyMarkup, /Pity ready/);
 });

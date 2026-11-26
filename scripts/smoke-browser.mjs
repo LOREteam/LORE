@@ -725,24 +725,33 @@ async function main() {
       }, FIRST_VISIT_TUTORIAL_KEY);
       const emptyPage = await emptyContext.newPage();
       installSmokePageObservers({ page: emptyPage, pageErrorSource: "empty-states", pageErrors });
+      const emptyLiveStatePayload = () => JSON.stringify({
+        currentEpoch: "1",
+        epochEndTime: String(Math.floor(Date.now() / 1000) - 5),
+        jackpotInfo: ["0", "0", "0", "0", "0", "0", "0", "0"],
+        rolloverPool: "0",
+        currentEpochData: ["0", "0", "0", false, false, false],
+        tileData: { pools: Array(25).fill("0"), users: Array(25).fill("0") },
+        tileUserCounts: Array(25).fill(0),
+        indexedTilePools: Array(25).fill("0"),
+        epochDuration: "60",
+        pendingEpochDuration: null,
+        pendingEpochDurationEta: null,
+        pendingEpochDurationEffectiveFromEpoch: null,
+        fetchedAt: Date.now(),
+      });
+      await emptyPage.route("**/api/live-stream", (route) => route.fulfill({
+        status: 200,
+        headers: {
+          "Content-Type": "text/event-stream; charset=utf-8",
+          "Cache-Control": "no-store",
+        },
+        body: `retry: 1200\nevent: live-state\ndata: ${emptyLiveStatePayload()}\n\n`,
+      }));
       await emptyPage.route("**/api/live-state", (route) => route.fulfill({
         status: 200,
         contentType: "application/json",
-        body: JSON.stringify({
-          currentEpoch: "1",
-          epochEndTime: String(Math.floor(Date.now() / 1000) - 5),
-          jackpotInfo: ["0", "0", "0", "0", "0", "0", "0", "0"],
-          rolloverPool: "0",
-          currentEpochData: ["0", "0", "0", false, false, false],
-          tileData: { pools: Array(25).fill("0"), users: Array(25).fill("0") },
-          tileUserCounts: Array(25).fill(0),
-          indexedTilePools: Array(25).fill("0"),
-          epochDuration: "60",
-          pendingEpochDuration: null,
-          pendingEpochDurationEta: null,
-          pendingEpochDurationEffectiveFromEpoch: null,
-          fetchedAt: Date.now(),
-        }),
+        body: emptyLiveStatePayload(),
       }));
       await emptyPage.route("**/api/recent-wins", (route) => route.fulfill({
         status: 200,

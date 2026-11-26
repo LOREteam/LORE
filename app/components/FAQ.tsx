@@ -66,7 +66,7 @@ const faqData: FAQItem[] = [
     q: "How do the Surge and Grand Jackpots work?",
     a: [
       "Every non-empty round allocates 1.50% of fresh stake into the Surge Jackpot and 1.50% into the Grand Jackpot. Both pools grow continuously until won.",
-      "The Surge Jackpot uses a 2-hour window and the Grand Jackpot uses a 24-hour window with on-chain pity guarantees: once a window elapses, eligible resolved rounds with winners can trigger and pay out the ENTIRE accumulated jackpot pool on top of the 94% base reward.",
+      "The Surge Jackpot uses a 2-hour window and the Grand Jackpot uses a 3-day (72-hour) window with on-chain pity guarantees: once a window elapses, eligible resolved rounds with winners can trigger and pay out the ENTIRE accumulated jackpot pool on top of the 94% base reward.",
     ],
   },
   {
@@ -144,7 +144,7 @@ const faqData: FAQItem[] = [
     a: [
       "94.00% of fresh stake - base reward for winning-tile players, plus 100% of any rollover and any triggered jackpot",
       "1.50% - accrues to the Surge Jackpot pool (2-hour window)",
-      "1.50% - accrues to the Grand Jackpot pool (24-hour window)",
+      "1.50% - accrues to the Grand Jackpot pool (3-day / 72-hour window)",
       "0.95% - Near-Miss pool shared among players on tiles orthogonally adjacent to the winning tile",
       "1.00% - Weekly Season XP Merkle pool distributed via weekly leaderboards",
       "1.05% - protocol & keeper: 1.00% treasury fee + 0.05% resolver commit/reveal reward (0% token burn)",

@@ -5,32 +5,31 @@ Last updated: 2026-11-26.
 ## Scope Binding
 
 - branch: `codex/repo-cleanup`
-- base_head: `b1f011392a1ce1938df9db3f8087dbc35fe029cc`
-- release_candidate_count: 18 (18 tracked modified, 0 untracked)
+- base_head: `c552943837ad592671a326ffaac5642827996521`
+- release_candidate_count: 17 (17 tracked modified, 0 untracked)
 - excluded_artifacts_count: 31
-- candidate_list_sha256: `c00ef71952fb9e1c155d01bf0e324148bad8e289b303b3d552fb3ffef5be2e70`
+- candidate_list_sha256: `6e4009bad1f312c8b671e1b9960ea79bdd43320b57ca1147b38f0a3de09b9167`
 - excluded_list_sha256: `80b1318611f71d9915395865a7bd74d49d890cb25b7318afa0e0caa8348ca72e`
 
-## Candidate Paths (18)
+## Candidate Paths (17)
 
 ```text
-app/components/BetPanel.tsx
-app/components/chat/ChatWindow.tsx
-app/components/FirstVisitTutorial.tsx
+app/components/FAQ.tsx
+app/components/HubContent.tsx
+app/components/HubGameBoard.tsx
 app/components/MiningGrid.tsx
-app/components/MobileTabNav.tsx
+app/components/WhitePaper.tsx
+app/components/header/HeaderJackpots.tsx
+app/hooks/useRewardScanner.ts
+app/lib/lineaOreClientSectionBuilders.ts
+app/lib/lineaOreClientViewProps.ts
 docs/current_state.md
 docs/release-candidate-current.md
 docs/remaining-worklist.md
-next.config.mjs
+docs/testnet-signed-revert.json
 scripts/smoke-browser.mjs
-scripts/smoke-http.mjs
-scripts/test-business-chat-client-safety.mjs
-scripts/test-business-http-smoke-boundaries.mjs
-scripts/test-business-public-presentation.mjs
-scripts/test-business-tutorial-public-copy.mjs
-scripts/test-contract-v10-invariants.mjs
-scripts/test-contract-v9-invariants.mjs
+scripts/smoke-live-state-recovery.mjs
+scripts/test-business-game-data-presentation.mjs
 scripts/test-new-features-v11.mjs
 ```
 

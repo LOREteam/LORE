@@ -48,9 +48,14 @@ under [`docs/archive/`](archive/).
       version pin strict.
 - [x] Pass the full isolated business suite and P1 hardening suite (`41/41`) on
       the current worktree. Clean-checkout detached SHA CI still remains open.
-- [x] Refresh `docs/release-candidate-current.md` (`184` candidate paths, `31`
-      retained/excluded `artifacts/` evidence paths) and create approved grouped
-      local commits on `codex/repo-cleanup` (push/PR/deploy remain unrequested).
+- [x] Refresh `docs/release-candidate-current.md` (`17` post-`c55294383` candidate paths, `31`
+      retained/excluded `artifacts/` evidence paths), fix V11 `0.94` grid multiplier /
+      `rolloverAmount` plumbing / `2h`+`72h` jackpot windows / `FAQ` & `WhitePaper` copy /
+      `useRewardScanner` Near-Miss claim detection, verify live Sepolia V11 Epochs `1–3` &
+      signed revert `0x5c3bd781...`, and re-pass `tsc --noEmit`, `lint:summary` (`670` files),
+      `run-p1-hardening-tests.mjs --include-evm` (`42/42`), `run-business-logic-summary.mjs`
+      (`0` assertion failures), `audit-p1-behavior.mjs` (`5876/6412`, `91.64%`), and
+      `smoke:browser` before local commit on `codex/repo-cleanup` (no `git push`/PR/deploy).
 - [ ] Run and seal the supported final security scan of that exact immutable
       SHA. Existing scans are historical patch evidence, not final-SHA proof.
 - [ ] Obtain green hosted Linux/Windows CI for the exact final commit.

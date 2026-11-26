@@ -433,6 +433,7 @@ type BuildPageTabContentPropsOptions = {
   unclaimedWins: PageTabContentProps["hubProps"]["unclaimedWins"];
   winningTileId: PageTabContentProps["hubProps"]["winningTileId"];
   hasMyWinningBet: PageTabContentProps["hubProps"]["hasMyWinningBet"];
+  rolloverAmount?: PageTabContentProps["hubProps"]["rolloverAmount"];
   leaderboardsData: PageTabContentProps["leaderboardsProps"]["data"];
   leaderboardsLoading: PageTabContentProps["leaderboardsProps"]["loading"];
   leaderboardsError: PageTabContentProps["leaderboardsProps"]["error"];
@@ -516,6 +517,7 @@ export function buildPageTabContentProps({
   unclaimedWins,
   winningTileId,
   hasMyWinningBet,
+  rolloverAmount,
   leaderboardsData,
   leaderboardsLoading,
   leaderboardsError,
@@ -602,6 +604,7 @@ export function buildPageTabContentProps({
       walletAddress: normalizedEmbeddedAddress ?? null,
       winningTileId,
       hasMyWinningBet,
+      rolloverAmount,
     },
     leaderboardsProps: {
       data: leaderboardsData,

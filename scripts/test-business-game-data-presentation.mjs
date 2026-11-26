@@ -303,6 +303,11 @@ export function runGameDataPresentationTests() {
     "10\u00d7",
     "empty tile on funded board must reflect marginal payout multiplier",
   );
+  assert.equal(
+    miningGrid.deriveTileMultiplierDisplay({ tilePool: 0, totalFreshPool: 90, betPerTile: 10 }),
+    "9.4\u00d7",
+    "empty tile multiplier must match the 94% V11 winner reward share",
+  );
   assert.equal(miningGrid.deriveTileHeatTier(0, 100, true), "cold");
   assert.equal(miningGrid.deriveTileHeatTier(20, 100, true), "cool");
   assert.equal(miningGrid.deriveTileHeatTier(50, 100, true), "warm");

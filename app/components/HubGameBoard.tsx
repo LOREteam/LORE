@@ -28,6 +28,7 @@ interface HubGameBoardProps {
   coldBootDefaults: boolean;
   liveStateReady: boolean;
   betPerTile?: number;
+  rolloverAmount?: number;
   tileViewData: TileViewRow[];
   gridSelectedTiles: number[];
   winningTileId: number | null;
@@ -167,6 +168,7 @@ export const HubGameBoard = React.memo(function HubGameBoard({
   coldBootDefaults,
   liveStateReady,
   betPerTile = 10,
+  rolloverAmount = 0,
   tileViewData,
   gridSelectedTiles,
   winningTileId,
@@ -246,6 +248,7 @@ export const HubGameBoard = React.memo(function HubGameBoard({
         coldBootDefaults={coldBootDefaults}
         liveStateReady={liveStateReady}
         betPerTile={betPerTile}
+        rolloverAmount={rolloverAmount}
         tileViewData={tileViewData}
         selectedTiles={gridSelectedTiles}
         winningTileId={winningTileId}

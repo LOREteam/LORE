@@ -545,6 +545,7 @@ export function createLineaOreClientViewProps({
       unclaimedWins,
       winningTileId,
       hasMyWinningBet,
+      rolloverAmount,
       leaderboardsData,
       leaderboardsLoading,
       leaderboardsError,

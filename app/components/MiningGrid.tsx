@@ -87,7 +87,7 @@ export function deriveTileMultiplierDisplay({
   rolloverAmount = 0,
   betPerTile = 10,
   hasMyBet = false,
-  rewardShare = 0.92,
+  rewardShare = 0.94,
 }: {
   tilePool: number;
   totalFreshPool: number;

@@ -117,7 +117,7 @@ export const WhitePaper = React.memo(function WhitePaper() {
           </P>
           <Grid2>
             <StatCard label="Winners" value="94.00%" sub="of fresh stake, plus 100% of rollover" color="emerald" />
-            <StatCard label="Surge + Grand Jackpots" value="3.00%" sub="1.50% Surge (2h) + 1.50% Grand (24h)" color="amber" />
+            <StatCard label="Surge + Grand Jackpots" value="3.00%" sub="1.50% Surge (2h) + 1.50% Grand (72h)" color="amber" />
             <StatCard label="Near-Miss + Season XP" value="1.95%" sub="0.95% orthogonal Near-Miss + 1.00% Weekly XP" color="sky" />
             <StatCard label="Treasury + Resolver" value="1.05%" sub="1.00% timelocked treasury + 0.05% resolver (0% burn)" color="violet" />
           </Grid2>
@@ -127,12 +127,12 @@ export const WhitePaper = React.memo(function WhitePaper() {
             <br /><br />
             <B>Surge Jackpot</B> - operates on a 2-hour window (<Code>SURGE_INTERVAL</Code>) with a pity guarantee: once elapsed, the first eligible resolved round with winners awards the <B>entire accumulated Surge pool</B> on top of the 94% base reward.
             <br /><br />
-            <B>Grand Jackpot</B> - operates on a 24-hour window (<Code>GRAND_INTERVAL</Code>) with the same pity guarantee logic for the larger Grand pool.
+            <B>Grand Jackpot</B> - operates on a 3-day / 72-hour window (<Code>GRAND_INTERVAL</Code>) with the same pity guarantee logic for the larger Grand pool.
             <br /><br />
             If nobody bet on the winning tile in a round, the base reward (94%) goes into the <Accent>rollover pool</Accent>, and jackpot pools keep growing - no jackpot can trigger without a real winner.
           </InfoBox>
           <InfoBox emoji="🤝" title="Near-Miss, Season XP & Protocol Fee">
-            0.95% of fresh stake funds the round&apos;s <B>Near-Miss pool</B>, divided proportionally among players on tiles orthogonally adjacent (up/down/left/right) to the winning tile (if none hit adjacent tiles, it rolls over).
+            0.95% of fresh stake funds the round&apos;s <B>Near-Miss pool</B>, divided proportionally among players on tiles orthogonally adjacent (up/down/left/right) to the winning tile (if none hit adjacent tiles, it goes into the Season XP Merkle pool).
             1.00% feeds the <B>Weekly Season XP Merkle pool</B> (<Code>xpMerklePool</Code>), 1.00% accrues to the timelocked treasury recipient, and 0.05% rewards the resolver who executes commit and reveal. There is 0% token burn.
           </InfoBox>
           <P>
@@ -251,7 +251,7 @@ export const WhitePaper = React.memo(function WhitePaper() {
             </Li>
             <Li emoji="📊"><Code>getTileData()</Code> returns all 25 stake totals and unique-user counts</Li>
             <Li emoji="⏰">Epoch-bound bet selectors (<Code>placeBatchBetsBitmapForEpoch</Code>) and resolve commit locks prevent stale-epoch bets</Li>
-            <Li emoji="🎰">Surge (2h) and Grand (24h) jackpot triggers with on-chain pity guarantees at reveal time</Li>
+            <Li emoji="🎰">Surge (2h) and Grand (72h) jackpot triggers with on-chain pity guarantees at reveal time</Li>
             <Li emoji="♻️">Rollover: if nobody hit the winning tile, the 94% base reward flows into <Code>rolloverPool</Code>, inflating the next round</Li>
             <Li emoji="🛡">Reentrancy protection on all state-changing functions; SafeERC20 for all token transfers</Li>
             <Li emoji="🏆">Weekly Season XP rewards verified on-chain via OpenZeppelin Merkle proofs (<Code>claimSeasonReward</Code>)</Li>
@@ -673,7 +673,7 @@ function RoadmapTimeline() {
   const phases = [
     { phase: "Phase 1", status: "live", title: "Core Game", items: ["5×5 mining grid", "Manual & epoch-bound betting", "Reward claiming & Reinvest", "Analytics module"] },
     { phase: "Phase 2", status: "live", title: "Auto-Miner & Near-Miss", items: ["Automated betting bot", "Privy embedded wallet", "0.95% orthogonal Near-Miss consolation", "Session persistence"] },
-    { phase: "Phase 3", status: "live", title: "Surge/Grand & Season XP", items: ["Surge (1.5%, 2h) & Grand (1.5%, 24h) Jackpots", "Commit-reveal randomness", "Weekly Season XP Merkle pool (1%)", "Leaderboards & Achievements"] },
+    { phase: "Phase 3", status: "live", title: "Surge/Grand & Season XP", items: ["Surge (1.5%, 2h) & Grand (1.5%, 72h) Jackpots", "Commit-reveal randomness", "Weekly Season XP Merkle pool (1%)", "Leaderboards & Achievements"] },
     { phase: "Phase 4", status: "next", title: "Mainnet Hardening", items: ["Final mainnet contract config", "Resolver monitoring", "Mobile QA", "Public API for stats"] },
   ];
 

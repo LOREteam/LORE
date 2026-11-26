@@ -62,6 +62,13 @@ export async function runLiveStateRecoverySmoke() {
   const pageErrors = createRuntimePageErrorCounter();
 
   page.on("pageerror", pageErrors.record);
+  await page.route("**/api/live-stream*", async (route) => {
+    await route.fulfill({
+      status: 503,
+      contentType: "application/json",
+      body: JSON.stringify({ error: "controlled sse offline drill" }),
+    });
+  });
   await page.route("**/api/live-state*", async (route) => {
     const attempt = attempts.length + 1;
     const offline = attempt >= 2 && attempt <= 6;

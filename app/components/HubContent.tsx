@@ -93,6 +93,7 @@ interface HubContentProps {
   walletAddress?: string | null;
   winningTileId: number | null;
   hasMyWinningBet: boolean;
+  rolloverAmount?: number;
 }
 
 export const HubContent = React.memo(function HubContent({
@@ -144,6 +145,7 @@ export const HubContent = React.memo(function HubContent({
   walletAddress,
   winningTileId,
   hasMyWinningBet,
+  rolloverAmount = 0,
 }: HubContentProps) {
   const publicClient = usePublicClient({ chainId: APP_CHAIN_ID });
   const readOnlyPresentation = getHubReadOnlyPresentation(readOnlyReason);
@@ -397,6 +399,7 @@ export const HubContent = React.memo(function HubContent({
             coldBootDefaults={effectiveColdBootDefaults}
             liveStateReady={effectiveLiveStateReady}
             betPerTile={Number.parseFloat(manualBetForm.betAmount.replace(",", ".")) || 10}
+            rolloverAmount={isDemoActive ? 0 : rolloverAmount}
             tileViewData={effectiveTileViewData}
             gridSelectedTiles={effectiveSelectedTiles}
             winningTileId={effectiveWinningTileId}

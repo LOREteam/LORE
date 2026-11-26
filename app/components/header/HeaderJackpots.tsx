@@ -163,15 +163,41 @@ export const HeaderJackpots = React.memo(function HeaderJackpots({
   }, [isPageVisible]);
 
   const dailyWindow = useMemo(() => {
+    // V11 stores surgeWindowStart (Unix timestamp seconds >= 1e9), V10 stores UTC day index (< 1e9).
+    if (jackpotInfo.lastDailyDay >= 1_000_000_000) {
+      const surgeMs = 2 * 3_600_000;
+      const startMs = jackpotInfo.lastDailyDay * 1000;
+      const elapsed = Math.max(0, nowMs - startMs);
+      const leftMs = Math.max(0, startMs + surgeMs - nowMs);
+      const h = Math.floor(leftMs / 3_600_000);
+      const m = Math.floor((leftMs % 3_600_000) / 60_000);
+      return {
+        pct: Math.min(100, (elapsed / surgeMs) * 100),
+        leftLabel: leftMs === 0 ? "Pity ready" : `${h}h ${m}m left`,
+      };
+    }
     const dayMs = 86_400_000;
     const elapsed = nowMs % dayMs;
     const leftMs = dayMs - elapsed;
     const h = Math.floor(leftMs / 3_600_000);
     const m = Math.floor((leftMs % 3_600_000) / 60_000);
     return { pct: (elapsed / dayMs) * 100, leftLabel: `${h}h ${m}m left` };
-  }, [nowMs]);
+  }, [nowMs, jackpotInfo.lastDailyDay]);
 
   const weeklyWindow = useMemo(() => {
+    // V11 stores grandWindowStart (Unix timestamp seconds >= 1e9, 3-day / 72h window), V10 stores UTC week index.
+    if (jackpotInfo.lastWeeklyWeek >= 1_000_000_000) {
+      const grandMs = 3 * 86_400_000;
+      const startMs = jackpotInfo.lastWeeklyWeek * 1000;
+      const elapsed = Math.max(0, nowMs - startMs);
+      const leftMs = Math.max(0, startMs + grandMs - nowMs);
+      const d = Math.floor(leftMs / 86_400_000);
+      const h = Math.floor((leftMs % 86_400_000) / 3_600_000);
+      return {
+        pct: Math.min(100, (elapsed / grandMs) * 100),
+        leftLabel: leftMs === 0 ? "Pity ready" : `${d}d ${h}h left`,
+      };
+    }
     const weekMs = 604_800_000;
     const mondayOffsetMs = 3 * 86_400_000;
     const shifted = nowMs + mondayOffsetMs;
@@ -180,12 +206,12 @@ export const HeaderJackpots = React.memo(function HeaderJackpots({
     const d = Math.floor(leftMs / 86_400_000);
     const h = Math.floor((leftMs % 86_400_000) / 3_600_000);
     return { pct: (elapsed / weekMs) * 100, leftLabel: `${d}d ${h}h left` };
-  }, [nowMs]);
+  }, [nowMs, jackpotInfo.lastWeeklyWeek]);
 
   const todayDayIdx = Math.floor(nowMs / 86_400_000);
-  const dailyAwardedToday = jackpotInfo.lastDailyDay === todayDayIdx;
+  const dailyAwardedToday = jackpotInfo.lastDailyDay < 1_000_000_000 && jackpotInfo.lastDailyDay === todayDayIdx;
   const weeklyNowIdx = Math.floor((nowMs + 3 * 86_400_000) / 604_800_000);
-  const weeklyAwardedThisWeek = jackpotInfo.lastWeeklyWeek === weeklyNowIdx;
+  const weeklyAwardedThisWeek = jackpotInfo.lastWeeklyWeek < 1_000_000_000 && jackpotInfo.lastWeeklyWeek === weeklyNowIdx;
   const latestDailyAward = useMemo(
     () =>
       historyReady && jackpotInfo.lastDailyJackpotEpoch

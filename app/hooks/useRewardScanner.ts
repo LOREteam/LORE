@@ -648,13 +648,33 @@ export function useRewardScanner(
         contracts: epochIds.map((epochId) => ({
           address: CONTRACT_ADDRESS,
           abi: GAME_ABI,
+          functionName: "getClaimableSummary" as const,
+          args: [address as `0x${string}`, [BigInt(epochId)]],
+        })),
+      });
+      if (results.some((entry) => entry?.status === "success" && Array.isArray(entry.result))) {
+        const claimed = new Set<string>();
+        epochIds.forEach((epochId, index) => {
+          const entry = results[index];
+          if (entry?.status !== "success" || !Array.isArray(entry.result)) return;
+          const [winWei, nearMissWei] = entry.result as [bigint, bigint];
+          if (typeof winWei === "bigint" && typeof nearMissWei === "bigint" && winWei === 0n && nearMissWei === 0n) {
+            claimed.add(epochId);
+          }
+        });
+        return claimed;
+      }
+      const fallbackResults = await publicClient.multicall({
+        contracts: epochIds.map((epochId) => ({
+          address: CONTRACT_ADDRESS,
+          abi: GAME_ABI,
           functionName: "rewardClaimed" as const,
           args: [BigInt(epochId), address],
         })),
       });
       const claimed = new Set<string>();
       epochIds.forEach((epochId, index) => {
-        if (results[index]?.result === true) {
+        if (fallbackResults[index]?.result === true) {
           claimed.add(epochId);
         }
       });
@@ -747,14 +767,28 @@ export function useRewardScanner(
           const completeEpochResults = requireCompleteRewardScanMulticallResults(epochResults, epochIds.length, "epochs");
           const completeClaimResults = requireCompleteRewardScanMulticallResults(claimResults, epochIds.length, "rewardClaimed");
           const potentialWins: { id: bigint; winTile: bigint; rewardPool: bigint }[] = [];
+          const nearMissEpochIds: bigint[] = [];
           epochIds.forEach((id, index) => {
-            const epRes = requireRewardScanValue(completeEpochResults[index]?.result, isEpochTuple, `epochs[${index}]`);
+            const rawTuple = completeEpochResults[index]?.result as readonly unknown[] | undefined;
+            const epRes = requireRewardScanValue(rawTuple, isEpochTuple, `epochs[${index}]`);
             const claimed = requireRewardScanValue(completeClaimResults[index]?.result, isBoolean, `rewardClaimed[${index}]`);
             if (claimed === false && epRes[7] === true) {
               potentialWins.push({ id, rewardPool: epRes[1], winTile: BigInt(epRes[5]) });
             }
+            if (
+              Array.isArray(rawTuple) &&
+              rawTuple.length >= 11 &&
+              rawTuple[7] === true &&
+              typeof rawTuple[2] === "bigint" &&
+              rawTuple[2] > 0n &&
+              typeof rawTuple[3] === "bigint" &&
+              rawTuple[3] > 0n
+            ) {
+              nearMissEpochIds.push(id);
+            }
           });
 
+          const scannedEpochWins = new Map<string, bigint>();
           if (potentialWins.length > 0) {
             const [betResults, tilePoolResults] = await Promise.all([
               publicClient.multicall({
@@ -771,13 +805,46 @@ export function useRewardScanner(
             if (requestId !== requestIdRef.current) return;
 
             const resolvedAtResults = potentialWins.map(() => ({ status: "success" as const, result: 0n }));
-            wins.push(...collectCompleteOpenRewardScanWins({
+            for (const entry of collectCompleteOpenRewardScanWins({
               potentialWins,
               betResults,
               tilePoolResults,
               resolvedAtResults,
               chainTimestamp,
-            }));
+            })) {
+              scannedEpochWins.set(entry.epoch, BigInt(entry.amountWei));
+            }
+          }
+
+          if (nearMissEpochIds.length > 0) {
+            try {
+              const claimableResults = await publicClient.multicall({
+                contracts: nearMissEpochIds.map((id) => ({
+                  address: CONTRACT_ADDRESS,
+                  abi: GAME_ABI,
+                  functionName: "getClaimableSummary" as const,
+                  args: [address, [id]],
+                })),
+              });
+              if (requestId !== requestIdRef.current) return;
+              nearMissEpochIds.forEach((id, index) => {
+                const row = claimableResults[index];
+                if (row?.status !== "success" || !Array.isArray(row.result)) return;
+                const [, nearMissWei] = row.result as [bigint, bigint];
+                if (typeof nearMissWei === "bigint" && nearMissWei > 0n) {
+                  const key = id.toString();
+                  scannedEpochWins.set(key, (scannedEpochWins.get(key) ?? 0n) + nearMissWei);
+                }
+              });
+            } catch {
+              // Ignore if optional getClaimableSummary is unavailable on mocked/legacy providers.
+            }
+          }
+
+          for (const [epochKey, amountWei] of scannedEpochWins.entries()) {
+            if (amountWei > 0n) {
+              wins.push({ epoch: epochKey, amountWei: amountWei.toString() });
+            }
           }
         }
       };
