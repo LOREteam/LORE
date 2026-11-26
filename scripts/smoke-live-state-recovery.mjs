@@ -12,7 +12,8 @@ import {
 } from "./runtime-smoke-error-policy.mjs";
 
 const BASE_URL = process.env.SMOKE_BASE_URL || "http://localhost:3004";
-const TIMEOUT_MS = 90_000;
+// Production LIVE_STATE_FALLBACK_POLL_MS=20_000 with backoff 1,1,2,3,4 intervals (20+20+40+60+80+20s = ~240-265s) for 8 attempts.
+const TIMEOUT_MS = 320_000;
 const BROWSER_CANDIDATES = [
   process.env.SMOKE_BROWSER_EXECUTABLE,
   "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
@@ -94,8 +95,12 @@ export async function runLiveStateRecoverySmoke() {
     const maxRetryGapMs = Math.max(
       ...attempts.slice(2, 7).map((attempt, index) => attempt.at - attempts[index + 1].at),
     );
-    if (maxRetryGapMs > 23_000) {
+    if (maxRetryGapMs > 85_000) {
       throw new Error(`live-state retry gap exceeded bound: ${maxRetryGapMs}ms`);
+    }
+    const recoveryCadenceGapMs = attempts[7].at - attempts[6].at;
+    if (recoveryCadenceGapMs > 25_000) {
+      throw new Error(`live-state poll cadence did not reset after recovery: ${recoveryCadenceGapMs}ms`);
     }
     if (pageErrors.count() > 0) {
       throw new Error(`page errors during recovery drill: ${pageErrors.count()}`);
@@ -107,6 +112,7 @@ export async function runLiveStateRecoverySmoke() {
       controlledFailures: attempts.filter((attempt) => attempt.offline).length,
       recoverySuccesses: lastTwo.length,
       maxRetryGapMs,
+      recoveryCadenceGapMs,
       chartStayedMounted: true,
       pageErrors: pageErrors.count(),
     }));

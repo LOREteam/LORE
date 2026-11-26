@@ -4,7 +4,7 @@ import { basename, resolve } from "node:path";
 import { resolveCanaryProofProfile } from "./canary-proof-profile.mjs";
 import { hasPublicProofHttpsUrl as hasPublicHttpsUrl } from "./collect-proof-common.mjs";
 import { requireV10RedactedRpcLabel } from "./v10-preview-consent-envelope.mjs";
-import { verifyV10SepoliaDeploymentManifest } from "./verify-v10-sepolia-deployment-manifest.mjs";
+import { verifyActiveSepoliaDeploymentManifest } from "./verify-v10-sepolia-deployment-manifest.mjs";
 
 const JSONL_READ_CHUNK_BYTES = 64 * 1024;
 const MAX_CANARY_ARTIFACT_TEXT_BYTES = 256 * 1024;
@@ -1772,7 +1772,10 @@ function evaluateCanaryAdmission({
   if (requireV10DeploymentManifest) {
     let deploymentManifest;
     try {
-      deploymentManifest = verifyV10SepoliaDeploymentManifest({ verifyGitArtifact: false });
+      deploymentManifest = verifyActiveSepoliaDeploymentManifest({
+        contractAddress: normalizedAdmissionContract,
+        verifyGitArtifact: false,
+      });
     } catch (error) {
       failures.push(`canonical V10 deployment manifest is unavailable: ${error instanceof Error ? error.message : String(error)}`);
     }

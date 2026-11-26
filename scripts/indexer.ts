@@ -246,6 +246,34 @@ const independentRpcClients = INDEXER_RPC_URLS.map((url) => createPublicClient({
 
 type IndependentRpcClient = (typeof independentRpcClients)[number];
 
+const providerMaxLogRangeBlocks = new WeakMap<IndependentRpcClient, bigint>();
+
+function extractExplicitProviderMaxBlockRange(error: unknown): bigint | null {
+  const parts: string[] = [];
+  let current: unknown = error;
+  const seen = new Set<unknown>();
+  for (let depth = 0; depth < 6 && current != null; depth += 1) {
+    if (typeof current === "string") {
+      parts.push(current);
+      break;
+    }
+    if (typeof current !== "object" || seen.has(current)) break;
+    seen.add(current);
+    for (const key of ["message", "shortMessage", "details"] as const) {
+      const val = (current as Record<string, unknown>)[key];
+      if (typeof val === "string") parts.push(val);
+    }
+    current = (current as { cause?: unknown }).cause;
+  }
+  const combined = parts.join(" ");
+  const match = combined.match(/\branges?\s+over\s+(\d+)\s+blocks\b/i)
+    ?? combined.match(/\bmax(?:imum)?\s+block\s+range[^0-9]{0,20}(\d+)\b/i);
+  if (!match) return null;
+  const parsed = BigInt(match[1]);
+  if (parsed <= 0n) return null;
+  return parsed < MIN_ADAPTIVE_LOG_RANGE_BLOCKS ? MIN_ADAPTIVE_LOG_RANGE_BLOCKS : parsed;
+}
+
 // Storage helpers
 function storagePatch(path: string, data: Record<string, unknown>) {
   patchJsonPath(path, data);
@@ -334,8 +362,9 @@ async function fetchLogsRequestWithRetry(
   kind: "log fetch" | "indexed log fetch",
   budget: IndexerRpcWorkBudget,
   signal: AbortSignal,
+  maxAttempts = RETRY_COUNT,
 ): Promise<Log[]> {
-  for (let attempt = 0; attempt < RETRY_COUNT; attempt++) {
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
     try {
       signal.throwIfAborted();
       const request = {
@@ -361,18 +390,50 @@ async function fetchLogsRequestWithRetry(
       if (isIndexerRpcWorkBudgetError(err)) throw err;
       if (isIndexerRpcResponseLimitError(err)) throw err;
       const msg = describeIndexerError(err).slice(0, 80);
-      if (attempt < RETRY_COUNT - 1) {
+      if (attempt < maxAttempts - 1) {
         const wait = RETRY_DELAY_MS * (attempt + 1);
-        console.warn(`  [retry ${attempt + 1}/${RETRY_COUNT}] ${from}-${to}: ${msg} - wait ${wait}ms`);
+        console.warn(`  [retry ${attempt + 1}/${maxAttempts}] ${from}-${to}: ${msg} - wait ${wait}ms`);
         signal.throwIfAborted();
         await delay(Math.min(wait, budget.remainingTimeMs()), signal);
         signal.throwIfAborted();
       } else {
-        throw new Error(`${kind} failed for ${from}-${to} after ${RETRY_COUNT} retries: ${msg}`);
+        throw new Error(`${kind} failed for ${from}-${to} after ${maxAttempts} retries: ${msg}`);
       }
     }
   }
   throw new Error(`${kind} failed for ${from}-${to}: exhausted retries`);
+}
+
+async function fetchLogsInFixedSlices(
+  rpcClient: IndependentRpcClient,
+  topics: Array<`0x${string}`>,
+  label: string,
+  from: bigint,
+  to: bigint,
+  sliceBlocks: bigint,
+  budget: IndexerRpcWorkBudget,
+  signal: AbortSignal,
+): Promise<Log[]> {
+  const collected: Log[] = [];
+  for (let cursor = from; cursor <= to; cursor += sliceBlocks) {
+    signal.throwIfAborted();
+    const subTo = cursor + sliceBlocks - 1n < to ? cursor + sliceBlocks - 1n : to;
+    const chunkLogs = await fetchLogsRequestAdaptiveSplit(
+      rpcClient,
+      topics,
+      `${label}:${cursor}-${subTo}`,
+      cursor,
+      subTo,
+      budget,
+      signal,
+    );
+    collected.push(...chunkLogs);
+    if (subTo < to) {
+      signal.throwIfAborted();
+      await delay(Math.min(INTER_CHUNK_DELAY_MS, budget.remainingTimeMs()), signal);
+    }
+  }
+  return collected;
 }
 
 async function fetchLogsRequestAdaptiveSplit(
@@ -385,8 +446,14 @@ async function fetchLogsRequestAdaptiveSplit(
   signal: AbortSignal,
 ): Promise<Log[]> {
   const kind = topics.length === 1 ? "log fetch" : "indexed log fetch";
+  const knownCap = providerMaxLogRangeBlocks.get(rpcClient);
+  const totalSpan = to - from + 1n;
+  if (knownCap !== undefined && totalSpan > knownCap) {
+    return fetchLogsInFixedSlices(rpcClient, topics, label, from, to, knownCap, budget, signal);
+  }
   try {
     signal.throwIfAborted();
+    const maxAttempts = totalSpan > CHUNK_BLOCKS ? 1 : RETRY_COUNT;
     const logs = await fetchLogsRequestWithRetry(
       rpcClient,
       topics,
@@ -395,6 +462,7 @@ async function fetchLogsRequestAdaptiveSplit(
       kind,
       budget,
       signal,
+      maxAttempts,
     );
     signal.throwIfAborted();
     return logs;
@@ -403,6 +471,16 @@ async function fetchLogsRequestAdaptiveSplit(
     if (isIndexerRpcWorkBudgetError(err)) throw err;
     const responseLimitErr = getIndexerRpcResponseLimitError(err);
     if (responseLimitErr && !responseLimitErr.message.endsWith("upstream_range")) throw err;
+    const explicitMax = extractExplicitProviderMaxBlockRange(err);
+    if (explicitMax !== null) {
+      providerMaxLogRangeBlocks.set(rpcClient, explicitMax);
+      if (totalSpan > explicitMax) {
+        console.warn(
+          `  [cap] ${label} ${from}-${to}: provider max range ${explicitMax} blocks; iterating sequentially`,
+        );
+        return fetchLogsInFixedSlices(rpcClient, topics, label, from, to, explicitMax, budget, signal);
+      }
+    }
     const span = to - from + 1n;
     if (span <= MIN_ADAPTIVE_LOG_RANGE_BLOCKS) {
       throw err;
@@ -534,12 +612,43 @@ async function readWithExactIndexerRpcAgreement<T>(
 }
 
 async function readAgreedHeadBlockNumber(budget: IndexerRpcWorkBudget) {
-  return readWithExactIndexerRpcAgreement(
-    "getBlockNumber",
-    (rpcClient) => rpcClient.getBlockNumber(),
-    (blockNumber) => blockNumber.toString(),
-    budget,
-  );
+  try {
+    return await readWithExactIndexerRpcAgreement(
+      "getBlockNumber",
+      (rpcClient) => rpcClient.getBlockNumber(),
+      (blockNumber) => blockNumber.toString(),
+      budget,
+    );
+  } catch (error) {
+    if (!(error instanceof Error) || !error.message.includes("disagreed on normalized value")) {
+      throw error;
+    }
+    const heads = await Promise.all(
+      independentRpcClients.map(async (rpcClient, index) => {
+        const timeoutMs = Math.min(RPC_CALL_TIMEOUT_MS, budget.consumeRpcCall());
+        const abortController = new AbortController();
+        return withRpcTimeout(
+          rpcClient.getBlockNumber(),
+          `getBlockNumberFallback:provider-${index + 1}`,
+          timeoutMs,
+          abortController.signal,
+        ).catch(() => null);
+      }),
+    );
+    const validHeads = heads.filter((value): value is bigint => value !== null);
+    if (validHeads.length < 2) throw error;
+    const minHead = validHeads.reduce((min, cur) => (cur < min ? cur : min));
+    const maxHead = validHeads.reduce((max, cur) => (cur > max ? cur : max));
+    if (maxHead - minHead > 4n) throw error;
+    const agreedBlock = await readWithExactIndexerRpcAgreement(
+      `getBlockHeader:${minHead}`,
+      (rpcClient) => rpcClient.getBlock({ blockNumber: minHead }),
+      (block) => `${block.number ?? ""}:${(block.hash ?? "").toLowerCase()}`,
+      budget,
+    );
+    if (agreedBlock.number === null || !agreedBlock.hash) throw error;
+    return agreedBlock.number;
+  }
 }
 
 function filterLogsByTopics(logs: Log[], topics: Array<`0x${string}`>) {

@@ -1,0 +1,17 @@
+{
+  "schema": 1,
+  "network": "sepolia",
+  "chainId": 59141,
+  "contractAddress": "0xf38f9bfafbf03eb6ae9ba35e905d6d947de98fba",
+  "deployBlock": "33814197",
+  "deploymentTransactionHash": "0xa09821533cebf6a6dd9376d1b02325b1a6fbf569221ed226e90084dc31c85e56",
+  "sourceArtifactGitSha": "25757248d53fac2578eda99a005d1b8e62c7cea2",
+  "compilationManifestSha256": "6d98bd0a766c4331dc226e393853d7cfedab2392865781e18837ad7dfc576358",
+  "sourceSha256": "7560bc84d93912a26370a84fe0f92c50bbd7a52ca2b81eabfb1b7f160add9a11",
+  "abiSha256": "4b6dd32a0c6a5932cefeaac6dd9e22fb893c110fe75881df852f167588f5726e",
+  "runtimeBytecodeSha256": "49dbe2478f4d0d49177b6d310dddb9d3e72c9a1d31b527f6bff52fce7b5ab768",
+  "normalizedExecutableRuntimeSha256": "57e034ca4ff12954c477a3e5c05917334cee3215045186e6fee8bee2317fbf2b",
+  "epochBoundBetSelector": "0xd2815478",
+  "epochBoundBetsRequired": true,
+  "historicalContractAddresses": ["0x985c71613bb73fac5653c253a8ba37cd0ec8ab9a"]
+}

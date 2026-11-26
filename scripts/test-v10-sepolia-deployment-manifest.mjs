@@ -2,7 +2,13 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { parseV10SepoliaDeploymentManifest, verifyV10SepoliaDeploymentManifest } from "./verify-v10-sepolia-deployment-manifest.mjs";
+import {
+  parseV10SepoliaDeploymentManifest,
+  resolveSepoliaManifestTarget,
+  verifyActiveSepoliaDeploymentManifest,
+  verifyV10SepoliaDeploymentManifest,
+  verifyV11SepoliaDeploymentManifest,
+} from "./verify-v10-sepolia-deployment-manifest.mjs";
 
 export function runV10SepoliaDeploymentManifestTests({ verifyGitArtifact = true } = {}) {
   const root = process.cwd();
@@ -22,6 +28,25 @@ export function runV10SepoliaDeploymentManifestTests({ verifyGitArtifact = true 
   assert.equal(verifyV10SepoliaDeploymentManifest({ projectRoot: root, verifyGitArtifact: false }).verifierGitSha, null);
   assert.equal(result.historicalTargetsExcluded, true);
   assert.equal(result.transactionSent, false);
+
+  const v11Raw = readFileSync(path.join(root, "config", "lineaV11SepoliaDeploymentManifest.json"), "utf8");
+  const v11Manifest = parseV10SepoliaDeploymentManifest(v11Raw);
+  assert.equal(v11Manifest.contractAddress, "0xf38f9bfafbf03eb6ae9ba35e905d6d947de98fba");
+  assert.equal(v11Manifest.deployBlock, "33814197");
+  assert.equal(resolveSepoliaManifestTarget({ projectRoot: root }), "v11");
+  assert.equal(resolveSepoliaManifestTarget({ projectRoot: root, contractAddress: manifest.contractAddress }), "v10");
+  const v11Result = verifyV11SepoliaDeploymentManifest({
+    projectRoot: root,
+    verifyGitArtifact,
+    requireActivePublicConfig: true,
+  });
+  assert.equal(v11Result.status, "pass");
+  assert.equal(v11Result.target, "v11");
+  assert.equal(v11Result.contractAddress, "0xf38f9bfafbf03eb6ae9ba35e905d6d947de98fba");
+  assert.equal(
+    verifyActiveSepoliaDeploymentManifest({ projectRoot: root, verifyGitArtifact: false }).contractAddress,
+    "0xf38f9bfafbf03eb6ae9ba35e905d6d947de98fba",
+  );
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

@@ -1,36 +1,30 @@
 # Release Candidate Current Manifest
 
-Last updated: 2026-11-26.
+Last updated: 2026-11-27.
 
 ## Scope Binding
 
 - branch: `codex/repo-cleanup`
-- base_head: `c552943837ad592671a326ffaac5642827996521`
-- release_candidate_count: 17 (17 tracked modified, 0 untracked)
+- base_head: `1c93fbf86f13fba03091619114e6ccc7baeddc99`
+- release_candidate_count: 11 (10 tracked modified, 1 untracked)
 - excluded_artifacts_count: 31
-- candidate_list_sha256: `6e4009bad1f312c8b671e1b9960ea79bdd43320b57ca1147b38f0a3de09b9167`
+- candidate_list_sha256: `922bb8073ff1c05e8e683e475e6e36df2962e27cfb4e891543c1df66a98ec424`
 - excluded_list_sha256: `80b1318611f71d9915395865a7bd74d49d890cb25b7318afa0e0caa8348ca72e`
 
-## Candidate Paths (17)
+## Candidate Paths (11)
 
 ```text
-app/components/FAQ.tsx
-app/components/HubContent.tsx
-app/components/HubGameBoard.tsx
-app/components/MiningGrid.tsx
-app/components/WhitePaper.tsx
-app/components/header/HeaderJackpots.tsx
-app/hooks/useRewardScanner.ts
-app/lib/lineaOreClientSectionBuilders.ts
-app/lib/lineaOreClientViewProps.ts
+config/lineaV11SepoliaDeploymentManifest.json
 docs/current_state.md
 docs/release-candidate-current.md
 docs/remaining-worklist.md
-docs/testnet-signed-revert.json
-scripts/smoke-browser.mjs
+scripts/analyze-live-canary-proof.mjs
+scripts/indexer.ts
+scripts/live-round-canary.ts
 scripts/smoke-live-state-recovery.mjs
-scripts/test-business-game-data-presentation.mjs
-scripts/test-new-features-v11.mjs
+scripts/test-v10-sepolia-deployment-manifest.mjs
+scripts/v10-runtime-identity.ts
+scripts/verify-v10-sepolia-deployment-manifest.mjs
 ```
 
 ## Retained Excluded Evidence Paths (31)

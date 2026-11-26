@@ -59,14 +59,18 @@ import {
   loadLiveTestExecutionWalletConfig,
   loadLiveTestPublicWalletConfig,
 } from "./live-test-wallet-config.mjs";
-import { assertV10RuntimeIdentity, type V10RuntimeIdentity } from "./v10-runtime-identity";
+import { assertV10RuntimeIdentity, type RuntimeIdentityTarget, type V10RuntimeIdentity } from "./v10-runtime-identity";
 import {
   acquireV10CanaryExecutionLease,
   consumeV10PreviewConsent,
   releaseV10CanaryExecutionLease,
 } from "./v10-preview-consent-store.mjs";
 import { requireV10RedactedRpcLabel } from "./v10-preview-consent-envelope.mjs";
-import { verifyV10SepoliaDeploymentManifest } from "./verify-v10-sepolia-deployment-manifest.mjs";
+import { verifyActiveSepoliaDeploymentManifest } from "./verify-v10-sepolia-deployment-manifest.mjs";
+
+const V10_SEPOLIA_CONTRACT_ADDRESS = "0x985c71613bb73fac5653c253a8ba37cd0ec8ab9a";
+const CONTRACT_TARGET: RuntimeIdentityTarget =
+  CONTRACT_ADDRESS.toLowerCase() === V10_SEPOLIA_CONTRACT_ADDRESS ? "v10" : "v11";
 
 const APP_NETWORK = getConfiguredLineaNetwork();
 const APP_CHAIN = getLineaChain(APP_NETWORK);
@@ -314,6 +318,7 @@ type RoundEvent = {
   repeat?: boolean;
   prepareMs?: number;
   receiptMs?: number;
+  resolveAction?: "commitResolve" | "revealResolve" | "recommitResolve";
   resolverFallbackUsed?: boolean;
   rssBytes?: number;
   rpcLabel?: string;
@@ -783,8 +788,9 @@ function createV10ConsentPlan(publicConfig: PublicWalletAdmission): V10ConsentPl
     throw new Error("V10 consent plan requires a canonical public wallet-set SHA-256");
   }
   const policy = createV10ConsentPolicy();
-  const deploymentManifest = verifyV10SepoliaDeploymentManifest({
+  const deploymentManifest = verifyActiveSepoliaDeploymentManifest({
     projectRoot: PROJECT_ROOT,
+    contractAddress: CONTRACT_ADDRESS,
     verifyGitArtifact: true,
   }) as V10DeploymentManifestBinding;
   if (
@@ -792,7 +798,7 @@ function createV10ConsentPlan(publicConfig: PublicWalletAdmission): V10ConsentPl
     || deploymentManifest.deployBlock !== policy.target.contractDeployBlock
     || deploymentManifest.epochBoundBetsRequired !== true
   ) {
-    throw new Error("V10 consent target does not match the canonical Sepolia deployment manifest");
+    throw new Error(`${CONTRACT_TARGET.toUpperCase()} consent target does not match the canonical Sepolia deployment manifest`);
   }
 
   return {
@@ -1442,9 +1448,10 @@ async function resolveIfNeeded(params: {
   const epochKey = epoch.toString();
   const now = Date.now();
   if (pendingResolveEpochs.has(epochKey)) return;
-  const lastAttemptAt = attemptedResolveEpochs.get(epochKey);
+  const resolveCooldownKey = `${epochKey}:${resolveAction}`;
+  const lastAttemptAt = attemptedResolveEpochs.get(resolveCooldownKey);
   if (lastAttemptAt != null && now - lastAttemptAt < RESOLVE_RETRY_COOLDOWN_MS) return;
-  attemptedResolveEpochs.set(epochKey, now);
+  attemptedResolveEpochs.set(resolveCooldownKey, now);
 
   for (const [resolverIndex, resolver] of resolvers.entries()) {
     const startedAt = Date.now();
@@ -1537,6 +1544,7 @@ async function resolveIfNeeded(params: {
         ok: receipt.status === "success",
         role: resolver.role,
         round: -1,
+        resolveAction,
         resolverFallbackUsed: resolverIndex > 0,
         secondsLeft,
         timestamp: new Date().toISOString(),
@@ -1559,6 +1567,7 @@ async function resolveIfNeeded(params: {
           errorKind: classified.kind,
           mode: "resolve",
           ok: false,
+          resolveAction,
           role: resolver.role,
           round: -1,
           secondsLeft,
@@ -1758,8 +1767,11 @@ async function placeRound(params: {
   const nativeBalance = await publicClient.getBalance({ address: wallet.account.address });
   const fees = await getBetFeeOverrides(publicClient);
   const preparedAt = Date.now();
-  const functionName = CONTRACT_REQUIRES_EPOCH_BOUND_BETS
-    ? "placeBatchBetsBitmapForEpoch"
+  const useEpochBoundBets = CONTRACT_REQUIRES_EPOCH_BOUND_BETS || CONTRACT_TARGET === "v11";
+  const functionName = useEpochBoundBets
+    ? (mode === "arrays" && !CONTRACT_REQUIRES_EPOCH_BOUND_BETS
+      ? "placeBatchBetsForEpoch"
+      : "placeBatchBetsBitmapForEpoch")
     : mode === "single"
       ? "placeBet"
       : mode === "bitmap"
@@ -1767,8 +1779,10 @@ async function placeRound(params: {
         : mode === "sameAmount"
           ? "placeBatchBetsSameAmount"
           : "placeBatchBets";
-  const args = CONTRACT_REQUIRES_EPOCH_BOUND_BETS
-    ? [epoch, tileIdsToMask(tiles), plan.amount]
+  const args = useEpochBoundBets
+    ? (functionName === "placeBatchBetsForEpoch"
+      ? [epoch, tiles.map(BigInt), plan.amounts]
+      : [epoch, tileIdsToMask(tiles), plan.amount])
     : mode === "single"
       ? [BigInt(tiles[0]), plan.amounts[0]]
       : mode === "bitmap"
@@ -2050,7 +2064,7 @@ async function main() {
   const plannedBetTransactions = TARGET_ROUNDS * (REPEAT_SAME_BET ? 2 : 1);
 
   initializeLiveCanaryLogFile({ logPath });
-  console.log(`[live-canary] network=${APP_NETWORK} chainId=${APP_CHAIN.id}`);
+  console.log(`[live-canary] network=${APP_NETWORK} chainId=${APP_CHAIN.id} contractTarget=${CONTRACT_TARGET}`);
   console.log(`[live-canary] contract=${VERBOSE_TARGETS ? CONTRACT_ADDRESS : "configured"}`);
   console.log(`[live-canary] token=${VERBOSE_TARGETS ? LINEA_TOKEN_ADDRESS : "configured"}`);
   console.log(`[live-canary] rpcLabel=${RPC_LABEL} readRpcCount=${readRpcUrls.length} broadcastRpcCount=${broadcastRpcUrls.length}`);
@@ -2080,12 +2094,16 @@ async function main() {
     reader: publicClient,
     snapshotBlock: identitySnapshot.number,
     snapshotBlockHash: identitySnapshot.hash,
+    target: CONTRACT_TARGET,
   });
   console.log(
     `[live-canary] runtimeIdentity deployBlock=${runtimeIdentity.deployBlock} ` +
       `runtimeDigest=${runtimeIdentity.normalizedRuntimeSha256.slice(0, 12)}…`,
   );
-  const deploymentManifest = verifyV10SepoliaDeploymentManifest({ verifyGitArtifact: false }) as V10DeploymentManifestBinding;
+  const deploymentManifest = verifyActiveSepoliaDeploymentManifest({
+    contractAddress: CONTRACT_ADDRESS,
+    verifyGitArtifact: false,
+  }) as V10DeploymentManifestBinding;
   if (
     runtimeIdentity.contractAddress.toLowerCase() !== deploymentManifest.contractAddress
     || runtimeIdentity.deployBlock !== deploymentManifest.deployBlock

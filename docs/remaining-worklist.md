@@ -56,6 +56,15 @@ under [`docs/archive/`](archive/).
       `run-p1-hardening-tests.mjs --include-evm` (`42/42`), `run-business-logic-summary.mjs`
       (`0` assertion failures), `audit-p1-behavior.mjs` (`5876/6412`, `91.64%`), and
       `smoke:browser` before local commit on `codex/repo-cleanup` (no `git push`/PR/deploy).
+- [x] Bind `scripts/live-round-canary.ts`, `v10-runtime-identity.ts` (`--target=v11`),
+      `verify-v10-sepolia-deployment-manifest.mjs`, and `analyze-live-canary-proof.mjs`
+      to [`config/lineaV11SepoliaDeploymentManifest.json`](../config/lineaV11SepoliaDeploymentManifest.json)
+      (`0xf38f9bfafbf03eb6ae9ba35e905d6d947de98fba`, `33814197`), pass V11 live Sepolia
+      dry-run (`ready=3/3` on `MANUAL,AUTOMINER_B,AUTOMINER_C`), fix `smoke-live-state-recovery.mjs`
+      (`8/8` PASS), harden `indexer.ts` for `100`-block dRPC slicing & common head agreement,
+      pass `30s` `measure-browser-baseline.mjs` & `3m` `load:http` (`64795 reqs`, `0.00%` fail),
+      and re-pass `tsc`, `eslint` (`670` files), `run-p1-hardening-tests --include-evm` (`42/42`),
+      `run-business-logic-summary` (`0` assertion failures), and `audit-p1-behavior` (`5884/6420`, `91.65%`).
 - [ ] Run and seal the supported final security scan of that exact immutable
       SHA. Existing scans are historical patch evidence, not final-SHA proof.
 - [ ] Obtain green hosted Linux/Windows CI for the exact final commit.

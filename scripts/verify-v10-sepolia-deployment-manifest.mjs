@@ -6,16 +6,35 @@ import { fileURLToPath } from "node:url";
 import { resolveTrustedGitExecutable } from "./build-provenance.mjs";
 
 const DEFAULT_MANIFEST_PATH = "config/lineaV10SepoliaDeploymentManifest.json";
-const COMPILATION_MANIFEST_PATH = "contracts/LineaOreV10.compilation.json";
+const V11_MANIFEST_PATH = "config/lineaV11SepoliaDeploymentManifest.json";
 const PUBLIC_CONFIG_PATH = "config/publicConfig.ts";
+const V10_SEPOLIA_CONTRACT_ADDRESS = "0x985c71613bb73fac5653c253a8ba37cd0ec8ab9a";
 const V11_SEPOLIA_CONTRACT_ADDRESS = "0xf38f9bfafbf03eb6ae9ba35e905d6d947de98fba";
 const V11_SEPOLIA_DEPLOY_BLOCK_LITERAL = "33_814_197";
-const CONTRACT_ARTIFACT_PATHS = [
-  "contracts/LineaOreV10.sol",
-  "contracts/LineaOreV10.compilation.json",
-  "contracts/LineaOreV10.compiler-config.json",
-  "config/generated/lineaOreV10Abi.ts",
-];
+const TARGET_SPECS = {
+  v10: {
+    label: "V10",
+    defaultManifestPath: DEFAULT_MANIFEST_PATH,
+    compilationManifestPath: "contracts/LineaOreV10.compilation.json",
+    artifactPaths: [
+      "contracts/LineaOreV10.sol",
+      "contracts/LineaOreV10.compilation.json",
+      "contracts/LineaOreV10.compiler-config.json",
+      "config/generated/lineaOreV10Abi.ts",
+    ],
+  },
+  v11: {
+    label: "V11",
+    defaultManifestPath: V11_MANIFEST_PATH,
+    compilationManifestPath: "contracts/LineaOreV11.compilation.json",
+    artifactPaths: [
+      "contracts/LineaOreV11.sol",
+      "contracts/LineaOreV11.compilation.json",
+      "contracts/LineaOreV10.compiler-config.json",
+      "config/generated/lineaOreV11Abi.ts",
+    ],
+  },
+};
 const EXPECTED_KEYS = [
   "abiSha256", "chainId", "compilationManifestSha256", "contractAddress", "deployBlock",
   "deploymentTransactionHash", "epochBoundBetSelector", "epochBoundBetsRequired",
@@ -122,32 +141,54 @@ function git(root, args, { allowDifference = false } = {}) {
   return { different: result.status === 1, output: String(result.stdout ?? "").trim() };
 }
 
-export function verifyV10SepoliaDeploymentManifest({ projectRoot = process.cwd(), manifestPath = DEFAULT_MANIFEST_PATH, verifyGitArtifact = true, requireActivePublicConfig = false } = {}) {
+/** @param {{ projectRoot?: string; contractAddress?: string }} [options] */
+export function resolveSepoliaManifestTarget({
+  projectRoot = process.cwd(),
+  contractAddress = undefined,
+} = {}) {
+  const normalizedAddress = typeof contractAddress === "string" ? contractAddress.trim().toLowerCase() : "";
+  if (normalizedAddress === V10_SEPOLIA_CONTRACT_ADDRESS) return "v10";
+  if (normalizedAddress === V11_SEPOLIA_CONTRACT_ADDRESS) return "v11";
+  const publicConfig = readBoundedRegularUtf8(path.join(realpathSync(path.resolve(projectRoot)), PUBLIC_CONFIG_PATH), "public Sepolia config", 128 * 1024);
+  if (publicConfig.includes(`"${V11_SEPOLIA_CONTRACT_ADDRESS}" as const`)) return "v11";
+  return "v10";
+}
+
+export function verifyV10SepoliaDeploymentManifest({
+  projectRoot = process.cwd(),
+  manifestPath,
+  target = "v10",
+  verifyGitArtifact = true,
+  requireActivePublicConfig = false,
+} = {}) {
+  const spec = TARGET_SPECS[target];
+  if (!spec) throw new Error(`Unknown Sepolia deployment manifest target: ${target}`);
   const root = realpathSync(path.resolve(projectRoot));
-  const manifestAbsolutePath = path.resolve(root, manifestPath);
+  const resolvedManifestPath = manifestPath ?? spec.defaultManifestPath;
+  const manifestAbsolutePath = path.resolve(root, resolvedManifestPath);
   const relativeManifestPath = path.relative(root, manifestAbsolutePath);
   if (relativeManifestPath.startsWith("..") || path.isAbsolute(relativeManifestPath)) {
-    throw new Error("V10 Sepolia deployment manifest must remain inside the project root");
+    throw new Error(`${spec.label} Sepolia deployment manifest must remain inside the project root`);
   }
-  const raw = readBoundedRegularUtf8(manifestAbsolutePath, "V10 Sepolia deployment manifest");
+  const raw = readBoundedRegularUtf8(manifestAbsolutePath, `${spec.label} Sepolia deployment manifest`);
   const manifest = parseV10SepoliaDeploymentManifest(raw);
-  const compilationRaw = readBoundedRegularUtf8(path.join(root, COMPILATION_MANIFEST_PATH), "V10 compilation manifest", 512 * 1024);
+  const compilationRaw = readBoundedRegularUtf8(path.join(root, spec.compilationManifestPath), `${spec.label} compilation manifest`, 512 * 1024);
   const compilation = JSON.parse(compilationRaw);
   for (const key of ["sourceSha256", "abiSha256", "runtimeBytecodeSha256", "normalizedExecutableRuntimeSha256"]) {
-    if (compilation[key] !== manifest[key]) throw new Error(`V10 compilation ${key} does not match deployment manifest`);
+    if (compilation[key] !== manifest[key]) throw new Error(`${spec.label} compilation ${key} does not match deployment manifest`);
   }
   if (sha256(compilationRaw) !== manifest.compilationManifestSha256) {
-    throw new Error("V10 compilation manifest SHA-256 does not match deployment manifest");
+    throw new Error(`${spec.label} compilation manifest SHA-256 does not match deployment manifest`);
   }
   const publicConfig = readBoundedRegularUtf8(path.join(root, PUBLIC_CONFIG_PATH), "public Sepolia config", 128 * 1024);
   const deployBlockLiteral = manifest.deployBlock.replace(/\B(?=(\d{3})+(?!\d))/g, "_");
-  const matchesArchivedV10 =
+  const matchesManifestTarget =
     publicConfig.includes(`"${manifest.contractAddress}" as const`)
     && publicConfig.includes(`DEFAULT_INDEXER_START_BLOCK = ${deployBlockLiteral}`);
   const matchesActiveV11 =
     publicConfig.includes(`"${V11_SEPOLIA_CONTRACT_ADDRESS}" as const`)
     && publicConfig.includes(`DEFAULT_INDEXER_START_BLOCK = ${V11_SEPOLIA_DEPLOY_BLOCK_LITERAL}`);
-  if (requireActivePublicConfig ? !matchesArchivedV10 : (!matchesArchivedV10 && !matchesActiveV11)) {
+  if (requireActivePublicConfig ? !matchesManifestTarget : (!matchesManifestTarget && !matchesActiveV11)) {
     throw new Error("public Sepolia config does not bind a recognized V10 or V11 target and deploy block");
   }
   let verifierGitSha = null;
@@ -162,14 +203,14 @@ export function verifyV10SepoliaDeploymentManifest({ projectRoot = process.cwd()
       "--ignore-submodules=none",
       manifest.sourceArtifactGitSha,
       "--",
-      ...CONTRACT_ARTIFACT_PATHS,
+      ...spec.artifactPaths,
     ], { allowDifference: true });
     if (artifactDiff.different) {
-      throw new Error("current V10 contract artifacts drifted from the immutable deployment artifact SHA");
+      throw new Error(`current ${spec.label} contract artifacts drifted from the immutable deployment artifact SHA`);
     }
   }
   return {
-    status: "pass", schema: manifest.schema, network: manifest.network, chainId: manifest.chainId,
+    status: "pass", schema: manifest.schema, target, network: manifest.network, chainId: manifest.chainId,
     contractAddress: manifest.contractAddress, deployBlock: manifest.deployBlock,
     deploymentTransactionHash: manifest.deploymentTransactionHash, sourceArtifactGitSha: manifest.sourceArtifactGitSha,
     deploymentManifestSha256: sha256(raw), verifierGitSha, compilationManifestSha256: manifest.compilationManifestSha256,
@@ -179,9 +220,35 @@ export function verifyV10SepoliaDeploymentManifest({ projectRoot = process.cwd()
   };
 }
 
+export function verifyV11SepoliaDeploymentManifest(options = {}) {
+  return verifyV10SepoliaDeploymentManifest({ ...options, target: "v11" });
+}
+
+/** @param {{ projectRoot?: string; contractAddress?: string; verifyGitArtifact?: boolean; requireActivePublicConfig?: boolean }} [options] */
+export function verifyActiveSepoliaDeploymentManifest({
+  projectRoot = process.cwd(),
+  contractAddress = undefined,
+  verifyGitArtifact = true,
+  requireActivePublicConfig = false,
+} = {}) {
+  const target = resolveSepoliaManifestTarget({ projectRoot, contractAddress });
+  return verifyV10SepoliaDeploymentManifest({
+    projectRoot,
+    target,
+    verifyGitArtifact,
+    requireActivePublicConfig,
+  });
+}
+
 function main() {
-  const result = verifyV10SepoliaDeploymentManifest();
-  console.log(JSON.stringify(process.argv.includes("--summary-only") ? result : { ...result, manifestPath: DEFAULT_MANIFEST_PATH }));
+  const targetArg = process.argv.find((arg) => arg.startsWith("--target="))?.slice("--target=".length);
+  const result = targetArg
+    ? verifyV10SepoliaDeploymentManifest({ target: targetArg })
+    : verifyV10SepoliaDeploymentManifest();
+  console.log(JSON.stringify(process.argv.includes("--summary-only") ? result : {
+    ...result,
+    manifestPath: TARGET_SPECS[result.target].defaultManifestPath,
+  }));
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
