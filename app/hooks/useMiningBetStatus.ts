@@ -39,7 +39,7 @@ export function useMiningBetStatus({ publicClientRef }: UseMiningBetStatusOption
           client.readContract({
             address: CONTRACT_ADDRESS,
             abi: GAME_ABI,
-            functionName: "getUserBetsAll",
+            functionName: "getUserBets",
             args: [expectedEpoch, actorAddress as `0x${string}`],
           }) as Promise<unknown>,
           "bet.confirmationSnapshot",

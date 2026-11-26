@@ -173,10 +173,9 @@ export function useGameRevealState({
     return () => clearTimeout(check);
   }, [forceExitReveal, isRevealing]);
 
-  // Safety valve: if the grid stays locked for 8+ seconds without a reveal
-  // starting, force-clear the lock so users can bet again. This handles
-  // edge cases where auto-resolve succeeds but wagmi cache doesn't update.
-  const LOCKED_SAFETY_TIMEOUT_MS = 15_000;
+  // Safety valve: if the grid stays locked for 5+ seconds without a reveal
+  // starting (e.g. empty epoch or delayed resolve), force-clear the lock.
+  const LOCKED_SAFETY_TIMEOUT_MS = 5_000;
   useEffect(() => {
     if (!lockedGridEpoch || isRevealing) return;
     const safetyTimer = setTimeout(() => {

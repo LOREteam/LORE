@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { formatUnits } from "viem";
-import { GAME_ABI as READ_ABI } from "../../../config/generated/lineaOreV10Abi";
+import { GAME_ABI as READ_ABI } from "../../../config/generated/lineaOreV11Abi";
+import { normalizeV11EpochTuple } from "../../lib/v11Adapters";
 import { DEFAULT_API_EPOCHS_RECONCILE_MAX } from "../../../config/publicConfig";
 import { parseOptionalPositiveIntegerEnv } from "../../../config/envParsing";
 import { applyNoStoreHeaders } from "../_lib/responseHeaders";
@@ -209,9 +210,9 @@ async function readEpochRowsFromChain(
       chunk.forEach((epoch, index) => {
         const result = epochResults[index];
         if (result?.status !== "success") return;
-        const row = result.result as [bigint, bigint, bigint, boolean, boolean, boolean];
-        const winningTile = parseReadModelTileId(row[2]);
-        if (!row[3] || winningTile === null) return;
+        const row = normalizeV11EpochTuple(result.result);
+        const winningTile = row ? parseReadModelTileId(row[2]) : null;
+        if (!row || !row[3] || winningTile === null) return;
         const epochRow: EpochRow = {
           winningTile,
           totalPool: formatUnits(row[0], 18),
@@ -225,15 +226,16 @@ async function readEpochRowsFromChain(
     } catch {
       for (const epoch of chunk) {
         try {
-          const row = await publicClient.readContract({
+          const rawRow = await publicClient.readContract({
             address: CONTRACT_ADDRESS,
             abi: READ_ABI,
             functionName: "epochs",
             args: [BigInt(epoch)],
             blockNumber: context.blockNumber,
-          }) as [bigint, bigint, bigint, boolean, boolean, boolean];
-          const winningTile = parseReadModelTileId(row[2]);
-          if (!row[3] || winningTile === null) continue;
+          });
+          const row = normalizeV11EpochTuple(rawRow);
+          const winningTile = row ? parseReadModelTileId(row[2]) : null;
+          if (!row || !row[3] || winningTile === null) continue;
           const epochRow: EpochRow = {
             winningTile,
             totalPool: formatUnits(row[0], 18),

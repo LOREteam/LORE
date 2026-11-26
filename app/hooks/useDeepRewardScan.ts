@@ -21,7 +21,19 @@ import {
 import { acquireEoaNonceLockLease } from "../lib/eoaNonceLock";
 import { isAmbiguousPendingTxError } from "./useMining.shared";
 
-type EpochTuple = readonly [bigint, bigint, bigint, boolean];
+type EpochTuple = readonly [
+  bigint,
+  bigint,
+  bigint,
+  bigint,
+  bigint | number,
+  bigint | number,
+  boolean,
+  boolean,
+  boolean,
+  boolean,
+  `0x${string}`,
+];
 type ReceiptState = "confirmed" | "pending";
 
 const MAX_BATCH_CLAIM_EPOCHS = 128;
@@ -125,8 +137,8 @@ export function useDeepRewardScan(
       if (!publicClient || !address) return CLAIM_GAS_FALLBACK;
       const data = encodeFunctionData({
         abi: GAME_ABI,
-        functionName: "claimReward",
-        args: [BigInt(epochId)],
+        functionName: "claimAll",
+        args: [[BigInt(epochId)]],
       });
       try {
         const estimatedGas = await publicClient.estimateGas({
@@ -150,7 +162,7 @@ export function useDeepRewardScan(
       }
       const data = encodeFunctionData({
         abi: GAME_ABI,
-        functionName: "claimRewards",
+        functionName: "claimAll",
         args: [epochIds.map((epochId) => BigInt(epochId))],
       });
       try {
@@ -171,16 +183,16 @@ export function useDeepRewardScan(
     async (epochId: string) => {
       const data = encodeFunctionData({
         abi: GAME_ABI,
-        functionName: "claimReward",
-        args: [BigInt(epochId)],
+        functionName: "claimAll",
+        args: [[BigInt(epochId)]],
       });
 
       if (publicClient && address) {
         await publicClient.simulateContract({
           address: CONTRACT_ADDRESS,
           abi: GAME_ABI,
-          functionName: "claimReward",
-          args: [BigInt(epochId)],
+          functionName: "claimAll",
+          args: [[BigInt(epochId)]],
           account: address as `0x${string}`,
         });
       }
@@ -196,7 +208,7 @@ export function useDeepRewardScan(
       const epochArgs = epochIds.map((epochId) => BigInt(epochId));
       const data = encodeFunctionData({
         abi: GAME_ABI,
-        functionName: "claimRewards",
+        functionName: "claimAll",
         args: [epochArgs],
       });
 
@@ -204,7 +216,7 @@ export function useDeepRewardScan(
         await publicClient.simulateContract({
           address: CONTRACT_ADDRESS,
           abi: GAME_ABI,
-          functionName: "claimRewards",
+          functionName: "claimAll",
           args: [epochArgs],
           account: address as `0x${string}`,
         });
@@ -225,8 +237,8 @@ export function useDeepRewardScan(
         contracts: epochIds.map((epochId) => ({
           address: CONTRACT_ADDRESS,
           abi: GAME_ABI,
-          functionName: "hasClaimed" as const,
-          args: [address, BigInt(epochId)],
+          functionName: "rewardClaimed" as const,
+          args: [BigInt(epochId), address],
         })),
       });
       const claimed = new Set<string>();
@@ -284,7 +296,7 @@ export function useDeepRewardScan(
           setProgress(`Checking ${scanned + epochIds.length} indexed epochs... (${found.length} found)`);
         }
 
-        const [epochResults, claimResults, dustSettledResults] = await Promise.all([
+        const [epochResults, claimResults] = await Promise.all([
           publicClient.multicall({
             contracts: epochIds.map((id) => ({
               address: CONTRACT_ADDRESS, abi: GAME_ABI, functionName: "epochs" as const, args: [id],
@@ -292,12 +304,7 @@ export function useDeepRewardScan(
           }),
           publicClient.multicall({
             contracts: epochIds.map((id) => ({
-              address: CONTRACT_ADDRESS, abi: GAME_ABI, functionName: "hasClaimed" as const, args: [address, id],
-            })),
-          }),
-          publicClient.multicall({
-            contracts: epochIds.map((id) => ({
-              address: CONTRACT_ADDRESS, abi: GAME_ABI, functionName: "epochDustSettled" as const, args: [id],
+              address: CONTRACT_ADDRESS, abi: GAME_ABI, functionName: "rewardClaimed" as const, args: [id, address],
             })),
           }),
         ]);
@@ -307,17 +314,16 @@ export function useDeepRewardScan(
         epochIds.forEach((id, index) => {
           const epRes = epochResults[index]?.result as unknown as EpochTuple | undefined;
           const claimed = claimResults[index]?.result as unknown as boolean | undefined;
-          const dustSettled = dustSettledResults[index]?.result as unknown as boolean | undefined;
-          if (epRes && claimed === false && dustSettled !== true && epRes[3]) {
-            potentialWins.push({ id, rewardPool: epRes[1], winTile: epRes[2] });
+          if (epRes && claimed === false && epRes[7] === true) {
+            potentialWins.push({ id, rewardPool: epRes[1], winTile: BigInt(epRes[5]) });
           }
         });
 
         if (potentialWins.length > 0) {
-          const [betResults, tilePoolResults, resolvedAtResults] = await Promise.all([
+          const [betResults, tilePoolResults] = await Promise.all([
             publicClient.multicall({
               contracts: potentialWins.map((w) => ({
-                address: CONTRACT_ADDRESS, abi: GAME_ABI, functionName: "userBets" as const, args: [w.id, w.winTile, address],
+                address: CONTRACT_ADDRESS, abi: GAME_ABI, functionName: "userTileBets" as const, args: [w.id, w.winTile, address],
               })),
             }),
             publicClient.multicall({
@@ -325,14 +331,10 @@ export function useDeepRewardScan(
                 address: CONTRACT_ADDRESS, abi: GAME_ABI, functionName: "tilePools" as const, args: [w.id, w.winTile],
               })),
             }),
-            publicClient.multicall({
-              contracts: potentialWins.map((w) => ({
-                address: CONTRACT_ADDRESS, abi: GAME_ABI, functionName: "epochResolvedAt" as const, args: [w.id],
-              })),
-            }),
           ]);
           if (scanAddressRef.current !== normalizedAddress) return;
 
+          const resolvedAtResults = potentialWins.map(() => ({ result: 0n }));
           found.push(...collectOpenRewardScanWins({
             potentialWins,
             betResults,

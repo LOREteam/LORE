@@ -6,6 +6,7 @@ import {
   getConfiguredClientAutoResolveEnabled,
 } from "../../config/publicConfig";
 import { CONTRACT_ADDRESS, GAME_ABI } from "../lib/constants";
+import { normalizeV11EpochTuple } from "../lib/v11Adapters";
 import { log } from "../lib/logger";
 import { readJsonResponse } from "../lib/readJsonResponse";
 import { clearResolveGuard, readResolveGuard, writeResolveGuard } from "./autoResolveStorage";
@@ -63,13 +64,14 @@ type RefetchFn = () => void | Promise<unknown>;
 export async function readEpochHasPool(publicClient: PublicClient | undefined, epochKey: string): Promise<boolean> {
   if (!publicClient) return false;
   try {
-    const epochData = (await publicClient.readContract({
+    const epochData = await publicClient.readContract({
       address: CONTRACT_ADDRESS,
       abi: GAME_ABI,
       functionName: "epochs",
       args: [BigInt(epochKey)],
-    })) as [bigint, bigint, bigint, boolean, boolean, boolean];
-    return epochData[0] > 0n;
+    });
+    const normalized = normalizeV11EpochTuple(epochData);
+    return normalized ? normalized[0] > 0n : false;
   } catch {
     return false;
   }

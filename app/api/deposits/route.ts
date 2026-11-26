@@ -3,10 +3,9 @@ import { decodeEventLog, encodeEventTopics, formatUnits, getAddress } from "viem
 import {
   GAME_ABI as CURRENT_EPOCH_ABI,
   GAME_EVENTS_ABI as EVENTS_ABI,
-} from "../../../config/generated/lineaOreV10Abi";
+} from "../../../config/generated/lineaOreV11Abi";
 import { applyNoStoreHeaders } from "../_lib/responseHeaders";
 import { parseIndexerFinalityBlocks } from "../../lib/indexerFinality";
-import { tileMaskToTileIds } from "../../lib/tileMask";
 import { formatLineaWeiDisplayNumber, normalizeTileAmounts, parseLineaAmountWei } from "../../lib/tokenAmountMath";
 import {
   beginRouteMetric,
@@ -61,9 +60,6 @@ const MAX_TILE_ID = 25;
 const MAX_SAFE_INTEGER_BIGINT = BigInt(Number.MAX_SAFE_INTEGER);
 const depositsBuildInflight = new Map<string, Promise<DepositsBuildResult>>();
 const [betSig] = encodeEventTopics({ abi: EVENTS_ABI, eventName: "BetPlaced" });
-const [batchSig] = encodeEventTopics({ abi: EVENTS_ABI, eventName: "BatchBetsPlaced" });
-const [batchSameAmountSig] = encodeEventTopics({ abi: EVENTS_ABI, eventName: "BatchBetsSameAmountPlaced" });
-const [batchBitmapSig] = encodeEventTopics({ abi: EVENTS_ABI, eventName: "BatchBetsBitmapPlaced" });
 
 type DepositRow = {
   epoch: string;
@@ -162,17 +158,6 @@ function parseDepositTileId(value: bigint): number | null {
   return Number.isSafeInteger(parsed) && parsed >= 1 && parsed <= MAX_TILE_ID ? parsed : null;
 }
 
-function parseDepositTileIds(values: readonly bigint[]): number[] | null {
-  if (values.length === 0) return null;
-  const tileIds: number[] = [];
-  for (const value of values) {
-    const tileId = parseDepositTileId(value);
-    if (tileId === null) return null;
-    tileIds.push(tileId);
-  }
-  return tileIds;
-}
-
 function toDisplayNumberWei(value: bigint): number {
   return formatLineaWeiDisplayNumber(value);
 }
@@ -261,15 +246,8 @@ async function fetchDepositsFromChain(
 ) {
   const userTopic = addressToTopic(user);
   const betLogs = betSig ? await getLogsByTopicAndUser(betSig, userTopic, fromBlock, toBlock) : [];
-  const batchLogs = batchSig ? await getLogsByTopicAndUser(batchSig, userTopic, fromBlock, toBlock) : [];
-  const batchSameAmountLogs = batchSameAmountSig
-    ? await getLogsByTopicAndUser(batchSameAmountSig, userTopic, fromBlock, toBlock)
-    : [];
-  const batchBitmapLogs = batchBitmapSig
-    ? await getLogsByTopicAndUser(batchBitmapSig, userTopic, fromBlock, toBlock)
-    : [];
   const byKey = new Map<string, DepositRow>();
-  const all = [...betLogs, ...batchLogs, ...batchSameAmountLogs, ...batchBitmapLogs];
+  const all = [...betLogs];
   all.sort((a, b) => {
     const aBlock = a.blockNumber ?? 0n;
     const bBlock = b.blockNumber ?? 0n;
@@ -317,88 +295,6 @@ async function fetchDepositsFromChain(
             logIndex: identity.logIndex,
           });
         }
-      } else if (topic0 === batchSig) {
-        const decoded = decodeEventLog({ abi: EVENTS_ABI, data: log.data, topics: log.topics });
-        if (decoded.eventName !== "BatchBetsPlaced") continue;
-        const args = decoded.args as { epoch: bigint; tileIds: readonly bigint[]; amounts: readonly bigint[]; totalAmount: bigint };
-        const ep = parseChainEpochNumber(args.epoch);
-        if (ep === null || (currentEpoch && ep > currentEpoch)) continue;
-        const tileIds = parseDepositTileIds(args.tileIds);
-        if (tileIds === null || args.amounts.length !== tileIds.length) continue;
-        const txHash = normalizeDepositTxHash(log.transactionHash);
-        const identity = buildRecoveredDepositIdentity(
-          args.epoch.toString(),
-          txHash,
-          (log.blockNumber ?? 0n).toString(),
-          log.logIndex,
-        );
-        if (identity === null) continue;
-        const key = identity.id;
-        byKey.set(key, {
-          epoch: args.epoch.toString(),
-          tileIds,
-          amounts: args.amounts.map((a) => formatUnits(a, 18)),
-          totalAmount: formatUnits(args.totalAmount, 18),
-          totalAmountNum: toDisplayNumberWei(args.totalAmount),
-          txHash,
-          blockNumber: (log.blockNumber ?? 0n).toString(),
-          logIndex: identity.logIndex,
-        });
-      } else if (topic0 === batchSameAmountSig) {
-        const decoded = decodeEventLog({ abi: EVENTS_ABI, data: log.data, topics: log.topics });
-        if (decoded.eventName !== "BatchBetsSameAmountPlaced") continue;
-        const args = decoded.args as { epoch: bigint; tileIds: readonly bigint[]; amount: bigint; totalAmount: bigint };
-        const ep = parseChainEpochNumber(args.epoch);
-        if (ep === null || (currentEpoch && ep > currentEpoch)) continue;
-        const tileIds = parseDepositTileIds(args.tileIds);
-        if (tileIds === null) continue;
-        const amount = formatUnits(args.amount, 18);
-        const txHash = normalizeDepositTxHash(log.transactionHash);
-        const identity = buildRecoveredDepositIdentity(
-          args.epoch.toString(),
-          txHash,
-          (log.blockNumber ?? 0n).toString(),
-          log.logIndex,
-        );
-        if (identity === null) continue;
-        const key = identity.id;
-        byKey.set(key, {
-          epoch: args.epoch.toString(),
-          tileIds,
-          amounts: tileIds.map(() => amount),
-          totalAmount: formatUnits(args.totalAmount, 18),
-          totalAmountNum: toDisplayNumberWei(args.totalAmount),
-          txHash,
-          blockNumber: (log.blockNumber ?? 0n).toString(),
-          logIndex: identity.logIndex,
-        });
-      } else if (topic0 === batchBitmapSig) {
-        const decoded = decodeEventLog({ abi: EVENTS_ABI, data: log.data, topics: log.topics });
-        if (decoded.eventName !== "BatchBetsBitmapPlaced") continue;
-        const args = decoded.args as { epoch: bigint; tileMask: number; amount: bigint; totalAmount: bigint };
-        const ep = parseChainEpochNumber(args.epoch);
-        if (ep === null || (currentEpoch && ep > currentEpoch)) continue;
-        const tileIds = tileMaskToTileIds(args.tileMask);
-        const amount = formatUnits(args.amount, 18);
-        const txHash = normalizeDepositTxHash(log.transactionHash);
-        const identity = buildRecoveredDepositIdentity(
-          args.epoch.toString(),
-          txHash,
-          (log.blockNumber ?? 0n).toString(),
-          log.logIndex,
-        );
-        if (identity === null) continue;
-        const key = identity.id;
-        byKey.set(key, {
-          epoch: args.epoch.toString(),
-          tileIds,
-          amounts: tileIds.map(() => amount),
-          totalAmount: formatUnits(args.totalAmount, 18),
-          totalAmountNum: toDisplayNumberWei(args.totalAmount),
-          txHash,
-          blockNumber: (log.blockNumber ?? 0n).toString(),
-          logIndex: identity.logIndex,
-        });
       }
     } catch {
       // malformed log

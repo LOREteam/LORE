@@ -6,7 +6,7 @@ import type { NoticeItem, NoticeTone } from "../components/NoticeStack";
 import { GRID_SIZE } from "../lib/constants";
 import { log } from "../lib/logger";
 
-const VALID_TABS: TabId[] = ["hub", "analytics", "rebate", "leaderboards", "whitepaper", "faq"];
+const VALID_TABS: TabId[] = ["hub", "analytics", "rebate", "rewards", "leaderboards", "whitepaper", "faq"];
 const DIRECT_TAB_PATHS: Partial<Record<TabId, string>> = {
   faq: "/faq",
   whitepaper: "/whitepaper",
@@ -195,6 +195,20 @@ export function useAppShellState(initialTab: TabId = "hub") {
     history.replaceState(null, "", destination);
   }, []);
 
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const handleOpenTabEvent = (event: Event) => {
+      const candidate = (event as CustomEvent<TabId>).detail;
+      if (VALID_TABS.includes(candidate)) {
+        handleTabChange(candidate);
+      }
+    };
+    window.addEventListener("lore:open-tab", handleOpenTabEvent);
+    return () => {
+      window.removeEventListener("lore:open-tab", handleOpenTabEvent);
+    };
+  }, [handleTabChange]);
+
   useLayoutEffect(() => {
     setActiveTab((current) => {
       const next = readRequestedTab();
@@ -238,6 +252,19 @@ export function useAppShellState(initialTab: TabId = "hub") {
     }, tone === "danger" ? 7000 : 5000);
     noticeTimeoutsRef.current.set(id, timeoutId);
   }, []);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const handleAchievementUnlocked = (event: Event) => {
+      const detail = (event as CustomEvent<{ title?: string; icon?: string }>).detail;
+      if (!detail?.title) return;
+      notify(`${detail.icon ?? "🏆"} Achievement unlocked: ${detail.title}`, "success");
+    };
+    window.addEventListener("lore:achievement-unlocked", handleAchievementUnlocked);
+    return () => {
+      window.removeEventListener("lore:achievement-unlocked", handleAchievementUnlocked);
+    };
+  }, [notify]);
 
   const openWalletSettings = useCallback(() => setIsWalletSettingsOpen(true), []);
   const closeWalletSettings = useCallback(() => setIsWalletSettingsOpen(false), []);

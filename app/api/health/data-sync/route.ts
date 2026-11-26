@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { statfsSync, statSync } from "node:fs";
 import { dirname } from "node:path";
 import { formatUnits } from "viem";
-import { GAME_ABI as READ_ABI } from "../../../../config/generated/lineaOreV10Abi";
+import { GAME_ABI as READ_ABI } from "../../../../config/generated/lineaOreV11Abi";
 import {
   DEFAULT_DATA_SYNC_LAG_WARN_BLOCKS,
   getConfiguredDeployBlock,
@@ -77,6 +77,7 @@ type EpochRow = {
 type JackpotRow = {
   epoch: string;
   kind: "daily" | "weekly";
+  amount?: string;
   blockNumber?: string;
 };
 
@@ -395,7 +396,7 @@ function safeDiskFreeBytes(filePath: string) {
 
 async function buildDataSyncHealthPayload() {
   const now = Date.now();
-  const [head, chainEpochRaw, jackpotInfoRaw, dbEpochMeta, dbLastIndexed, dbRepairCursor, dbEpochsRaw, dbJackpotsRaw] =
+  const [head, chainEpochRaw, surgePoolRaw, grandPoolRaw, dbEpochMeta, dbLastIndexed, dbRepairCursor, dbEpochsRaw, dbJackpotsRaw] =
     await Promise.all([
       publicClient.getBlockNumber(),
       publicClient.readContract({
@@ -406,7 +407,12 @@ async function buildDataSyncHealthPayload() {
       publicClient.readContract({
         address: CONTRACT_ADDRESS,
         abi: READ_ABI,
-        functionName: "getJackpotInfo",
+        functionName: "surgeJackpotPool",
+      }),
+      publicClient.readContract({
+        address: CONTRACT_ADDRESS,
+        abi: READ_ABI,
+        functionName: "grandJackpotPool",
       }),
       fetchStorageJson<number>("gamedata/_meta/currentEpoch"),
       fetchStorageJson<string>("gamedata/_meta/lastIndexedBlock"),
@@ -414,6 +420,8 @@ async function buildDataSyncHealthPayload() {
       fetchStorageJson<Record<string, EpochRow>>("gamedata/epochs"),
       fetchStorageJson<Record<string, JackpotRow>>("gamedata/jackpots"),
     ]);
+  void surgePoolRaw;
+  void grandPoolRaw;
   const indexerRunStatus = getMetaJson<IndexerRunStatus>("indexerRunStatus");
   const indexerRepairStatus = getMetaJson<IndexerRepairStatus>("indexerRepairStatus");
   const indexerReconcileStatus = getMetaJson<IndexerReconcileStatus>("indexerReconcileStatus");
@@ -443,13 +451,18 @@ async function buildDataSyncHealthPayload() {
     missingLatest: missingLatestEpochs,
   } = summarizeEpochCoverage(presentEpochs, maxEpochToCheck);
 
-  const jackpotsInfo = jackpotInfoRaw as [bigint, bigint, bigint, bigint, bigint, bigint, bigint, bigint];
-  const lastDailyEpoch = parseChainUintNumber(jackpotsInfo[4]);
-  const lastWeeklyEpoch = parseChainUintNumber(jackpotsInfo[5]);
-  const lastDailyAmount = formatUnits(jackpotsInfo[6], 18);
-  const lastWeeklyAmount = formatUnits(jackpotsInfo[7], 18);
-
   const dbJackpots = dbJackpotsRaw.ok && dbJackpotsRaw.data ? Object.values(dbJackpotsRaw.data) : [];
+  const latestDailyRow = dbJackpots
+    .filter((j) => j && j.kind === "daily")
+    .sort((a, b) => (parseStoredEpochNumber(b.epoch) ?? 0) - (parseStoredEpochNumber(a.epoch) ?? 0))[0] ?? null;
+  const latestWeeklyRow = dbJackpots
+    .filter((j) => j && j.kind === "weekly")
+    .sort((a, b) => (parseStoredEpochNumber(b.epoch) ?? 0) - (parseStoredEpochNumber(a.epoch) ?? 0))[0] ?? null;
+  const lastDailyEpoch = latestDailyRow ? parseStoredEpochNumber(latestDailyRow.epoch) : 0;
+  const lastWeeklyEpoch = latestWeeklyRow ? parseStoredEpochNumber(latestWeeklyRow.epoch) : 0;
+  const lastDailyAmount = latestDailyRow?.amount ?? formatUnits(0n, 18);
+  const lastWeeklyAmount = latestWeeklyRow?.amount ?? formatUnits(0n, 18);
+
   const dbJackpotKeys = new Set<string>(
     dbJackpots
       .filter((j) => j && (j.kind === "daily" || j.kind === "weekly"))

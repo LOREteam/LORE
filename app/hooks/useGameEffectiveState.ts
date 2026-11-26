@@ -5,6 +5,7 @@ import {
   EpochTuple,
   mergeIndexedTilePools,
 } from "./useGameData.helpers";
+import { normalizeV11EpochTuple } from "../lib/v11Adapters";
 
 const positiveBigIntOrUndefined = (value: bigint | null | undefined) =>
   value != null && value > 0n ? value : undefined;
@@ -69,8 +70,12 @@ export function useGameEffectiveState({
     fallbackCurrentEpoch != null &&
     (gridDisplayEpochBigInt == null || gridDisplayEpochBigInt === fallbackCurrentEpoch);
 
+  const normalizedGridEpochData = normalizeV11EpochTuple(gridEpochData);
+  const normalizedSeparateEpochData = normalizeV11EpochTuple(separateCurrentEpochData);
+  const normalizedFallbackEpochData = normalizeV11EpochTuple(fallbackCurrentEpochData);
+
   const effectiveGridEpochData =
-    gridEpochData ?? (serverStateMatchesGrid ? fallbackCurrentEpochData : undefined);
+    normalizedGridEpochData ?? (serverStateMatchesGrid ? normalizedFallbackEpochData : undefined);
 
   const effectiveTileData = useMemo(() => {
     const baseTileData = tileData ?? (serverStateMatchesGrid ? fallbackTileData : undefined);
@@ -78,8 +83,8 @@ export function useGameEffectiveState({
     return mergeIndexedTilePools(baseTileData, fallbackIndexedTilePools);
   }, [fallbackIndexedTilePools, fallbackTileData, serverStateMatchesGrid, tileData]);
 
-  const currentEpochData = (gridAndCurrentAreSame ? gridEpochData : separateCurrentEpochData)
-    ?? (resolvedCurrentEpoch != null && fallbackCurrentEpoch === resolvedCurrentEpoch ? fallbackCurrentEpochData : undefined);
+  const currentEpochData = (gridAndCurrentAreSame ? normalizedGridEpochData : normalizedSeparateEpochData)
+    ?? (resolvedCurrentEpoch != null && fallbackCurrentEpoch === resolvedCurrentEpoch ? normalizedFallbackEpochData : undefined);
 
   const effectiveEpochEndTime = useMemo(() => {
     const liveEpochEndTime = positiveBigIntOrUndefined(epochEndTime);

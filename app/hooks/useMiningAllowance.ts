@@ -63,6 +63,14 @@ export function selectApprovalSubmissionNonce(trackedNonce: unknown, freshPendin
   return normalizeApprovalNonce(freshPendingNonce);
 }
 
+export function resolveMiningApprovalAmount(requiredAmount: bigint, approvalAmount?: bigint): bigint {
+  const validatedRequired = assertExactApprovalAmount(requiredAmount);
+  if (approvalAmount !== undefined && approvalAmount >= validatedRequired) {
+    return approvalAmount;
+  }
+  return validatedRequired;
+}
+
 function assertExactApprovalAmount(requiredAmount: bigint): bigint {
   if (typeof requiredAmount !== "bigint" || requiredAmount <= 0n) {
     throw new Error("mining approval amount must be a positive bigint");
@@ -181,7 +189,12 @@ export function useMiningAllowance({
   );
 
   const ensureAllowance = useCallback(
-    async (requiredAmount: bigint, assertBeforeSend?: () => Promise<void> | void) => {
+    async (
+      requiredAmount: bigint,
+      assertBeforeSend?: () => Promise<void> | void,
+      approvalAmount?: bigint,
+    ) => {
+      const amountToApprove = resolveMiningApprovalAmount(requiredAmount, approvalAmount);
       const actorAddress = getActorAddress();
       const pc = readPublicClient();
       if (!actorAddress || !pc) return;
@@ -323,7 +336,7 @@ export function useMiningAllowance({
           let approveHash: `0x${string}` | undefined;
           try {
             if (silentSend) {
-              const data = buildMiningApprovalCalldata(requiredAmount);
+              const data = buildMiningApprovalCalldata(amountToApprove);
               approveHash = await executeReservedMiningApprovalWalletSink(
                 reservation,
                 async () => assertBeforeSend?.(),
@@ -337,7 +350,7 @@ export function useMiningAllowance({
                 reservation,
                 async () => assertBeforeSend?.(),
                 async () => readWriteContractAsync()(
-                  buildDirectApprovalWriteRequest(approvalNonce, requiredAmount, approveOverrides),
+                  buildDirectApprovalWriteRequest(approvalNonce, amountToApprove, approveOverrides),
                 ) as Promise<`0x${string}`>,
               );
             }

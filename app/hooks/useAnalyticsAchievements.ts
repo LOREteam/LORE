@@ -4,6 +4,12 @@ import { useEffect, useMemo } from "react";
 import { getAddress } from "viem";
 import type { DepositEntry } from "./useDepositHistory";
 import { APP_CHAIN_ID, CONTRACT_ADDRESS } from "../lib/constants";
+import {
+  getHighestAchievementTitle,
+  saveWalletChatBadge,
+} from "../components/analytics/analyticsAchievements";
+
+export const ACHIEVEMENT_UNLOCKED_EVENT = "lore:achievement-unlocked";
 
 const ACHIEVEMENTS_VERSION = "v3";
 const ACHIEVEMENTS_CLEANUP_FLAG = "lore:achievements:cleanup:v3:done";
@@ -324,15 +330,26 @@ export function useAnalyticsAchievements<TRarity extends string>({
   useEffect(() => {
     const existing = loadPersistedAchievements(walletAddress);
     let changed = false;
+    const newlyUnlocked: Array<{ id: string; title: string; icon: string; rarity: TRarity }> = [];
     const nextUnlocked = { ...existing.unlockedAt };
     for (const card of achievementCards) {
       if (card.unlocked && !nextUnlocked[card.id]) {
         nextUnlocked[card.id] = card.unlockedAt ?? new Date().toISOString();
+        newlyUnlocked.push({ id: card.id, title: card.title, icon: card.icon, rarity: card.rarity });
         changed = true;
       }
     }
     if (changed) {
       savePersistedAchievements(walletAddress, { unlockedAt: nextUnlocked });
+      const bestBadge = getHighestAchievementTitle(Object.keys(nextUnlocked));
+      if (bestBadge) {
+        saveWalletChatBadge(walletAddress, bestBadge);
+      }
+      if (typeof window !== "undefined" && newlyUnlocked.length > 0 && newlyUnlocked.length <= 3) {
+        for (const unlockedItem of newlyUnlocked) {
+          window.dispatchEvent(new CustomEvent(ACHIEVEMENT_UNLOCKED_EVENT, { detail: unlockedItem }));
+        }
+      }
     }
   }, [walletAddress, achievementCards]);
 

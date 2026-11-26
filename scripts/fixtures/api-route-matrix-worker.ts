@@ -9,7 +9,8 @@ import {
   encodeEventTopics,
   toFunctionSelector,
 } from "viem";
-import { GAME_EVENTS_ABI } from "../../config/generated/lineaOreV10Abi";
+import { GAME_EVENTS_ABI } from "../../config/generated/lineaOreV11Abi";
+import { CONTRACT_DEPLOY_BLOCK } from "../../app/lib/constants";
 import { autoImplementMethods } from "next/dist/server/route-modules/app-route/helpers/auto-implement-methods";
 import { issueChatSession } from "../../app/api/_lib/chatSession";
 
@@ -100,7 +101,8 @@ function installRouteFetchMock(mode: "success" | "failure" | "health-finality" =
   const platformFetch = globalThis.fetch.bind(globalThis);
   const publicRoot = resolve(process.cwd(), "public");
   const currentEpochSelector = toFunctionSelector("currentEpoch()");
-  const jackpotInfoSelector = toFunctionSelector("getJackpotInfo()");
+  const surgePoolSelector = toFunctionSelector("surgeJackpotPool()");
+  const grandPoolSelector = toFunctionSelector("grandJackpotPool()");
 
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const rawUrl = inputUrl(input);
@@ -152,10 +154,10 @@ function installRouteFetchMock(mode: "success" | "failure" | "health-finality" =
         const data = String(call.data ?? "").toLowerCase();
         if (data.startsWith(currentEpochSelector.toLowerCase())) {
           result = encodeWords([mode === "health-finality" ? 1n : 10n]);
-        } else if (data.startsWith(jackpotInfoSelector.toLowerCase())) {
-          result = mode === "health-finality"
-            ? encodeWords([1_000n, 2_000n, 1n, 1n, 0n, 0n, 0n, 0n])
-            : encodeWords([1_000n, 2_000n, 1n, 1n, 8n, 7n, 100n, 200n]);
+        } else if (data.startsWith(surgePoolSelector.toLowerCase())) {
+          result = encodeWords([1_000n]);
+        } else if (data.startsWith(grandPoolSelector.toLowerCase())) {
+          result = encodeWords([2_000n]);
         } else {
           return {
             jsonrpc: "2.0",
@@ -325,18 +327,20 @@ async function runOgScenario() {
   const storage = await import("../../server/storage");
   const txHash = `0x${"ab".repeat(32)}`;
   const eventId = `${txHash}:0`;
+  const ogEventBlock = (CONTRACT_DEPLOY_BLOCK + 1n).toString();
+  const ogFinalizedBlock = (CONTRACT_DEPLOY_BLOCK + 6n).toString();
   storage.upsertJackpots([{
     epoch: "10",
     kind: "daily",
     amount: "1",
     amountNum: 1,
     txHash,
-    blockNumber: "31678225",
+    blockNumber: ogEventBlock,
     logIndex: "0",
     blockHash: `0x${"cd".repeat(32)}`,
-    finalizedAtBlock: "31678230",
+    finalizedAtBlock: ogFinalizedBlock,
   }]);
-  storage.setMetaJson("lastIndexedBlock", "31678225");
+  storage.setMetaJson("lastIndexedBlock", ogEventBlock);
   const route = await loadRoute("og");
   Object.assign(process.env, { NODE_ENV: "production" });
   const baseUrl = "https://attacker.invalid/api/jackpots/og";

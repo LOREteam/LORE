@@ -829,7 +829,7 @@ async function readBetObservation(
   const bets = await client.readContract({
     address: state.contract,
     abi: GAME_ABI,
-    functionName: "getUserBetsAll",
+    functionName: "getUserBets",
     args: [state.expectedEpoch, state.actor],
   });
   if (!Array.isArray(bets) || bets.length !== 25 || bets.some((amount) => typeof amount !== "bigint" || amount < 0n)) {

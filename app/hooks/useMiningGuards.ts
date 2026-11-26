@@ -10,6 +10,7 @@ import type { ReceiptState } from "./useMining.stateTypes";
 
 type NotifyFn = (message: string, tone?: "info" | "success" | "warning" | "danger") => void;
 type PlayBetFn = () => void;
+type ManualBetNotificationPhase = "signing" | ReceiptState;
 
 type LastBet = {
   tiles: number[];
@@ -38,9 +39,47 @@ interface UseMiningGuardsOptions {
   onBetConfirmed: PlayBetFn;
 }
 
-const LEGACY_LAST_BET_KEY = "lore:last-bet";
-const LAST_BET_KEY = `lore:last-bet:v2:${APP_CHAIN_ID}:${CONTRACT_ADDRESS.toLowerCase()}`;
+export const LEGACY_LAST_BET_KEY = "lore:last-bet";
+export const LAST_BET_KEY = `lore:last-bet:v2:${APP_CHAIN_ID}:${CONTRACT_ADDRESS.toLowerCase()}`;
+export const LAST_BET_UPDATED_EVENT = `lore:last-bet-updated:${APP_CHAIN_ID}:${CONTRACT_ADDRESS.toLowerCase()}`;
 const CONFIRMED_FIRST_BET_KEY_PREFIX = `lore:onboarding:first-confirmed-bet:v2:${APP_CHAIN_ID}:${CONTRACT_ADDRESS.toLowerCase()}`;
+
+export function readStoredLastBet(
+  storage: Pick<Storage, "getItem" | "setItem" | "removeItem">,
+): LastBet | null {
+  try {
+    const raw = storage.getItem(LAST_BET_KEY);
+    const legacyRaw = raw ? null : storage.getItem(LEGACY_LAST_BET_KEY);
+    const parsed = raw ?? legacyRaw;
+    if (!parsed) return null;
+    const sanitized = sanitizeLastBet(JSON.parse(parsed));
+    if (!sanitized) {
+      storage.removeItem(raw ? LAST_BET_KEY : LEGACY_LAST_BET_KEY);
+      return null;
+    }
+    if (!raw) {
+      storage.setItem(LAST_BET_KEY, JSON.stringify(sanitized));
+    }
+    return sanitized;
+  } catch {
+    try {
+      storage.removeItem(LAST_BET_KEY);
+    } catch {
+      // ignore storage failures
+    }
+    return null;
+  }
+}
+
+export function getManualBetNotification(
+  phase: ManualBetNotificationPhase,
+): readonly [message: string, tone: "info" | "success"] {
+  if (phase === "signing") return ["Signing bet transaction.", "info"];
+  if (phase === "pending") {
+    return ["Bet transaction submitted and is still pending. Waiting for on-chain confirmation.", "info"];
+  }
+  return ["Bet confirmed on-chain.", "success"];
+}
 
 export function confirmedFirstBetStorageKey(walletAddress: string | null | undefined): string | null {
   if (!walletAddress) return null;
@@ -149,31 +188,15 @@ export function useMiningGuards({
   const bettingLocked = !liveStateReady;
 
   useEffect(() => {
-    try {
-      const raw = localStorage.getItem(LAST_BET_KEY);
-      const legacyRaw = raw ? null : localStorage.getItem(LEGACY_LAST_BET_KEY);
-      const parsed = raw ?? legacyRaw;
-      if (!parsed) return;
-      const sanitized = sanitizeLastBet(JSON.parse(parsed));
-      if (!sanitized) {
-        localStorage.removeItem(raw ? LAST_BET_KEY : LEGACY_LAST_BET_KEY);
-        return;
-      }
-      setLastBet(sanitized);
-      if (!raw && sanitized) {
-        localStorage.setItem(LAST_BET_KEY, JSON.stringify(sanitized));
-      }
-    } catch {
-      try {
-        localStorage.removeItem(LAST_BET_KEY);
-      } catch {
-        // ignore storage failures
-      }
-    }
+    if (typeof window === "undefined") return;
+    const sanitized = readStoredLastBet(window.localStorage);
+    if (sanitized) setLastBet(sanitized);
   }, []);
 
-  const lowEthBalance = isBalanceBelowDecimalThreshold(embeddedEthBalance, minEthForGas);
-  const lowTokenBalance = isBalanceBelowWholeToken(embeddedTokenBalance);
+  const lowEthBalance =
+    Boolean(embeddedWalletAddress) && isBalanceBelowDecimalThreshold(embeddedEthBalance, minEthForGas);
+  const lowTokenBalance =
+    Boolean(embeddedWalletAddress) && isBalanceBelowWholeToken(embeddedTokenBalance);
 
   useEffect(() => {
     if (!lowEthBalance && !lowTokenBalance) {
@@ -201,20 +224,23 @@ export function useMiningGuards({
         return;
       }
       const tilesSnapshot = [...selectedTiles];
-      notify("Signing bet transaction.", "info");
+      notify(...getManualBetNotification("signing"));
       const result = await onManualMine(amount);
       if (result === "pending") {
-        notify("Bet transaction submitted and is still pending. Waiting for on-chain confirmation.", "info");
+        notify(...getManualBetNotification("pending"));
         return;
       }
       if (result !== "confirmed") return;
-      notify("Bet confirmed on-chain.", "success");
+      notify(...getManualBetNotification("confirmed"));
       markConfirmedFirstBet(firstBetWalletAddress);
       onBetConfirmed();
       if (tilesSnapshot.length > 0) {
         const entry = { tiles: tilesSnapshot, amount };
         try {
           localStorage.setItem(LAST_BET_KEY, JSON.stringify(entry));
+          if (typeof window !== "undefined") {
+            window.dispatchEvent(new CustomEvent(LAST_BET_UPDATED_EVENT));
+          }
         } catch {
           // ignore storage failures
         }

@@ -360,11 +360,11 @@ function createClaimConfirmationPendingError(message: string) {
   return error;
 }
 
-function getRebateCacheKey(address: string) {
+export function getRebateCacheKey(address: string) {
   return `lore:rebate:v1:${getAddress(address).toLowerCase()}`;
 }
 
-function getClaimPlanCacheKey(address: string, epochs: number[]) {
+export function getClaimPlanCacheKey(address: string, epochs: number[]) {
   return `lore:rebate-claim-plan:v1:${getAddress(address).toLowerCase()}:${epochs.join(",")}`;
 }
 
@@ -468,7 +468,7 @@ export function mergeRebateEpochDetails(base: RebateEpochInfo[], older: RebateEp
   return [...byEpoch.values()].sort((a, b) => b.epoch - a.epoch);
 }
 
-function loadCachedRebatePayload(address: string): CachedRebateInfo | null {
+export function loadCachedRebatePayload(address: string): CachedRebateInfo | null {
   if (typeof localStorage === "undefined") return null;
   const cacheKey = getRebateCacheKey(address);
   try {
@@ -509,7 +509,7 @@ function saveCachedRebatePayload(address: string, payload: ApiRebatePayload) {
   }
 }
 
-function loadCachedClaimPlan(address: string, epochs: number[]): { kind: ClaimPlanKind; savedAt: number } | null {
+export function loadCachedClaimPlan(address: string, epochs: number[]): { kind: ClaimPlanKind; savedAt: number } | null {
   if (typeof localStorage === "undefined" || epochs.length === 0) return null;
   const cacheKey = getClaimPlanCacheKey(address, epochs);
   try {
@@ -576,22 +576,16 @@ async function loadClaimableEpochsExact(
     const contracts = chunk.map((epoch) => ({
       address: CONTRACT_ADDRESS,
       abi: GAME_ABI,
-      functionName: "getRebateInfo" as const,
-      args: [epoch, address] as const,
+      functionName: "getClaimableSummary" as const,
+      args: [address, [epoch]] as const,
     }));
 
     try {
       const results = await publicClient.multicall({ contracts });
       results.forEach((result, index) => {
         if (result.status !== "success") return;
-        const [, , pendingWei, claimed, resolved] = result.result as [
-          bigint,
-          bigint,
-          bigint,
-          boolean,
-          boolean,
-        ];
-        if (pendingWei > 0n && !claimed && resolved) {
+        const [, nearMissWei] = result.result as [bigint, bigint];
+        if (nearMissWei > 0n) {
           const epochNumber = parseClaimableEpoch(chunk[index]);
           if (epochNumber !== null) {
             claimable.add(epochNumber);
@@ -602,14 +596,13 @@ async function loadClaimableEpochsExact(
       log.warn("Rebate", "exact claimable multicall failed, falling back to per-epoch reads", err);
       for (const epoch of chunk) {
         try {
-          const result = (await publicClient.readContract({
+          const [, nearMissWei] = (await publicClient.readContract({
             address: CONTRACT_ADDRESS,
             abi: GAME_ABI,
-            functionName: "getRebateInfo",
-            args: [epoch, address],
-          })) as [bigint, bigint, bigint, boolean, boolean];
-          const [, , pendingWei, claimed, resolved] = result;
-          if (pendingWei > 0n && !claimed && resolved) {
+            functionName: "getClaimableSummary",
+            args: [address, [epoch]],
+          })) as [bigint, bigint];
+          if (nearMissWei > 0n) {
             const epochNumber = parseClaimableEpoch(epoch);
             if (epochNumber !== null) {
               claimable.add(epochNumber);
@@ -691,6 +684,14 @@ function getRebateDataFreshness(cacheStatus: string | null): RebateDataFreshness
   if (cacheStatus === "stale") return "stale-cache";
   if (cacheStatus === "inflight") return "background-refresh";
   return "fresh";
+}
+
+export function getRebateClientCacheRefreshDelay(savedAt: unknown, now = Date.now()): number {
+  return getFreshCacheDelayMs(savedAt, REBATE_CLIENT_CACHE_TTL_MS, now) ?? 0;
+}
+
+export function isRebateClaimPlanCacheFresh(savedAt: unknown, now = Date.now()): boolean {
+  return getFreshCacheDelayMs(savedAt, CLAIM_PLAN_CACHE_TTL_MS, now) !== null;
 }
 
 export function useRebate(options?: UseRebateOptions) {
@@ -855,17 +856,11 @@ export function useRebate(options?: UseRebateOptions) {
   const confirmClaimBatch = useCallback(
     async (hash: `0x${string}`, sender: `0x${string}`, intent: SafetyPoolClaimIntent) => {
       if (!publicClient) return;
-      const calldata = intent.kind === "batch"
-        ? encodeFunctionData({
-            abi: GAME_ABI,
-            functionName: "claimEpochsRebate",
-            args: [intent.epochs],
-          })
-        : encodeFunctionData({
-            abi: GAME_ABI,
-            functionName: "claimEpochRebate",
-            args: [intent.epochs[0]],
-          });
+      const calldata = encodeFunctionData({
+        abi: GAME_ABI,
+        functionName: "claimAll",
+        args: [intent.kind === "batch" ? intent.epochs : [intent.epochs[0]]],
+      });
 
       for (let attempt = 0; attempt < REBATE_CONFIRM_ATTEMPTS; attempt += 1) {
         try {
@@ -1095,7 +1090,7 @@ export function useRebate(options?: UseRebateOptions) {
       ? (isPageVisible ? REBATE_REFRESH_MS : REBATE_HIDDEN_REFRESH_MS)
       : REBATE_WARM_REFRESH_MS;
     const savedAt = cacheSavedAtRef.current;
-    const cachedDelay = getFreshCacheDelayMs(savedAt, REBATE_CLIENT_CACHE_TTL_MS) ?? 0;
+    const cachedDelay = getRebateClientCacheRefreshDelay(savedAt);
     const initialDelay = active ? cachedDelay : Math.max(cachedDelay, REBATE_WARM_REFRESH_MS);
     let cancelled = false;
 
@@ -1213,7 +1208,7 @@ export function useRebate(options?: UseRebateOptions) {
     let cancelled = false;
     const epochArgs = allClaimableEpochs.map((epoch) => BigInt(epoch));
     const cachedPlan = readClaimPlanCache(rebateAddress, allClaimableEpochs);
-    if (cachedPlan && getFreshCacheDelayMs(cachedPlan.savedAt, CLAIM_PLAN_CACHE_TTL_MS) !== null) {
+    if (cachedPlan && isRebateClaimPlanCacheFresh(cachedPlan.savedAt)) {
       if (mountedRef.current) {
         setClaimPlanKind(cachedPlan.kind);
         setIsEstimatingClaimPlan(false);
@@ -1227,7 +1222,7 @@ export function useRebate(options?: UseRebateOptions) {
     void publicClient.estimateContractGas({
       address: CONTRACT_ADDRESS,
       abi: GAME_ABI,
-      functionName: "claimEpochsRebate",
+      functionName: "claimAll",
       args: [epochArgs],
       account: rebateAddress,
     }).then(() => {
@@ -1310,7 +1305,7 @@ export function useRebate(options?: UseRebateOptions) {
           const estimated = await publicClient.estimateContractGas({
             address: CONTRACT_ADDRESS,
             abi: GAME_ABI,
-            functionName: "claimEpochsRebate",
+            functionName: "claimAll",
             args: [epochArgs],
             account: sender,
           });
@@ -1325,8 +1320,8 @@ export function useRebate(options?: UseRebateOptions) {
           const estimated = await publicClient.estimateContractGas({
             address: CONTRACT_ADDRESS,
             abi: GAME_ABI,
-            functionName: "claimEpochRebate",
-            args: [epoch],
+            functionName: "claimAll",
+            args: [[epoch]],
             account: sender,
           });
           return ((estimated * CLAIM_GAS_HEADROOM_BPS) / 1_000n) + CLAIM_GAS_BUFFER;
@@ -1345,7 +1340,7 @@ export function useRebate(options?: UseRebateOptions) {
           await publicClient.simulateContract({
             address: CONTRACT_ADDRESS,
             abi: GAME_ABI,
-            functionName: "claimEpochsRebate",
+            functionName: "claimAll",
             args: [epochArgs],
             account: sender,
           });
@@ -1355,7 +1350,7 @@ export function useRebate(options?: UseRebateOptions) {
           if (silentSend) {
             const data = encodeFunctionData({
               abi: GAME_ABI,
-              functionName: "claimEpochsRebate",
+              functionName: "claimAll",
               args: [epochArgs],
             });
             return silentSend({ to: CONTRACT_ADDRESS, data, gas });
@@ -1363,7 +1358,7 @@ export function useRebate(options?: UseRebateOptions) {
           return writeContractAsync({
             address: CONTRACT_ADDRESS,
             abi: GAME_ABI,
-            functionName: "claimEpochsRebate",
+            functionName: "claimAll",
             args: [epochArgs],
             chainId: APP_CHAIN_ID,
             gas,
@@ -1373,8 +1368,8 @@ export function useRebate(options?: UseRebateOptions) {
           await publicClient.simulateContract({
             address: CONTRACT_ADDRESS,
             abi: GAME_ABI,
-            functionName: "claimEpochRebate",
-            args: [epoch],
+            functionName: "claimAll",
+            args: [[epoch]],
             account: sender,
           });
         },
@@ -1383,16 +1378,16 @@ export function useRebate(options?: UseRebateOptions) {
           if (silentSend) {
             const data = encodeFunctionData({
               abi: GAME_ABI,
-              functionName: "claimEpochRebate",
-              args: [epoch],
+              functionName: "claimAll",
+              args: [[epoch]],
             });
             return silentSend({ to: CONTRACT_ADDRESS, data, gas });
           }
           return writeContractAsync({
             address: CONTRACT_ADDRESS,
             abi: GAME_ABI,
-            functionName: "claimEpochRebate",
-            args: [epoch],
+            functionName: "claimAll",
+            args: [[epoch]],
             chainId: APP_CHAIN_ID,
             gas,
           });
@@ -1402,7 +1397,7 @@ export function useRebate(options?: UseRebateOptions) {
           notify?.("Safety Pool claim is being sent in multiple transactions. Please wait until all parts finish.", "info");
         },
         onSingleFallback: (epoch, err) => {
-          log.warn("Rebate", "batch claim failed for single epoch, trying claimEpochRebate fallback", {
+          log.warn("Rebate", "batch claim failed for single epoch, trying single claimAll fallback", {
             epoch,
             err,
           });

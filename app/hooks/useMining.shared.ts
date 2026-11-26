@@ -120,7 +120,7 @@ export async function findConfirmedEpochForTiles(
       const bets = (await client.readContract({
         address: CONTRACT_ADDRESS,
         abi: GAME_ABI,
-        functionName: "getUserBetsAll",
+        functionName: "getUserBets",
         args: [epoch, actorAddress],
       })) as bigint[];
       successfulReads += 1;
@@ -458,8 +458,10 @@ export function isMissingTokenGetterError(err: unknown): boolean {
   const msg = flattenErrorMessage(err);
   return (
     msg.includes('function "token" returned no data') ||
+    msg.includes('function "lineatoken" returned no data') ||
     msg.includes("returned no data (\"0x\")") ||
-    msg.includes("does not have the function \"token\"")
+    msg.includes("does not have the function \"token\"") ||
+    msg.includes("does not have the function \"lineatoken\"")
   );
 }
 

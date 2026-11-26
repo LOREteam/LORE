@@ -1,8 +1,7 @@
 import { decodeEventLog, encodeEventTopics, formatUnits, toHex } from "viem";
 import {
-  GAME_ABI as READ_ABI,
   GAME_EVENTS_ABI as EVENTS_ABI,
-} from "../../../config/generated/lineaOreV10Abi";
+} from "../../../config/generated/lineaOreV11Abi";
 import { parseOptionalNonNegativeBigIntEnv } from "../../../config/envParsing";
 import { formatLineaWeiDisplayNumber } from "../../lib/tokenAmountMath";
 import {
@@ -37,8 +36,7 @@ import {
   shouldStartJackpotRecovery,
 } from "./jackpotRouteRuntime";
 
-const [dailySig] = encodeEventTopics({ abi: EVENTS_ABI, eventName: "DailyJackpotAwarded" });
-const [weeklySig] = encodeEventTopics({ abi: EVENTS_ABI, eventName: "WeeklyJackpotAwarded" });
+const [jackpotWonSig] = encodeEventTopics({ abi: EVENTS_ABI, eventName: "JackpotWon" });
 const JACKPOT_LOG_SCAN_CHUNK = 10_000n;
 const JACKPOT_LOG_SCAN_MIN_CHUNK = 2_000n;
 const JACKPOT_ROUTE_CACHE_MS = 60_000;
@@ -486,12 +484,6 @@ function parseStoredEpochNumber(value: string | null | undefined): number {
   return parseStoredPositiveIntegerOrZero(value);
 }
 
-function parseChainUintEpochNumber(value: unknown): number | null {
-  if (typeof value !== "bigint" || value <= 0n || value > BigInt(Number.MAX_SAFE_INTEGER)) return null;
-  const parsed = Number(value);
-  return isSafePositiveInteger(parsed) ? parsed : null;
-}
-
 function toSafeBlockTimestampMs(value: bigint): number | null {
   if (value < 0n) return null;
   const maxSafeSeconds = BigInt(Math.floor(Number.MAX_SAFE_INTEGER / 1000));
@@ -516,27 +508,11 @@ function mapJackpotLog(log: JackpotLog, finalizedAtBlock: bigint): JackpotRow | 
 
   try {
     const decoded = decodeEventLog({ abi: EVENTS_ABI, data: log.data, topics: log.topics });
-    if (decoded.eventName === "DailyJackpotAwarded") {
-      const args = decoded.args as { epoch: bigint; amount: bigint };
+    if (decoded.eventName === "JackpotWon") {
+      const args = decoded.args as { epoch: bigint; isGrand: boolean; amount: bigint; winningTile: number };
       return {
         epoch: args.epoch.toString(),
-        kind: "daily",
-        amount: formatUnits(args.amount, 18),
-        amountNum: toDisplayNumberWei(args.amount),
-        txHash: identity.txHash,
-        blockNumber: identity.blockNumber.toString(),
-        eventId: `${identity.txHash}:${identity.logIndex}`,
-        logIndex: identity.logIndex,
-        blockHash: identity.blockHash,
-        finalizedAtBlock: finalizedAtBlock.toString(),
-      };
-    }
-
-    if (decoded.eventName === "WeeklyJackpotAwarded") {
-      const args = decoded.args as { epoch: bigint; amount: bigint };
-      return {
-        epoch: args.epoch.toString(),
-        kind: "weekly",
+        kind: args.isGrand ? "weekly" : "daily",
         amount: formatUnits(args.amount, 18),
         amountNum: toDisplayNumberWei(args.amount),
         txHash: identity.txHash,
@@ -642,10 +618,10 @@ async function fetchJackpotLogsInRange(
   toBlock: bigint,
   budget: JackpotRecoveryBudget,
 ) {
-  if (toBlock < fromBlock) return [] as JackpotLog[];
+  if (toBlock < fromBlock || !jackpotWonSig) return [] as JackpotLog[];
   return getLogsChunked({
     address: CONTRACT_ADDRESS,
-    topics: [[dailySig, weeklySig]],
+    topics: [jackpotWonSig],
     fromBlock,
     toBlock,
   }, budget);
@@ -662,7 +638,7 @@ async function fetchRecentJackpotLogsFromChain(
     fromBlock: CONTRACT_DEPLOY_BLOCK,
     toBlock,
   });
-  if (!boundedRange) return collected;
+  if (!boundedRange || !jackpotWonSig) return collected;
 
   let scanToBlock = boundedRange.toBlock;
   let chunkSize = JACKPOT_BOOTSTRAP_SCAN_CHUNK;
@@ -676,7 +652,7 @@ async function fetchRecentJackpotLogsFromChain(
     try {
       const logs = await getJackpotLogsWithinBudget(budget, {
         address: CONTRACT_ADDRESS,
-        topics: [[dailySig, weeklySig]],
+        topics: [jackpotWonSig],
         fromBlock,
         toBlock: scanToBlock,
       } as Parameters<typeof publicClient.getLogs>[0] & { fromBlock: bigint; toBlock: bigint });
@@ -694,7 +670,7 @@ async function fetchRecentJackpotLogsFromChain(
   return collected;
 }
 
-async function fetchJackpotEventByEpoch(
+export async function fetchJackpotEventByEpoch(
   kind: "daily" | "weekly",
   epoch: number,
   context: FinalizedRecoveryContext,
@@ -708,12 +684,12 @@ async function fetchJackpotEventByEpoch(
     return cached.value;
   }
 
-  const topic0 = kind === "daily" ? dailySig : weeklySig;
-  if (!topic0) return null;
+  if (!jackpotWonSig) return null;
   const epochTopic = toHex(BigInt(epoch), { size: 32 });
+  const isGrandTopic = toHex(kind === "weekly" ? 1n : 0n, { size: 32 });
   const logs = await getLogsChunked({
     address: CONTRACT_ADDRESS,
-    topics: [topic0, epochTopic],
+    topics: [jackpotWonSig, epochTopic, isGrandTopic],
     fromBlock: CONTRACT_DEPLOY_BLOCK,
     toBlock: context.blockNumber,
   } as const, budget);
@@ -800,79 +776,12 @@ async function reconcileLatestJackpots(
   context: FinalizedRecoveryContext,
   budget: JackpotRecoveryBudget,
 ): Promise<JackpotRow[]> {
-  const jackpots = [...existingJackpots];
-  const info = await runBudgetedJackpotRecoveryRpc(
-    budget,
-    () => publicClient.readContract({
-      address: CONTRACT_ADDRESS,
-      abi: READ_ABI,
-      functionName: "getJackpotInfo",
-      blockNumber: context.blockNumber,
-    }),
-  ) as [bigint, bigint, bigint, bigint, bigint, bigint, bigint, bigint];
-
-  const lastDailyEpoch = parseChainUintEpochNumber(info[4]);
-  const lastWeeklyEpoch = parseChainUintEpochNumber(info[5]);
-  const formatAmount = (wei: bigint) => ({
-    amount: formatUnits(wei, 18),
-    amountNum: toDisplayNumberWei(wei),
-  });
-
-  const byKey = new Map<string, JackpotRow>();
-  for (const row of jackpots) {
-    byKey.set(`${row.kind}_${row.epoch}`, row);
-  }
-
-  if (lastDailyEpoch !== null) {
-    const key = `daily_${lastDailyEpoch}`;
-    if (!byKey.has(key)) {
-      const dailyFormatted = formatAmount(info[6]);
-      const onchain = await fetchJackpotEventByEpoch("daily", lastDailyEpoch, context, budget);
-      const recovered: JackpotRow = {
-        epoch: String(lastDailyEpoch),
-        kind: "daily",
-        amount: dailyFormatted.amount,
-        amountNum: dailyFormatted.amountNum,
-        txHash: normalizeJackpotTxHash(onchain?.txHash),
-        blockNumber: onchain?.blockNumber ?? "0",
-        eventId: onchain?.eventId,
-        logIndex: onchain?.logIndex,
-        blockHash: onchain?.blockHash,
-        finalizedAtBlock: onchain?.finalizedAtBlock,
-        timestamp: onchain?.timestamp ?? null,
-      };
-      byKey.set(key, recovered);
-    }
-  }
-
-  if (lastWeeklyEpoch !== null) {
-    const key = `weekly_${lastWeeklyEpoch}`;
-    if (!byKey.has(key)) {
-      const weeklyFormatted = formatAmount(info[7]);
-      const onchain = await fetchJackpotEventByEpoch("weekly", lastWeeklyEpoch, context, budget);
-      const recovered: JackpotRow = {
-        epoch: String(lastWeeklyEpoch),
-        kind: "weekly",
-        amount: weeklyFormatted.amount,
-        amountNum: weeklyFormatted.amountNum,
-        txHash: normalizeJackpotTxHash(onchain?.txHash),
-        blockNumber: onchain?.blockNumber ?? "0",
-        eventId: onchain?.eventId,
-        logIndex: onchain?.logIndex,
-        blockHash: onchain?.blockHash,
-        finalizedAtBlock: onchain?.finalizedAtBlock,
-        timestamp: onchain?.timestamp ?? null,
-      };
-      byKey.set(key, recovered);
-    }
-  }
-
   if (!(await isRecoveryContextCurrent(context, budget))) {
     return existingJackpots;
   }
 
   const nextJackpots = await attachRecentBlockTimestamps(
-    sortJackpotsDesc(Array.from(byKey.values())),
+    sortJackpotsDesc(existingJackpots),
     budget,
   );
   return nextJackpots.slice(0, JACKPOT_HISTORY_LIMIT);

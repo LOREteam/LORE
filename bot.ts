@@ -88,12 +88,12 @@ const MAX_SERIALIZED_TRANSACTION_LENGTH = 256 * 1024;
 // trigger _autoResolveIfNeeded() via their next bet - the keeper is just a
 // fallback for empty/quiet rounds. Keep grace short so the UI doesn't freeze.
 const GRACE_SECONDS = (() => {
-  const raw = Number(process.env.LAST_BET_GRACE_SECONDS ?? process.env.KEEPER_GRACE_SECONDS ?? "2");
+  const raw = Number(process.env.LAST_BET_GRACE_SECONDS ?? process.env.KEEPER_GRACE_SECONDS ?? "0");
   if (!Number.isFinite(raw) || raw < 0 || raw > 60) {
-    console.warn(`[keeper] GRACE_SECONDS=${raw} out of range [0..60], defaulting to 2`);
-    return 2;
+    console.warn(`[keeper] GRACE_SECONDS=${raw} out of range [0..60], defaulting to 0`);
+    return 0;
   }
-  return raw;
+  return Math.floor(raw);
 })();
 const ALERT_COOLDOWN_MS = (() => {
   const raw = Number(process.env.ALERT_COOLDOWN_MS ?? "300000");
@@ -114,8 +114,16 @@ function extractFeeOverrideFields(fees: Record<string, unknown> | null | undefin
 
 const ABI = RESOLVE_ABI;
 
+type ResolveActionName = "commitResolve" | "revealResolve" | "recommitResolve";
+const VALID_RESOLVE_ACTIONS = new Set<ResolveActionName>([
+  "commitResolve",
+  "revealResolve",
+  "recommitResolve",
+]);
+
 type PendingResolve = {
   epoch: bigint;
+  action?: ResolveActionName;
   signer: `0x${string}`;
   hash: `0x${string}`;
   nonce: number;
@@ -140,6 +148,7 @@ function isStoredPendingResolve(value: unknown): value is StoredPendingResolve {
   return (
     typeof record.epoch === "string" &&
     /^(?:0|[1-9]\d*)$/.test(record.epoch) &&
+    (record.action === undefined || VALID_RESOLVE_ACTIONS.has(record.action)) &&
     typeof record.signer === "string" &&
     ADDRESS_RE.test(record.signer) &&
     typeof record.hash === "string" &&
@@ -202,10 +211,10 @@ function savePendingResolve(value: PendingResolve | null): PendingResolve | null
   return value;
 }
 
-function expectedResolveData(epoch: bigint) {
+function expectedResolveData(epoch: bigint, action: ResolveActionName = "commitResolve") {
   return encodeFunctionData({
     abi: ABI,
-    functionName: "resolveEpoch",
+    functionName: action,
     args: [epoch],
   });
 }
@@ -219,8 +228,49 @@ function assertPendingResolveIntegrity(
     chainId: APP_CHAIN.id,
     signer: expectedSigner,
     to: contractAddress,
-    data: expectedResolveData(pending.epoch),
+    data: expectedResolveData(pending.epoch, pending.action ?? "commitResolve"),
   });
+}
+
+type V11ResolveStep = ResolveActionName | "wait_reveal" | "already_resolved";
+
+async function readKeeperResolveStep(
+  publicClient: KeeperPublicClient,
+  contractAddress: `0x${string}`,
+  epoch: bigint,
+): Promise<{ step: V11ResolveStep; revealBlock: bigint; headBlock: bigint }> {
+  const [epochData, headBlock] = await Promise.all([
+    publicClient.readContract({
+      address: contractAddress,
+      abi: ABI,
+      functionName: "epochs",
+      args: [epoch],
+    }),
+    publicClient.getBlockNumber(),
+  ]);
+  const revealBlock = BigInt(epochData[4]);
+  const resolveCommitted = Boolean(epochData[6]);
+  const resolved = Boolean(epochData[7]);
+  if (resolved) return { step: "already_resolved", revealBlock, headBlock };
+  if (!resolveCommitted) return { step: "commitResolve", revealBlock, headBlock };
+  if (headBlock <= revealBlock) return { step: "wait_reveal", revealBlock, headBlock };
+  if (headBlock > revealBlock + 255n) return { step: "recommitResolve", revealBlock, headBlock };
+  return { step: "revealResolve", revealBlock, headBlock };
+}
+
+async function readAgreedKeeperResolveStep(
+  publicClients: KeeperAgreementClients,
+  contractAddress: `0x${string}`,
+  epoch: bigint,
+) {
+  return readWithExactKeeperRpcAgreement(
+    "resolve_step",
+    [
+      () => readKeeperResolveStep(publicClients[0], contractAddress, epoch),
+      () => readKeeperResolveStep(publicClients[1], contractAddress, epoch),
+    ],
+    (obs) => `${obs.step}:${obs.revealBlock.toString()}`,
+  );
 }
 
 async function readKeeperEligibility(
@@ -235,8 +285,7 @@ async function readKeeperEligibility(
   const endTime = await publicClient.readContract({
     address: contractAddress,
     abi: ABI,
-    functionName: "getEpochEndTime",
-    args: [epoch],
+    functionName: "epochEndTime",
   });
   const epochData = await publicClient.readContract({
     address: contractAddress,
@@ -248,7 +297,7 @@ async function readKeeperEligibility(
     epoch,
     endTime,
     totalPool: epochData[0] as bigint,
-    isResolved: Boolean(epochData[3]),
+    isResolved: Boolean(epochData[7]),
   };
 }
 
@@ -460,7 +509,11 @@ function isSkippableResolveError(message: string) {
     message.includes("epochalreadyclosed") ||
     message.includes("alreadyresolved") ||
     message.includes("timernotended") ||
-    message.includes("canonlyresolvecurrent")
+    message.includes("canonlyresolvecurrent") ||
+    message.includes("revealblocknotreached") ||
+    message.includes("resolvealreadycommitted") ||
+    message.includes("revealwindowexpired") ||
+    message.includes("resolvenotcommitted")
   );
 }
 
@@ -497,6 +550,7 @@ async function broadcastPendingResolve(options: {
 }
 
 async function tryResolveEpochAction(options: {
+  action: ResolveActionName;
   accountAddress: `0x${string}`;
   account: ReturnType<typeof privateKeyToAccount>;
   contractAddress: `0x${string}`;
@@ -507,6 +561,7 @@ async function tryResolveEpochAction(options: {
   walletClient: ReturnType<typeof createWalletClient>;
 }) {
   const {
+    action,
     accountAddress,
     account,
     contractAddress,
@@ -521,7 +576,7 @@ async function tryResolveEpochAction(options: {
     account: accountAddress,
     address: contractAddress,
     abi: ABI,
-    functionName: "resolveEpoch",
+    functionName: action,
     args: [epoch],
   });
   const fees = await publicClient.estimateFeesPerGas();
@@ -558,7 +613,7 @@ async function tryResolveEpochAction(options: {
   }
   const data = encodeFunctionData({
     abi: ABI,
-    functionName: "resolveEpoch",
+    functionName: action,
     args: [epoch],
   });
   const transactionBase = {
@@ -570,7 +625,7 @@ async function tryResolveEpochAction(options: {
     value: 0n,
   } as const;
   const signingIntentHash = keccak256(toHex([
-    "resolveEpoch:v1",
+    `resolveEpoch:${action}:v1`,
     APP_CHAIN.id.toString(),
     accountAddress.toLowerCase(),
     contractAddress.toLowerCase(),
@@ -613,6 +668,7 @@ async function tryResolveEpochAction(options: {
   const hash = keccak256(serializedTransaction);
   const pendingCandidate: PendingResolve = {
     epoch,
+    action,
     signer: accountAddress,
     hash,
     nonce: latestNonce,
@@ -636,7 +692,7 @@ async function tryResolveEpochAction(options: {
     contractAddress,
     walletClient,
   });
-  console.log(`Resolve epoch ${epoch.toString()} submitted (gas: ${gas}). Tx: ${hash}`);
+  console.log(`${action} epoch ${epoch.toString()} submitted (gas: ${gas}). Tx: ${hash}`);
   return submitted;
 }
 
@@ -697,6 +753,7 @@ async function startKeeperBot() {
   if (isStoredPendingResolve(stored)) {
     const restoredPendingResolve: PendingResolve = {
       epoch: BigInt(stored.epoch),
+      ...(stored.action === undefined ? {} : { action: stored.action }),
       signer: stored.signer,
       hash: stored.hash,
       nonce: stored.nonce,
@@ -716,7 +773,9 @@ async function startKeeperBot() {
     throw new Error("keeper_pending_resolve_state_invalid_manual_reconciliation_required");
   }
 
+  let nextLoopDelayMs = 2500;
   while (true) {
+    nextLoopDelayMs = 2500;
     try {
       const eligibility = await readAgreedKeeperEligibility(
         agreementClients,
@@ -727,6 +786,9 @@ async function startKeeperBot() {
       const now = Math.floor(Date.now() / 1000);
       const secondsLeft = Number(endTime) - now;
       const overdue = -secondsLeft;
+      if (!isResolved && totalPool > 0n && secondsLeft <= 5 && secondsLeft >= -2) {
+        nextLoopDelayMs = 400;
+      }
 
       if (pendingResolve) {
         const pending = pendingResolve;
@@ -806,10 +868,29 @@ async function startKeeperBot() {
       const shouldResolve = secondsLeft <= -GRACE_SECONDS && !isResolved && totalPool > 0n;
 
       if (shouldResolve) {
+        const resolveStep = await readAgreedKeeperResolveStep(
+          agreementClients,
+          contractAddress,
+          epoch,
+        );
+        if (resolveStep.step === "already_resolved") {
+          process.stdout.write(`\rEpoch #${epoch.toString()} | already resolved   `);
+          await delay(400);
+          continue;
+        }
+        if (resolveStep.step === "wait_reveal") {
+          nextLoopDelayMs = 800;
+          process.stdout.write(
+            `\rEpoch #${epoch.toString()} | committed, awaiting reveal block #${(resolveStep.revealBlock + 1n).toString()} (head #${resolveStep.headBlock.toString()})   `,
+          );
+          await delay(nextLoopDelayMs);
+          continue;
+        }
         const poolStr = formatUnits(totalPool, 18);
-        console.log(`\nResolving epoch ${epoch.toString()} (pool: ${poolStr} LINEA, overdue ${overdue}s)...`);
+        console.log(`\nRunning ${resolveStep.step} for epoch ${epoch.toString()} (pool: ${poolStr} LINEA, overdue ${overdue}s)...`);
         try {
           pendingResolve = await tryResolveEpochAction({
+            action: resolveStep.step,
             accountAddress: account.address,
             account,
             contractAddress,
@@ -880,7 +961,7 @@ async function startKeeperBot() {
       }
     }
 
-    const loopDelay = pendingResolve != null ? 1500 : 3000;
+    const loopDelay = pendingResolve != null ? 1200 : nextLoopDelayMs;
     await delay(loopDelay);
   }
 }

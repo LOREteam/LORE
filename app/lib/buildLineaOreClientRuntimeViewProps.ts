@@ -5,6 +5,22 @@ import type { useLineaOreWalletRuntime } from "../hooks/useLineaOreWalletRuntime
 import type { usePageAncillaryData } from "../hooks/usePageAncillaryData";
 import type { useRebate } from "../hooks/useRebate";
 
+export function resolveManualPlayableWalletConnected({
+  walletAuthenticated,
+  normalizedEmbeddedAddress,
+  externalWalletAddress,
+  activeAddress,
+}: {
+  walletAuthenticated: boolean;
+  normalizedEmbeddedAddress?: string | null;
+  externalWalletAddress?: string | null;
+  activeAddress?: string | null;
+}): boolean {
+  const hasEmbeddedWallet = walletAuthenticated && Boolean(normalizedEmbeddedAddress);
+  const hasExternalWallet = Boolean(externalWalletAddress || activeAddress);
+  return hasEmbeddedWallet || hasExternalWallet;
+}
+
 interface BuildLineaOreClientRuntimeViewPropsOptions {
   baseState: ReturnType<typeof useLineaOreClientBaseState>;
   ancillaryState: ReturnType<typeof usePageAncillaryData>;
@@ -114,7 +130,12 @@ export function buildLineaOreClientRuntimeViewProps({
     fetchWalletTransfers,
     formattedLineaBalance: gameData.formattedLineaBalance,
     walletAuthenticated: wallet.authenticated,
-    walletConnected: wallet.authenticated && Boolean(normalizedEmbeddedAddress),
+    walletConnected: resolveManualPlayableWalletConnected({
+      walletAuthenticated: wallet.authenticated,
+      normalizedEmbeddedAddress,
+      externalWalletAddress: wallet.externalWalletAddress,
+      activeAddress: gameData.address,
+    }),
     formattedPrivyBalance: walletRuntime.formattedPrivyBalance,
     formattedPrivyEthBalance: walletRuntime.formattedPrivyEthBalance,
     gridDisplayEpoch: gameData.gridDisplayEpoch,

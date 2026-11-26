@@ -70,7 +70,7 @@ export function useGameDerivedState({
   const { data: myWinningBetRaw } = useReadContract({
     address: CONTRACT_ADDRESS,
     abi: GAME_ABI,
-    functionName: "userBets",
+    functionName: "userTileBets",
     args:
       gridDisplayEpochBigInt && walletAddress && winningTileId !== null
         ? [gridDisplayEpochBigInt, BigInt(winningTileId), walletAddress]

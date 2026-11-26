@@ -24,7 +24,7 @@ async function findConfirmedEpochBestEffort(params: {
       const bets = (await client.readContract({
         address: CONTRACT_ADDRESS,
         abi: GAME_ABI,
-        functionName: "getUserBetsAll",
+        functionName: "getUserBets",
         args: [epoch, actorAddress],
       })) as bigint[];
       const confirmedCount = countConfirmedTiles(bets, tilesToBet);
@@ -70,7 +70,7 @@ export async function verifySuccessfulRoundPlacement(params: {
     const verifyBets = (await client.readContract({
       address: CONTRACT_ADDRESS,
       abi: GAME_ABI,
-      functionName: "getUserBetsAll",
+      functionName: "getUserBets",
       args: [targetEpoch, actorAddress],
     })) as bigint[];
     const countInExpected = countConfirmedTiles(verifyBets, tilesToBet);
@@ -90,7 +90,7 @@ export async function verifySuccessfulRoundPlacement(params: {
       const nextBets = (await client.readContract({
         address: CONTRACT_ADDRESS,
         abi: GAME_ABI,
-        functionName: "getUserBetsAll",
+        functionName: "getUserBets",
         args: [nextEpoch, actorAddress],
       })) as bigint[];
       const countInNext = countConfirmedTiles(nextBets, tilesToBet);
@@ -111,7 +111,7 @@ export async function verifySuccessfulRoundPlacement(params: {
         const recheckNext = (await client.readContract({
           address: CONTRACT_ADDRESS,
           abi: GAME_ABI,
-          functionName: "getUserBetsAll",
+          functionName: "getUserBets",
           args: [nextEpoch, actorAddress],
         })) as bigint[];
         const recheckNextCount = countConfirmedTiles(recheckNext, tilesToBet);
@@ -131,7 +131,7 @@ export async function verifySuccessfulRoundPlacement(params: {
           const betsE2 = (await client.readContract({
             address: CONTRACT_ADDRESS,
             abi: GAME_ABI,
-            functionName: "getUserBetsAll",
+            functionName: "getUserBets",
             args: [epochPlus2, actorAddress],
           })) as bigint[];
           const countE2 = countConfirmedTiles(betsE2, tilesToBet);
@@ -363,7 +363,7 @@ export async function verifyRoundAfterRpcError(params: {
   const checkBets = (await client.readContract({
     address: CONTRACT_ADDRESS,
     abi: GAME_ABI,
-    functionName: "getUserBetsAll",
+    functionName: "getUserBets",
     args: [checkEpoch, actorAddress],
   })) as bigint[];
   const alreadyCount = countConfirmedTiles(checkBets, roundTilesToBet);

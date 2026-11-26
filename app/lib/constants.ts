@@ -2,7 +2,7 @@ import { getAddress, type Abi } from "viem";
 import {
   GAME_ABI as GENERATED_GAME_ABI,
   GAME_EVENTS_ABI as GENERATED_GAME_EVENTS_ABI,
-} from "../../config/generated/lineaOreV10Abi";
+} from "../../config/generated/lineaOreV11Abi";
 import {
   getConfiguredContractAddress,
   getConfiguredDeployBlock,

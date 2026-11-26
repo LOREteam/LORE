@@ -3,6 +3,7 @@
 import { useMemo } from "react";
 import { useReadContract } from "wagmi";
 import { APP_CHAIN_ID, CONTRACT_ADDRESS, GAME_ABI } from "../lib/constants";
+import { buildV11JackpotTuple } from "../lib/v11Adapters";
 
 interface UseGameCoreReadsOptions {
   liveContractReadsEnabled: boolean;
@@ -49,21 +50,49 @@ export function useGameCoreReads({
     query: { enabled: liveContractReadsEnabled, refetchInterval: isPageVisible ? 30000 : 60000 },
   });
 
-  const { data: pendingEpochDurationEffectiveFromEpoch } = useReadContract({
+  const pendingEpochDurationEffectiveFromEpoch = undefined;
+
+  const { data: surgeJackpotPoolRaw } = useReadContract({
     address: CONTRACT_ADDRESS,
     abi: GAME_ABI,
-    functionName: "pendingEpochDurationEffectiveFromEpoch",
+    functionName: "surgeJackpotPool",
+    chainId,
+    query: { enabled: liveContractReadsEnabled, refetchInterval: isPageVisible ? 15000 : 30000 },
+  });
+
+  const { data: grandJackpotPoolRaw } = useReadContract({
+    address: CONTRACT_ADDRESS,
+    abi: GAME_ABI,
+    functionName: "grandJackpotPool",
+    chainId,
+    query: { enabled: liveContractReadsEnabled, refetchInterval: isPageVisible ? 15000 : 30000 },
+  });
+
+  const { data: surgeWindowStartRaw } = useReadContract({
+    address: CONTRACT_ADDRESS,
+    abi: GAME_ABI,
+    functionName: "surgeWindowStart",
     chainId,
     query: { enabled: liveContractReadsEnabled, refetchInterval: isPageVisible ? 30000 : 60000 },
   });
 
-  const { data: jackpotInfoRaw } = useReadContract({
+  const { data: grandWindowStartRaw } = useReadContract({
     address: CONTRACT_ADDRESS,
     abi: GAME_ABI,
-    functionName: "getJackpotInfo",
+    functionName: "grandWindowStart",
     chainId,
-    query: { enabled: liveContractReadsEnabled, refetchInterval: isPageVisible ? 15000 : 30000 },
+    query: { enabled: liveContractReadsEnabled, refetchInterval: isPageVisible ? 30000 : 60000 },
   });
+
+  const jackpotInfoRaw = useMemo(() => {
+    if (surgeJackpotPoolRaw === undefined && grandJackpotPoolRaw === undefined) return undefined;
+    return buildV11JackpotTuple({
+      surgePool: typeof surgeJackpotPoolRaw === "bigint" ? surgeJackpotPoolRaw : 0n,
+      grandPool: typeof grandJackpotPoolRaw === "bigint" ? grandJackpotPoolRaw : 0n,
+      surgeWindowStart: typeof surgeWindowStartRaw === "bigint" ? surgeWindowStartRaw : 0n,
+      grandWindowStart: typeof grandWindowStartRaw === "bigint" ? grandWindowStartRaw : 0n,
+    });
+  }, [surgeJackpotPoolRaw, grandJackpotPoolRaw, surgeWindowStartRaw, grandWindowStartRaw]);
 
   const { data: rolloverPoolRaw } = useReadContract({
     address: CONTRACT_ADDRESS,

@@ -1,5 +1,6 @@
 import { formatUnits, getAddress, type Abi } from "viem";
-import { GAME_ABI } from "../../../config/generated/lineaOreV10Abi";
+import { GAME_ABI } from "../../../config/generated/lineaOreV11Abi";
+import { normalizeV11EpochTuple } from "../../lib/v11Adapters";
 import { CONTRACT_ADDRESS, isSafePositiveInteger, publicClient } from "./dataBridge";
 import { parseLineaAmountWei } from "../../lib/tokenAmountMath";
 import { getEpochMapByIds } from "../../../server/storage";
@@ -37,7 +38,6 @@ type RewardMapsForUserEpochs = {
   rewards: Record<string, RewardRow>;
 };
 
-type OnChainEpochTuple = [bigint, bigint, bigint, boolean, boolean, boolean];
 type RewardEpochRuntimeRow = {
   winningTile: number;
   totalPool: string;
@@ -103,7 +103,7 @@ async function loadEpochRows(epochs: number[]): Promise<{
     });
 
     chunk.forEach((epoch, index) => {
-      const row = results[index]?.result as OnChainEpochTuple | undefined;
+      const row = normalizeV11EpochTuple(results[index]?.result);
       if (!row) return;
       const isResolved = Boolean(row[3]);
       const totalPool = row[0];
@@ -190,7 +190,7 @@ export async function loadRewardMapsForUserEpochs(
           contracts: chunk.map((entry) => ({
             address: CONTRACT_ADDRESS,
             abi: READ_ABI,
-            functionName: "userBets",
+            functionName: "userTileBets",
             args: [BigInt(entry.epoch), entry.winningTile, normalizedUser],
           })),
           ...(recoveryContext ? { blockNumber: recoveryContext.blockNumber } : {}),

@@ -2,7 +2,7 @@
 
 import { useCallback, useMemo, useRef } from "react";
 import type { MutableRefObject } from "react";
-import type { PublicClient } from "viem";
+import type { Abi, PublicClient } from "viem";
 import {
   APP_CHAIN_ID,
   CONTRACT_ADDRESS,
@@ -149,12 +149,12 @@ export function useMiningRuntimeHelpers({
       deployedToken = (await withMiningRpcTimeout(pc.readContract({
         address: CONTRACT_ADDRESS,
         abi: GAME_ABI,
-        functionName: "token",
-      }), "contract.token()")) as `0x${string}`;
+        functionName: "lineaToken",
+      }), "contract.lineaToken()")) as `0x${string}`;
     } catch (err) {
       if (isMissingTokenGetterError(err)) {
         throw new Error(
-          "Contract token() getter is required by this deployment profile but returned no data. Check NEXT_PUBLIC_CONTRACT_ADDRESS and NEXT_PUBLIC_CONTRACT_HAS_TOKEN_GETTER.",
+          "Contract lineaToken() getter is required by this deployment profile but returned no data. Check NEXT_PUBLIC_CONTRACT_ADDRESS and NEXT_PUBLIC_CONTRACT_HAS_TOKEN_GETTER.",
         );
       }
       throw err;
@@ -219,9 +219,9 @@ export function useMiningRuntimeHelpers({
         const est = await withMiningRpcTimeout(pc.estimateContractGas({
           account: actorAddress as `0x${string}`,
           address: CONTRACT_ADDRESS,
-          abi: GAME_ABI,
-          functionName: functionName as "placeBet",
-          args: args as [bigint, bigint],
+          abi: GAME_ABI as Abi,
+          functionName,
+          args,
         }), `estimateContractGas:${functionName}`);
         recordEstimateGasShadow({
           publicClient: pc,

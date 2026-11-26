@@ -1,8 +1,8 @@
 "use client";
 
 import { useCallback, useMemo, useRef } from "react";
-import { encodeFunctionData, toFunctionSelector } from "viem";
-import type { PublicClient } from "viem";
+import { encodeFunctionData, maxUint256, toFunctionSelector } from "viem";
+import type { Abi, PublicClient } from "viem";
 import {
   APP_CHAIN_ID,
   CONTRACT_ADDRESS,
@@ -169,6 +169,7 @@ interface UseMiningStandardBetPathOptions {
   ensureAllowance: (
     requiredRaw: bigint,
     assertBeforeSend?: () => Promise<void> | void,
+    approvalAmount?: bigint,
   ) => Promise<void>;
   ensureContractPreflight: () => Promise<void>;
   estimateGas: (
@@ -355,7 +356,7 @@ export function useMiningStandardBetPath({
       const epochBoundBitmapSupported = await supportsEpochBoundBitmap();
       const targetEpoch = await epochWriteGuard.establish();
       const totalAmountRaw = singleAmountRaw * BigInt(normalizedTiles.length);
-      await ensureAllowance(totalAmountRaw, epochWriteGuard.assertBeforeWalletWrite);
+      await ensureAllowance(totalAmountRaw, epochWriteGuard.assertBeforeWalletWrite, maxUint256);
       await assertSufficientAllowance(totalAmountRaw);
       const resolvedFees = hasCompleteFeeOverrides(gasOverrides)
         ? undefined
@@ -420,13 +421,13 @@ export function useMiningStandardBetPath({
         const gas = await estimateGas("placeBet", [BigInt(normalizedTiles[0]), singleAmountRaw], BigInt(60000));
         await assertNativeGasBalance(gas, overrides);
         const calldata = encodeFunctionData({
-          abi: GAME_ABI,
+          abi: GAME_ABI as Abi,
           functionName: "placeBet",
           args: [BigInt(normalizedTiles[0]), singleAmountRaw],
         });
         const submission = await writeAuthorizedContract({
           address: CONTRACT_ADDRESS,
-          abi: GAME_ABI,
+          abi: GAME_ABI as Abi,
           functionName: "placeBet",
           args: [BigInt(normalizedTiles[0]), singleAmountRaw],
           chainId: APP_CHAIN_ID,
@@ -444,13 +445,13 @@ export function useMiningStandardBetPath({
           const gas = await estimateGas("placeBatchBetsBitmap", [tileMask, singleAmountRaw], BigInt(80_000));
           await assertNativeGasBalance(gas, overrides);
           const calldata = encodeFunctionData({
-            abi: GAME_ABI,
+            abi: GAME_ABI as Abi,
             functionName: "placeBatchBetsBitmap",
             args: [tileMask, singleAmountRaw],
           });
           const submission = await writeAuthorizedContract({
             address: CONTRACT_ADDRESS,
-            abi: GAME_ABI,
+            abi: GAME_ABI as Abi,
             functionName: "placeBatchBetsBitmap",
             args: [tileMask, singleAmountRaw],
             chainId: APP_CHAIN_ID,
@@ -478,13 +479,13 @@ export function useMiningStandardBetPath({
           const gas = await estimateGas("placeBatchBetsSameAmount", [tileArgs, singleAmountRaw], BigInt(90_000));
           await assertNativeGasBalance(gas, overrides);
           const calldata = encodeFunctionData({
-            abi: GAME_ABI,
+            abi: GAME_ABI as Abi,
             functionName: "placeBatchBetsSameAmount",
             args: [tileArgs, singleAmountRaw],
           });
           const submission = await writeAuthorizedContract({
             address: CONTRACT_ADDRESS,
-            abi: GAME_ABI,
+            abi: GAME_ABI as Abi,
             functionName: "placeBatchBetsSameAmount",
             args: [tileArgs, singleAmountRaw],
             chainId: APP_CHAIN_ID,
@@ -511,13 +512,13 @@ export function useMiningStandardBetPath({
       const gas = await estimateGas("placeBatchBets", [tileArgs, amountArgs], BigInt(120_000));
       await assertNativeGasBalance(gas, overrides);
       const calldata = encodeFunctionData({
-        abi: GAME_ABI,
+        abi: GAME_ABI as Abi,
         functionName: "placeBatchBets",
         args: [tileArgs, amountArgs],
       });
       const submission = await writeAuthorizedContract({
         address: CONTRACT_ADDRESS,
-        abi: GAME_ABI,
+        abi: GAME_ABI as Abi,
         functionName: "placeBatchBets",
         args: [tileArgs, amountArgs],
         chainId: APP_CHAIN_ID,
@@ -573,7 +574,7 @@ export function useMiningStandardBetPath({
       const epochBoundBitmapSupported = await supportsEpochBoundBitmap();
       const targetEpoch = await epochWriteGuard.establish();
       const totalAmountRaw = singleAmountRaw * BigInt(normalizedTiles.length);
-      await ensureAllowance(totalAmountRaw, epochWriteGuard.assertBeforeWalletWrite);
+      await ensureAllowance(totalAmountRaw, epochWriteGuard.assertBeforeWalletWrite, maxUint256);
       await assertSufficientAllowance(totalAmountRaw);
 
       let data: `0x${string}` | undefined;
@@ -596,7 +597,7 @@ export function useMiningStandardBetPath({
       if (!data && normalizedTiles.length === 1) {
         gas = await estimateGas("placeBet", [BigInt(normalizedTiles[0]), singleAmountRaw], BigInt(140000));
         data = encodeFunctionData({
-          abi: GAME_ABI,
+          abi: GAME_ABI as Abi,
           functionName: "placeBet",
           args: [BigInt(normalizedTiles[0]), singleAmountRaw],
         });
@@ -607,7 +608,7 @@ export function useMiningStandardBetPath({
           try {
             gas = await estimateGas("placeBatchBetsBitmap", [tileMask, singleAmountRaw], BigInt(160_000));
             data = encodeFunctionData({
-              abi: GAME_ABI,
+              abi: GAME_ABI as Abi,
               functionName: "placeBatchBetsBitmap",
               args: [tileMask, singleAmountRaw],
             });
@@ -629,7 +630,7 @@ export function useMiningStandardBetPath({
           try {
             gas = await estimateGas("placeBatchBetsSameAmount", [tileArgs, singleAmountRaw], BigInt(180_000));
             data = encodeFunctionData({
-              abi: GAME_ABI,
+              abi: GAME_ABI as Abi,
               functionName: "placeBatchBetsSameAmount",
               args: [tileArgs, singleAmountRaw],
             });
@@ -651,7 +652,7 @@ export function useMiningStandardBetPath({
           const amountArgs = normalizedTiles.map(() => singleAmountRaw);
           gas = await estimateGas("placeBatchBets", [tileArgs, amountArgs], BigInt(240_000));
           data = encodeFunctionData({
-            abi: GAME_ABI,
+            abi: GAME_ABI as Abi,
             functionName: "placeBatchBets",
             args: [tileArgs, amountArgs],
           });

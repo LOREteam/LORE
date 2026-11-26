@@ -61,10 +61,9 @@ export async function awaitEpochReadyToBet({
         client.readContract({
           address: CONTRACT_ADDRESS,
           abi: GAME_ABI,
-          functionName: "getEpochEndTime",
-          args: [lastPlacedEpoch],
+          functionName: "epochEndTime",
         }),
-        "epochTiming.getEpochEndTime",
+        "epochTiming.epochEndTime",
       )) as bigint;
       const nowSec = BigInt(Math.floor(Date.now() / 1000));
       if (nowSec >= endTime) break;

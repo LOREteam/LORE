@@ -71,8 +71,18 @@ type BootstrapAgreementClients = ReturnType<
   typeof getBootstrapAgreementClients
 >["clients"];
 type BootstrapPublicClient = BootstrapAgreementClients[number];
+type BootstrapResolveActionName =
+  | "commitResolve"
+  | "revealResolve"
+  | "recommitResolve";
+const VALID_BOOTSTRAP_RESOLVE_ACTIONS = new Set<BootstrapResolveActionName>([
+  "commitResolve",
+  "revealResolve",
+  "recommitResolve",
+]);
 type BootstrapPendingResolveRecord = {
   epoch: string;
+  action?: BootstrapResolveActionName;
   signer: `0x${string}`;
   nonce: number;
   hash: `0x${string}`;
@@ -124,6 +134,8 @@ function isPendingResolveRecord(value: unknown): value is BootstrapPendingResolv
   return (
     typeof record.epoch === "string" &&
     /^\d+$/.test(record.epoch) &&
+    (record.action === undefined ||
+      VALID_BOOTSTRAP_RESOLVE_ACTIONS.has(record.action)) &&
     typeof record.signer === "string" &&
     /^0x[a-fA-F0-9]{40}$/.test(record.signer) &&
     Number.isSafeInteger(record.nonce) &&
@@ -159,10 +171,13 @@ function savePendingResolveRecord(record: BootstrapPendingResolveRecord) {
   return record;
 }
 
-function expectedResolveData(epoch: string) {
+function expectedResolveData(
+  epoch: string,
+  action: BootstrapResolveActionName = "commitResolve",
+) {
   return encodeFunctionData({
     abi: BOOTSTRAP_RESOLVE_ABI,
-    functionName: "resolveEpoch",
+    functionName: action,
     args: [BigInt(epoch)],
   });
 }
@@ -179,8 +194,72 @@ function assertBootstrapPendingResolveIntegrity(
     chainId: APP_CHAIN.id,
     signer: expectedSigner,
     to: CONTRACT_ADDRESS,
-    data: expectedResolveData(record.epoch),
+    data: expectedResolveData(record.epoch, record.action ?? "commitResolve"),
   });
+}
+
+type V11BootstrapResolveStep =
+  | BootstrapResolveActionName
+  | "wait_reveal"
+  | "already_resolved";
+
+async function readBootstrapResolveStep(
+  client: BootstrapPublicClient,
+  epoch: bigint,
+): Promise<{
+  step: V11BootstrapResolveStep;
+  revealBlock: bigint;
+  headBlock: bigint;
+}> {
+  const [epochData, headBlock] = await Promise.all([
+    client.readContract({
+      address: CONTRACT_ADDRESS,
+      abi: BOOTSTRAP_RESOLVE_ABI,
+      functionName: "epochs",
+      args: [epoch],
+    }) as Promise<
+      readonly [
+        bigint,
+        bigint,
+        bigint,
+        bigint,
+        bigint | number,
+        bigint | number,
+        boolean,
+        boolean,
+        boolean,
+        boolean,
+        `0x${string}`,
+      ]
+    >,
+    client.getBlockNumber(),
+  ]);
+  const revealBlock = BigInt(epochData[4]);
+  const resolveCommitted = Boolean(epochData[6]);
+  const resolved = Boolean(epochData[7]);
+  if (resolved) return { step: "already_resolved", revealBlock, headBlock };
+  if (!resolveCommitted) return { step: "commitResolve", revealBlock, headBlock };
+  if (headBlock <= revealBlock) {
+    return { step: "wait_reveal", revealBlock, headBlock };
+  }
+  if (headBlock > revealBlock + 255n) {
+    return { step: "recommitResolve", revealBlock, headBlock };
+  }
+  return { step: "revealResolve", revealBlock, headBlock };
+}
+
+function readAgreedBootstrapResolveStep(
+  clients: BootstrapAgreementClients,
+  epoch: bigint,
+) {
+  return readWithExactKeeperRpcAgreement(
+    "bootstrap_resolve_step",
+    [
+      () => readBootstrapResolveStep(clients[0], epoch),
+      () => readBootstrapResolveStep(clients[1], epoch),
+    ],
+    (obs) => `${obs.step}:${obs.revealBlock.toString()}`,
+  );
 }
 
 async function readBootstrapEligibility(
@@ -195,21 +274,34 @@ async function readBootstrapEligibility(
     client.readContract({
       address: CONTRACT_ADDRESS,
       abi: BOOTSTRAP_RESOLVE_ABI,
-      functionName: "getEpochEndTime",
-      args: [epoch],
+      functionName: "epochEndTime",
     }) as Promise<bigint>,
     client.readContract({
       address: CONTRACT_ADDRESS,
       abi: BOOTSTRAP_RESOLVE_ABI,
       functionName: "epochs",
       args: [epoch],
-    }) as Promise<[bigint, bigint, bigint, boolean, boolean, boolean]>,
+    }) as Promise<
+      readonly [
+        bigint,
+        bigint,
+        bigint,
+        bigint,
+        bigint | number,
+        bigint | number,
+        boolean,
+        boolean,
+        boolean,
+        boolean,
+        `0x${string}`,
+      ]
+    >,
   ]);
   return {
     epoch,
     endTime,
     totalPool: epochData[0],
-    isResolved: Boolean(epochData[3]),
+    isResolved: Boolean(epochData[7]),
   };
 }
 
@@ -625,12 +717,37 @@ export async function POST(request: Request) {
       });
     }
 
+    const resolveStep = await readAgreedBootstrapResolveStep(
+      clients,
+      currentEpoch,
+    );
+    if (resolveStep.step === "already_resolved") {
+      return json({
+        ok: true,
+        action: "noop",
+        reason: "epoch_already_resolved",
+        currentEpoch: currentEpoch.toString(),
+      });
+    }
+    if (resolveStep.step === "wait_reveal") {
+      return json({
+        ok: true,
+        action: "noop",
+        reason: "reveal_block_not_reached",
+        currentEpoch: currentEpoch.toString(),
+        revealBlock: resolveStep.revealBlock.toString(),
+        headBlock: resolveStep.headBlock.toString(),
+        retryAfter: 2,
+      });
+    }
+    const resolveAction = resolveStep.step;
+
     const publicClient = clients[0];
     const gasEstimate = await publicClient.estimateContractGas({
       account: account.address,
       address: CONTRACT_ADDRESS,
       abi: BOOTSTRAP_RESOLVE_ABI,
-      functionName: "resolveEpoch",
+      functionName: resolveAction,
       args: [currentEpoch],
     });
     await recordLineaEstimateGasShadow({
@@ -638,7 +755,7 @@ export async function POST(request: Request) {
       account: account.address,
       to: CONTRACT_ADDRESS,
       abi: BOOTSTRAP_RESOLVE_ABI,
-      functionName: "resolveEpoch",
+      functionName: resolveAction,
       args: [currentEpoch],
       baselineGas: gasEstimate,
       tag: "bootstrap-resolve",
@@ -677,7 +794,7 @@ export async function POST(request: Request) {
 
       const data = encodeFunctionData({
         abi: BOOTSTRAP_RESOLVE_ABI,
-        functionName: "resolveEpoch",
+        functionName: resolveAction,
         args: [currentEpoch],
       });
       const transactionBase = {
@@ -689,7 +806,7 @@ export async function POST(request: Request) {
         value: 0n,
       } as const;
       const signingIntentHash = keccak256(toHex([
-        "bootstrap-resolveEpoch:v1",
+        `bootstrap-${resolveAction}:v1`,
         APP_CHAIN.id.toString(),
         account.address.toLowerCase(),
         CONTRACT_ADDRESS.toLowerCase(),
@@ -735,6 +852,7 @@ export async function POST(request: Request) {
       const hash = keccak256(serializedTransaction);
       const signedRecord: BootstrapPendingResolveRecord = {
         epoch: currentEpoch.toString(),
+        action: resolveAction,
         signer: account.address,
         nonce: latestNonce,
         hash,

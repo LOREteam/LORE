@@ -14,6 +14,7 @@ interface UseMiningBetExecutionOptions {
   ensureAllowance: (
     requiredRaw: bigint,
     assertBeforeSend?: () => Promise<void> | void,
+    approvalAmount?: bigint,
   ) => Promise<void>;
   ensureContractPreflight: () => Promise<void>;
   estimateGas: (

@@ -50,6 +50,9 @@ const INDEXER_UPSTREAM_RESPONSE_LIMIT_PATTERNS = [
 ] as const;
 const INDEXER_UPSTREAM_RANGE_LIMIT_PATTERNS = [
   /\bblock range (?:is )?too wide\b/,
+  /\branges?\s+over\s+\d+\s+blocks\b/,
+  /\bmax(?:imum)?\s+block\s+range\b/,
+  /\bexceeds?\s+max\s+(?:block\s+)?range\b/,
 ] as const;
 
 function normalizeIndexerUpstreamErrorText(value: unknown) {

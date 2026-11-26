@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { formatUnits, getAddress } from "viem";
+import { formatUnits, getAddress, type Abi } from "viem";
 import { applyNoStoreHeaders } from "../_lib/responseHeaders";
 import {
   beginRouteMetric,
@@ -245,8 +245,8 @@ async function loadClaimableEpochsExact(
   await mapWithConcurrency(chunks, REBATE_EXACT_CONCURRENCY, async (chunk) => {
     const contracts = chunk.map((epoch) => ({
       address: CONTRACT_ADDRESS,
-      abi: GAME_ABI,
-      functionName: "getRebateInfo" as const,
+      abi: GAME_ABI as Abi,
+      functionName: "getRebateInfo",
       args: [epoch, address] as const,
     }));
 
@@ -269,7 +269,7 @@ async function loadClaimableEpochsExact(
           const result = await budget.runRpc("fallback", () =>
             publicClient.readContract({
               address: CONTRACT_ADDRESS,
-              abi: GAME_ABI,
+              abi: GAME_ABI as Abi,
               functionName: "getRebateInfo",
               args: [epoch, address],
             }),
@@ -403,8 +403,8 @@ async function buildRebatePayload(
   }
   const recentContracts = recentEpochBigInts.map((epoch) => ({
     address: CONTRACT_ADDRESS,
-    abi: GAME_ABI,
-    functionName: "getRebateInfo" as const,
+    abi: GAME_ABI as Abi,
+    functionName: "getRebateInfo",
     args: [epoch, user] as const,
   }));
 
@@ -415,7 +415,7 @@ async function buildRebatePayload(
       return await budget.runRpc("summary", () =>
         publicClient.readContract({
           address: CONTRACT_ADDRESS,
-          abi: GAME_ABI,
+          abi: GAME_ABI as Abi,
           functionName: "getRebateSummary",
           args: [user, chunk],
         }),

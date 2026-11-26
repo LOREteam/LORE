@@ -22,7 +22,7 @@ export function useGameUserBets({
   const { data: userBetsAllRaw, refetch: refetchUserBets, dataUpdatedAt: userBetsUpdatedAt } = useReadContract({
     address: CONTRACT_ADDRESS,
     abi: GAME_ABI,
-    functionName: "getUserBetsAll",
+    functionName: "getUserBets",
     args: gridDisplayEpochBigInt && walletAddress ? [gridDisplayEpochBigInt, walletAddress] : undefined,
     chainId,
     query: {

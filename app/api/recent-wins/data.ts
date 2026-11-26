@@ -1,5 +1,5 @@
 import { decodeEventLog, encodeEventTopics, formatUnits } from "viem";
-import { GAME_EVENTS_ABI as EVENTS_ABI } from "../../../config/generated/lineaOreV10Abi";
+import { GAME_EVENTS_ABI as EVENTS_ABI } from "../../../config/generated/lineaOreV11Abi";
 import { parseOptionalNonNegativeBigIntEnv } from "../../../config/envParsing";
 import {
   computeWinningAmountWei,
@@ -455,14 +455,21 @@ function mapClaimLog(log: RewardClaimLog): StoredClaimRow | null {
   try {
     const decoded = decodeEventLog({ abi: EVENTS_ABI, data: log.data, topics: log.topics });
     if (decoded.eventName !== "RewardClaimed") return null;
-    const args = decoded.args as { epoch: bigint; user: string; reward: bigint };
+    const args = decoded.args as {
+      epoch: bigint;
+      user: string;
+      winAmount?: bigint;
+      nearMissAmount?: bigint;
+      reward?: bigint;
+    };
+    const rewardWei = args.reward ?? ((args.winAmount ?? 0n) + (args.nearMissAmount ?? 0n));
     const user = normalizeStoredUserAddress(args.user);
     if (!user) return null;
     return {
       epoch: args.epoch.toString(),
       user,
-      reward: formatUnits(args.reward, 18),
-      rewardNum: toDisplayNumberWei(args.reward),
+      reward: formatUnits(rewardWei, 18),
+      rewardNum: toDisplayNumberWei(rewardWei),
       txHash: identity.txHash,
       blockNumber: identity.blockNumber.toString(),
     };

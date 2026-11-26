@@ -28,7 +28,8 @@ interface UseGameLiveStateSnapshotOptions {
   forceLiveContractReads?: boolean;
 }
 
-const LIVE_STATE_FALLBACK_POLL_MS = 5_000;
+const LIVE_STATE_FALLBACK_POLL_MS = 20_000;
+const LIVE_STATE_SSE_FRESH_MS = 15_000;
 const LIVE_STATE_FETCH_TIMEOUT_MS = 10_000;
 const LIVE_STATE_SNAPSHOT_MAX_AGE_MS = 12 * 60 * 60 * 1000;
 const LIVE_STATE_SNAPSHOT_MAX_FUTURE_SKEW_MS = 5_000;
@@ -72,6 +73,17 @@ export function shouldDisableLiveContractReadsAfterRecovery(
     Number.isSafeInteger(consecutiveSuccesses) &&
     consecutiveSuccesses >= 2
   );
+}
+
+export function shouldPollLiveStateFallback(
+  sseConnected: boolean,
+  lastSseMessageAt: number,
+  now = Date.now(),
+  freshWindowMs = LIVE_STATE_SSE_FRESH_MS,
+): boolean {
+  if (!sseConnected) return true;
+  if (!Number.isFinite(lastSseMessageAt) || lastSseMessageAt <= 0) return true;
+  return now - lastSseMessageAt >= freshWindowMs;
 }
 
 export async function fetchLiveStateSnapshotResponse(
@@ -217,6 +229,52 @@ export function useGameLiveStateSnapshot(options: UseGameLiveStateSnapshotOption
     let consecutiveSuccesses = 0;
     let pollIntervalsSinceAttempt = 0;
     let requestInFlight = false;
+    let sseConnected = false;
+    let lastSseMessageAt = 0;
+    let eventSource: EventSource | null = null;
+
+    const applyIncomingPayload = (payload: LiveStateApiResponse) => {
+      consecutiveFailures = 0;
+      consecutiveSuccesses += 1;
+      const disableLiveReads = shouldDisableLiveContractReadsAfterRecovery(
+        forceLiveContractReads,
+        consecutiveSuccesses,
+      );
+      const nextSignature = getSnapshotSignature(payload);
+      if (nextSignature !== snapshotSignatureRef.current) {
+        snapshotSignatureRef.current = nextSignature;
+        setSnapshotState((current) => ({
+          snapshot: payload,
+          bootstrapPending: false,
+          liveContractReadsEnabled: disableLiveReads ? false : current.liveContractReadsEnabled,
+        }));
+        try {
+          window.localStorage.setItem(getLiveStateSnapshotKey(), JSON.stringify(payload));
+          lastCacheWriteAtRef.current = Date.now();
+        } catch {
+          // Ignore storage quota/privacy mode failures.
+        }
+      } else {
+        const now = Date.now();
+        if (now - lastCacheWriteAtRef.current >= LIVE_STATE_CACHE_WRITE_MIN_MS) {
+          try {
+            window.localStorage.setItem(getLiveStateSnapshotKey(), JSON.stringify(payload));
+            lastCacheWriteAtRef.current = now;
+          } catch {
+            // Ignore storage quota/privacy mode failures.
+          }
+        }
+        setSnapshotState((current) => {
+          const nextLiveReadsEnabled = disableLiveReads ? false : current.liveContractReadsEnabled;
+          if (!current.bootstrapPending && nextLiveReadsEnabled === current.liveContractReadsEnabled) return current;
+          return {
+            ...current,
+            bootstrapPending: false,
+            liveContractReadsEnabled: nextLiveReadsEnabled,
+          };
+        });
+      }
+    };
 
     const fetchLiveState = async () => {
       if (requestInFlight) return;
@@ -239,46 +297,7 @@ export function useGameLiveStateSnapshot(options: UseGameLiveStateSnapshotOption
       try {
         const payload = await fetchLiveStateSnapshotResponse(requestController.signal);
         if (controller.signal.aborted || requestController.signal.aborted) return;
-        consecutiveFailures = 0;
-        consecutiveSuccesses += 1;
-        const disableLiveReads = shouldDisableLiveContractReadsAfterRecovery(
-          forceLiveContractReads,
-          consecutiveSuccesses,
-        );
-        const nextSignature = getSnapshotSignature(payload);
-        if (nextSignature !== snapshotSignatureRef.current) {
-          snapshotSignatureRef.current = nextSignature;
-          setSnapshotState((current) => ({
-            snapshot: payload,
-            bootstrapPending: false,
-            liveContractReadsEnabled: disableLiveReads ? false : current.liveContractReadsEnabled,
-          }));
-          try {
-            window.localStorage.setItem(getLiveStateSnapshotKey(), JSON.stringify(payload));
-            lastCacheWriteAtRef.current = Date.now();
-          } catch {
-            // Ignore storage quota/privacy mode failures.
-          }
-        } else {
-          const now = Date.now();
-          if (now - lastCacheWriteAtRef.current >= LIVE_STATE_CACHE_WRITE_MIN_MS) {
-            try {
-              window.localStorage.setItem(getLiveStateSnapshotKey(), JSON.stringify(payload));
-              lastCacheWriteAtRef.current = now;
-            } catch {
-              // Ignore storage quota/privacy mode failures.
-            }
-          }
-          setSnapshotState((current) => {
-            const nextLiveReadsEnabled = disableLiveReads ? false : current.liveContractReadsEnabled;
-            if (!current.bootstrapPending && nextLiveReadsEnabled === current.liveContractReadsEnabled) return current;
-            return {
-              ...current,
-              bootstrapPending: false,
-              liveContractReadsEnabled: nextLiveReadsEnabled,
-            };
-          });
-        }
+        applyIncomingPayload(payload);
       } catch (err) {
         if (
           controller.signal.aborted ||
@@ -308,8 +327,37 @@ export function useGameLiveStateSnapshot(options: UseGameLiveStateSnapshotOption
       }
     };
 
-    void fetchLiveState();
+    if (typeof EventSource !== "undefined") {
+      try {
+        eventSource = new EventSource("/api/live-stream");
+        eventSource.addEventListener("open", () => {
+          sseConnected = true;
+        });
+        eventSource.addEventListener("live-state", (event) => {
+          if (controller.signal.aborted) return;
+          try {
+            const parsed = JSON.parse((event as MessageEvent<string>).data) as LiveStateApiResponse;
+            if (!parsed || typeof parsed !== "object") return;
+            sseConnected = true;
+            lastSseMessageAt = Date.now();
+            applyIncomingPayload(parsed);
+          } catch {
+            // ignore malformed SSE frame
+          }
+        });
+        eventSource.addEventListener("error", () => {
+          sseConnected = false;
+        });
+      } catch {
+        sseConnected = false;
+      }
+    }
+
+    if (snapshotState.bootstrapPending || typeof EventSource === "undefined") {
+      void fetchLiveState();
+    }
     const intervalId = window.setInterval(() => {
+      if (!shouldPollLiveStateFallback(sseConnected, lastSseMessageAt)) return;
       // Back off failed reads by at most three intervals, but always retry.
       pollIntervalsSinceAttempt += 1;
       if (pollIntervalsSinceAttempt < getLiveStateFailurePollIntervalCount(consecutiveFailures)) return;
@@ -317,9 +365,10 @@ export function useGameLiveStateSnapshot(options: UseGameLiveStateSnapshotOption
     }, LIVE_STATE_FALLBACK_POLL_MS);
     return () => {
       controller.abort(LIVE_STATE_DISPOSE_ABORT_REASON);
+      if (eventSource) eventSource.close();
       window.clearInterval(intervalId);
     };
-  }, [forceLiveContractReads, isPageVisible]);
+  }, [forceLiveContractReads, isPageVisible, snapshotState.bootstrapPending]);
 
   const fallbackCurrentEpoch = useMemo(
     () => toBigIntOrNull(serverLiveState?.currentEpoch ?? null),

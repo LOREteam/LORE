@@ -34,7 +34,19 @@ interface UseRewardScannerOptions {
   onNotify?: (message: string, tone?: "info" | "success" | "warning" | "danger") => void;
 }
 
-type EpochTuple = readonly [bigint, bigint, bigint, boolean];
+type EpochTuple = readonly [
+  bigint,
+  bigint,
+  bigint,
+  bigint,
+  bigint | number,
+  bigint | number,
+  boolean,
+  boolean,
+  boolean,
+  boolean,
+  `0x${string}`,
+];
 type ReceiptState = "confirmed" | "pending";
 
 const MAX_BATCH_CLAIM_EPOCHS = 128;
@@ -214,11 +226,11 @@ function requireRewardScanValue<T>(value: unknown, predicate: (candidate: unknow
 
 function isEpochTuple(value: unknown): value is EpochTuple {
   return Array.isArray(value)
-    && value.length >= 4
+    && value.length >= 8
     && typeof value[0] === "bigint"
     && typeof value[1] === "bigint"
-    && typeof value[2] === "bigint"
-    && typeof value[3] === "boolean";
+    && (typeof value[5] === "bigint" || typeof value[5] === "number")
+    && typeof value[7] === "boolean";
 }
 
 function isBoolean(value: unknown): value is boolean {
@@ -227,6 +239,34 @@ function isBoolean(value: unknown): value is boolean {
 
 function isBigInt(value: unknown): value is bigint {
   return typeof value === "bigint";
+}
+
+export function collectCompleteOpenRewardScanWins({
+  potentialWins,
+  betResults,
+  tilePoolResults,
+  resolvedAtResults,
+  chainTimestamp,
+}: {
+  potentialWins: readonly { id: bigint; rewardPool: bigint }[];
+  betResults: unknown;
+  tilePoolResults: unknown;
+  resolvedAtResults: unknown;
+  chainTimestamp: bigint;
+}): UnclaimedWin[] {
+  const completeBetResults = requireCompleteRewardScanMulticallResults(betResults, potentialWins.length, "userBets");
+  const completeTilePoolResults = requireCompleteRewardScanMulticallResults(tilePoolResults, potentialWins.length, "tilePools");
+  const completeResolvedAtResults = requireCompleteRewardScanMulticallResults(resolvedAtResults, potentialWins.length, "epochResolvedAt");
+  completeBetResults.forEach((item, index) => requireRewardScanValue(item.result, isBigInt, `userBets[${index}]`));
+  completeTilePoolResults.forEach((item, index) => requireRewardScanValue(item.result, isBigInt, `tilePools[${index}]`));
+  completeResolvedAtResults.forEach((item, index) => requireRewardScanValue(item.result, isBigInt, `epochResolvedAt[${index}]`));
+  return collectOpenRewardScanWins({
+    potentialWins,
+    betResults: completeBetResults,
+    tilePoolResults: completeTilePoolResults,
+    resolvedAtResults: completeResolvedAtResults,
+    chainTimestamp,
+  });
 }
 
 export function normalizeRewardScanEpochString(value: unknown): string | null {
@@ -293,6 +333,31 @@ function loadCachedRewardScan(address: string): CachedRewardScan {
   );
 }
 
+export function createInvalidatedRewardScanCacheEnvelope(
+  {
+    wins,
+    lastScannedEpoch,
+    deepestScannedEpoch,
+    verifiedAt,
+  }: {
+    wins: UnclaimedWin[];
+    lastScannedEpoch: string;
+    deepestScannedEpoch: string;
+    verifiedAt: number;
+  },
+  invalidatedAt = Date.now(),
+): RewardScanCacheEnvelope {
+  return {
+    cacheVersion: 3,
+    verifiedAt,
+    savedAt: verifiedAt,
+    invalidatedAt,
+    lastScannedEpoch,
+    deepestScannedEpoch,
+    wins,
+  };
+}
+
 function saveInvalidatedRewardScanCache(
   address: string,
   wins: UnclaimedWin[],
@@ -304,15 +369,12 @@ function saveInvalidatedRewardScanCache(
   try {
     localStorage.setItem(
       getRewardScanCacheKey(address, 3),
-      JSON.stringify({
-        cacheVersion: 3,
-        verifiedAt,
-        savedAt: verifiedAt,
-        invalidatedAt: Date.now(),
+      JSON.stringify(createInvalidatedRewardScanCacheEnvelope({
+        wins,
         lastScannedEpoch,
         deepestScannedEpoch,
-        wins,
-      } satisfies RewardScanCacheEnvelope),
+        verifiedAt,
+      })),
     );
   } catch {
     // Leave the in-memory state stale when cache storage is unavailable.
@@ -407,21 +469,29 @@ function chunkEpochIds(epochIds: string[], size: number) {
   return chunks;
 }
 
+export function resolveRewardScannerAddress(
+  preferredAddress: UseRewardScannerOptions["preferredAddress"],
+  connectedAddress: string | undefined,
+) {
+  const candidate = preferredAddress ?? connectedAddress;
+  if (!candidate) return undefined;
+  try {
+    return getAddress(candidate);
+  } catch {
+    return undefined;
+  }
+}
+
 export function useRewardScanner(
   actualCurrentEpoch: bigint | undefined,
   options?: UseRewardScannerOptions,
 ) {
   const { address: connectedAddress } = useAccount();
   const publicClient = usePublicClient({ chainId: APP_CHAIN_ID });
-  const address = useMemo(() => {
-    const candidate = options?.preferredAddress ?? connectedAddress;
-    if (!candidate) return undefined;
-    try {
-      return getAddress(candidate);
-    } catch {
-      return undefined;
-    }
-  }, [connectedAddress, options?.preferredAddress]);
+  const address = useMemo(
+    () => resolveRewardScannerAddress(options?.preferredAddress, connectedAddress),
+    [connectedAddress, options?.preferredAddress],
+  );
   const enabled = options?.enabled ?? true;
   const isPageVisible = options?.isPageVisible ?? true;
   const notify = options?.onNotify;
@@ -478,8 +548,8 @@ export function useRewardScanner(
       if (!publicClient || !address) return CLAIM_GAS_FALLBACK;
       const data = encodeFunctionData({
         abi: GAME_ABI,
-        functionName: "claimReward",
-        args: [BigInt(epochId)],
+        functionName: "claimAll",
+        args: [[BigInt(epochId)]],
       });
       try {
         const estimatedGas = await publicClient.estimateGas({
@@ -503,7 +573,7 @@ export function useRewardScanner(
       }
       const data = encodeFunctionData({
         abi: GAME_ABI,
-        functionName: "claimRewards",
+        functionName: "claimAll",
         args: [epochIds.map((epochId) => BigInt(epochId))],
       });
       try {
@@ -524,16 +594,16 @@ export function useRewardScanner(
     async (epochId: string) => {
       const data = encodeFunctionData({
         abi: GAME_ABI,
-        functionName: "claimReward",
-        args: [BigInt(epochId)],
+        functionName: "claimAll",
+        args: [[BigInt(epochId)]],
       });
 
       if (publicClient && address) {
         await publicClient.simulateContract({
           address: CONTRACT_ADDRESS,
           abi: GAME_ABI,
-          functionName: "claimReward",
-          args: [BigInt(epochId)],
+          functionName: "claimAll",
+          args: [[BigInt(epochId)]],
           account: address as `0x${string}`,
         });
       }
@@ -549,7 +619,7 @@ export function useRewardScanner(
       const epochArgs = epochIds.map((epochId) => BigInt(epochId));
       const data = encodeFunctionData({
         abi: GAME_ABI,
-        functionName: "claimRewards",
+        functionName: "claimAll",
         args: [epochArgs],
       });
 
@@ -557,7 +627,7 @@ export function useRewardScanner(
         await publicClient.simulateContract({
           address: CONTRACT_ADDRESS,
           abi: GAME_ABI,
-          functionName: "claimRewards",
+          functionName: "claimAll",
           args: [epochArgs],
           account: address as `0x${string}`,
         });
@@ -578,8 +648,8 @@ export function useRewardScanner(
         contracts: epochIds.map((epochId) => ({
           address: CONTRACT_ADDRESS,
           abi: GAME_ABI,
-          functionName: "hasClaimed" as const,
-          args: [address, BigInt(epochId)],
+          functionName: "rewardClaimed" as const,
+          args: [BigInt(epochId), address],
         })),
       });
       const claimed = new Set<string>();
@@ -660,7 +730,7 @@ export function useRewardScanner(
           if (scanAbortRef.current) return;
           if (requestId !== requestIdRef.current) return;
 
-          const [epochResults, claimResults, dustSettledResults] = await Promise.all([
+          const [epochResults, claimResults] = await Promise.all([
             publicClient.multicall({
               contracts: epochIds.map((id) => ({
                 address: CONTRACT_ADDRESS, abi: GAME_ABI, functionName: "epochs" as const, args: [id],
@@ -668,35 +738,28 @@ export function useRewardScanner(
             }),
             publicClient.multicall({
               contracts: epochIds.map((id) => ({
-                address: CONTRACT_ADDRESS, abi: GAME_ABI, functionName: "hasClaimed" as const, args: [address, id],
-              })),
-            }),
-            publicClient.multicall({
-              contracts: epochIds.map((id) => ({
-                address: CONTRACT_ADDRESS, abi: GAME_ABI, functionName: "epochDustSettled" as const, args: [id],
+                address: CONTRACT_ADDRESS, abi: GAME_ABI, functionName: "rewardClaimed" as const, args: [id, address],
               })),
             }),
           ]);
           if (requestId !== requestIdRef.current) return;
 
           const completeEpochResults = requireCompleteRewardScanMulticallResults(epochResults, epochIds.length, "epochs");
-          const completeClaimResults = requireCompleteRewardScanMulticallResults(claimResults, epochIds.length, "hasClaimed");
-          const completeDustSettledResults = requireCompleteRewardScanMulticallResults(dustSettledResults, epochIds.length, "epochDustSettled");
+          const completeClaimResults = requireCompleteRewardScanMulticallResults(claimResults, epochIds.length, "rewardClaimed");
           const potentialWins: { id: bigint; winTile: bigint; rewardPool: bigint }[] = [];
           epochIds.forEach((id, index) => {
             const epRes = requireRewardScanValue(completeEpochResults[index]?.result, isEpochTuple, `epochs[${index}]`);
-            const claimed = requireRewardScanValue(completeClaimResults[index]?.result, isBoolean, `hasClaimed[${index}]`);
-            const dustSettled = requireRewardScanValue(completeDustSettledResults[index]?.result, isBoolean, `epochDustSettled[${index}]`);
-            if (claimed === false && dustSettled !== true && epRes[3]) {
-              potentialWins.push({ id, rewardPool: epRes[1], winTile: epRes[2] });
+            const claimed = requireRewardScanValue(completeClaimResults[index]?.result, isBoolean, `rewardClaimed[${index}]`);
+            if (claimed === false && epRes[7] === true) {
+              potentialWins.push({ id, rewardPool: epRes[1], winTile: BigInt(epRes[5]) });
             }
           });
 
           if (potentialWins.length > 0) {
-            const [betResults, tilePoolResults, resolvedAtResults] = await Promise.all([
+            const [betResults, tilePoolResults] = await Promise.all([
               publicClient.multicall({
                 contracts: potentialWins.map((w) => ({
-                  address: CONTRACT_ADDRESS, abi: GAME_ABI, functionName: "userBets" as const, args: [w.id, w.winTile, address],
+                  address: CONTRACT_ADDRESS, abi: GAME_ABI, functionName: "userTileBets" as const, args: [w.id, w.winTile, address],
                 })),
               }),
               publicClient.multicall({
@@ -704,25 +767,15 @@ export function useRewardScanner(
                   address: CONTRACT_ADDRESS, abi: GAME_ABI, functionName: "tilePools" as const, args: [w.id, w.winTile],
                 })),
               }),
-              publicClient.multicall({
-                contracts: potentialWins.map((w) => ({
-                  address: CONTRACT_ADDRESS, abi: GAME_ABI, functionName: "epochResolvedAt" as const, args: [w.id],
-                })),
-              }),
             ]);
             if (requestId !== requestIdRef.current) return;
 
-            const completeBetResults = requireCompleteRewardScanMulticallResults(betResults, potentialWins.length, "userBets");
-            const completeTilePoolResults = requireCompleteRewardScanMulticallResults(tilePoolResults, potentialWins.length, "tilePools");
-            const completeResolvedAtResults = requireCompleteRewardScanMulticallResults(resolvedAtResults, potentialWins.length, "epochResolvedAt");
-            completeBetResults.forEach((item, index) => requireRewardScanValue(item.result, isBigInt, `userBets[${index}]`));
-            completeTilePoolResults.forEach((item, index) => requireRewardScanValue(item.result, isBigInt, `tilePools[${index}]`));
-            completeResolvedAtResults.forEach((item, index) => requireRewardScanValue(item.result, isBigInt, `epochResolvedAt[${index}]`));
-            wins.push(...collectOpenRewardScanWins({
+            const resolvedAtResults = potentialWins.map(() => ({ status: "success" as const, result: 0n }));
+            wins.push(...collectCompleteOpenRewardScanWins({
               potentialWins,
-              betResults: completeBetResults,
-              tilePoolResults: completeTilePoolResults,
-              resolvedAtResults: completeResolvedAtResults,
+              betResults,
+              tilePoolResults,
+              resolvedAtResults,
               chainTimestamp,
             }));
           }
@@ -738,38 +791,22 @@ export function useRewardScanner(
         await scanRange(startEpoch, cachedLastScanned!);
         if (scanAbortRef.current || requestId !== requestIdRef.current) return;
 
-        // Re-validate cached wins: check if any were claimed or dust-settled since last scan
+        // Re-validate cached wins: check if any were claimed since last scan
         if (cached.wins.length > 0) {
           for (const cachedWinChunk of chunkRewardScanItems(cached.wins, REWARD_SCAN_CHUNK_SIZE_NUMBER)) {
             if (scanAbortRef.current || requestId !== requestIdRef.current) return;
             const cachedEpochIds = cachedWinChunk.map((w) => w.epoch);
-            const [claimChecks, dustChecks, resolvedAtChecks] = await Promise.all([
-              publicClient.multicall({
-                contracts: cachedEpochIds.map((epochId) => ({
-                  address: CONTRACT_ADDRESS, abi: GAME_ABI, functionName: "hasClaimed" as const, args: [address, BigInt(epochId)],
-                })),
-              }),
-              publicClient.multicall({
-                contracts: cachedEpochIds.map((epochId) => ({
-                  address: CONTRACT_ADDRESS, abi: GAME_ABI, functionName: "epochDustSettled" as const, args: [BigInt(epochId)],
-                })),
-              }),
-              publicClient.multicall({
-                contracts: cachedEpochIds.map((epochId) => ({
-                  address: CONTRACT_ADDRESS, abi: GAME_ABI, functionName: "epochResolvedAt" as const, args: [BigInt(epochId)],
-                })),
-              }),
-            ]);
+            const claimChecks = await publicClient.multicall({
+              contracts: cachedEpochIds.map((epochId) => ({
+                address: CONTRACT_ADDRESS, abi: GAME_ABI, functionName: "rewardClaimed" as const, args: [BigInt(epochId), address],
+              })),
+            });
             if (scanAbortRef.current || requestId !== requestIdRef.current) return;
 
-            const completeClaimChecks = requireCompleteRewardScanMulticallResults(claimChecks, cachedWinChunk.length, "cached hasClaimed");
-            const completeDustChecks = requireCompleteRewardScanMulticallResults(dustChecks, cachedWinChunk.length, "cached epochDustSettled");
-            const completeResolvedAtChecks = requireCompleteRewardScanMulticallResults(resolvedAtChecks, cachedWinChunk.length, "cached epochResolvedAt");
+            const completeClaimChecks = requireCompleteRewardScanMulticallResults(claimChecks, cachedWinChunk.length, "cached rewardClaimed");
             cachedWinChunk.forEach((w, index) => {
-              const claimed = requireRewardScanValue(completeClaimChecks[index]?.result, isBoolean, `cached hasClaimed[${index}]`);
-              const dustSettled = requireRewardScanValue(completeDustChecks[index]?.result, isBoolean, `cached epochDustSettled[${index}]`);
-              const resolvedAt = requireRewardScanValue(completeResolvedAtChecks[index]?.result, isBigInt, `cached epochResolvedAt[${index}]`);
-              if (claimed !== true && dustSettled !== true && isRewardClaimWindowOpen(resolvedAt, chainTimestamp)) {
+              const claimed = requireRewardScanValue(completeClaimChecks[index]?.result, isBoolean, `cached rewardClaimed[${index}]`);
+              if (claimed !== true && isRewardClaimWindowOpen(0n, chainTimestamp)) {
                 wins.push(w);
               }
             });
@@ -984,7 +1021,7 @@ export function useRewardScanner(
         }
       }
     },
-    [actualCurrentEpoch, address, notify, prepareClaimTx, scanRewards, silentSend, waitReceipt],
+    [address, notify, prepareClaimTx, scanRewards, silentSend, waitReceipt],
   );
 
   const claimAll = useCallback(async () => {
@@ -1183,7 +1220,6 @@ export function useRewardScanner(
       }
     }
   }, [
-    actualCurrentEpoch,
     address,
     confirmClaimedEpochs,
     notify,

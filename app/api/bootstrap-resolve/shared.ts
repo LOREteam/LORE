@@ -87,6 +87,10 @@ export function getResolveNoopReason(message: string): string | null {
   if (lower.includes("alreadyresolved")) return "epoch_already_resolved";
   if (lower.includes("canonlyresolvecurrent")) return "epoch_no_longer_current";
   if (lower.includes("timernotended")) return "epoch_not_expired";
+  if (lower.includes("revealblocknotreached")) return "reveal_block_not_reached";
+  if (lower.includes("resolvealreadycommitted")) return "resolve_already_committed";
+  if (lower.includes("revealwindowexpired")) return "reveal_window_expired";
+  if (lower.includes("resolvenotcommitted")) return "resolve_not_committed";
   return null;
 }
 

@@ -20,7 +20,7 @@ import {
 import {
   GAME_ABI as READ_ABI,
   GAME_EVENTS_ABI as EVENTS_ABI,
-} from "../config/generated/lineaOreV10Abi";
+} from "../config/generated/lineaOreV11Abi";
 import {
   DEFAULT_INDEXER_RECONCILE_INTERVAL_MS,
   DEFAULT_INDEXER_RECONCILE_MAX_EPOCHS_PER_PASS,
@@ -40,7 +40,6 @@ import {
   parseOptionalPositiveIntegerEnv,
   parseOptionalPositiveIntegerInRangeEnv,
 } from "../config/envParsing";
-import { tileMaskToTileIds } from "../app/lib/tileMask";
 import { normalizeTileAmounts } from "../app/lib/tokenAmountMath";
 import { getIndexerFinalityTargetBlock } from "../app/lib/indexerFinality";
 import { parseIndexerWatchFailureLimit, recordIndexerWatchFailure } from "../app/lib/indexerWatchPolicy";
@@ -84,6 +83,7 @@ import {
   createIndexerMaintenanceRangeAttempt,
   createReconcileEpochPlan,
   describeIndexerError,
+  getIndexerRpcResponseLimitError,
   isIndexerRpcResponseLimitError,
   isIndexerRpcWorkBudgetError,
   INDEXER_OPERATOR_BLOCKED_EXIT_CODE,
@@ -99,9 +99,7 @@ import {
 } from "./indexerSafety";
 import {
   buildNormalizedEventIdForLog,
-  parseChainPositiveSafeInteger,
   parseChainTileId,
-  parseChainTileIds,
   parseIndexedEpochKey,
   toDisplayNumberWei,
 } from "./indexerNormalization.mjs";
@@ -136,7 +134,7 @@ const RECONCILE_FULL_SCAN_MAX_CHUNKS_PER_PASS = 8;
 const INDEXER_RUN_MAX_RPC_CALLS = 512;
 const INDEXER_RUN_MAX_LOGS = 16_384;
 const INDEXER_RPC_MAX_LOGS_PER_RESPONSE = Math.floor(INDEXER_RUN_MAX_LOGS / 3);
-const INDEXER_RUN_MAX_SPLIT_NODES = 64;
+const INDEXER_RUN_MAX_SPLIT_NODES = 128;
 const INDEXER_RUN_MAX_ELAPSED_MS = 60_000;
 const INDEXER_CATCHUP_CHUNK_BLOCKS_META_KEY = "indexerCatchupChunkBlocks";
 const INDEXER_REPAIR_CHUNK_BLOCKS_META_KEY = "indexerRepairChunkBlocks";
@@ -149,7 +147,7 @@ const RETRY_COUNT = 5;
 const RETRY_DELAY_MS = 5_000;
 const INTER_CHUNK_DELAY_MS = 400;
 const RPC_CALL_TIMEOUT_MS = parseOptionalPositiveIntegerEnv(process.env.INDEXER_RPC_TIMEOUT_MS, 45_000);
-const MIN_ADAPTIVE_LOG_RANGE_BLOCKS = parseOptionalNonNegativeBigIntEnv(process.env.INDEXER_MIN_ADAPTIVE_LOG_RANGE_BLOCKS, 250n);
+const MIN_ADAPTIVE_LOG_RANGE_BLOCKS = parseOptionalNonNegativeBigIntEnv(process.env.INDEXER_MIN_ADAPTIVE_LOG_RANGE_BLOCKS, 50n);
 const INDEXER_FINALITY_BLOCKS = parseRequiredRuntimeFinalityBlocks(
   process.env.INDEXER_FINALITY_BLOCKS,
 );
@@ -268,21 +266,12 @@ function setIndexerStatus(key: string, value: unknown) {
 
 // Event topic signatures
 const [betSig] = encodeEventTopics({ abi: EVENTS_ABI, eventName: "BetPlaced" });
-const [batchSig] = encodeEventTopics({ abi: EVENTS_ABI, eventName: "BatchBetsPlaced" });
-const [batchSameAmountSig] = encodeEventTopics({ abi: EVENTS_ABI, eventName: "BatchBetsSameAmountPlaced" });
-const [batchBitmapSig] = encodeEventTopics({ abi: EVENTS_ABI, eventName: "BatchBetsBitmapPlaced" });
 const [resolvedSig] = encodeEventTopics({ abi: EVENTS_ABI, eventName: "EpochResolved" });
-const [dailySig] = encodeEventTopics({ abi: EVENTS_ABI, eventName: "DailyJackpotAwarded" });
-const [weeklySig] = encodeEventTopics({ abi: EVENTS_ABI, eventName: "WeeklyJackpotAwarded" });
+const [jackpotWonSig] = encodeEventTopics({ abi: EVENTS_ABI, eventName: "JackpotWon" });
 const [rewardClaimedSig] = encodeEventTopics({ abi: EVENTS_ABI, eventName: "RewardClaimed" });
-const [rewardBatchClaimedSig] = encodeEventTopics({ abi: EVENTS_ABI, eventName: "RewardBatchClaimed" });
-const [rebateClaimedSig] = encodeEventTopics({ abi: EVENTS_ABI, eventName: "RebateClaimed" });
-const [rebateBatchClaimedSig] = encodeEventTopics({ abi: EVENTS_ABI, eventName: "RebateBatchClaimed" });
-const [rewardDustSettledSig] = encodeEventTopics({ abi: EVENTS_ABI, eventName: "RewardDustSettled" });
-const [rebateDustSettledSig] = encodeEventTopics({ abi: EVENTS_ABI, eventName: "RebateDustSettled" });
-const [resolverRewardAccruedSig] = encodeEventTopics({ abi: EVENTS_ABI, eventName: "ResolverRewardAccrued" });
+const [claimedAllSig] = encodeEventTopics({ abi: EVENTS_ABI, eventName: "ClaimedAll" });
 const [resolverRewardClaimedSig] = encodeEventTopics({ abi: EVENTS_ABI, eventName: "ResolverRewardClaimed" });
-const [feesFlushedSig] = encodeEventTopics({ abi: EVENTS_ABI, eventName: "ProtocolFeesFlushed" });
+const [treasuryClaimedSig] = encodeEventTopics({ abi: EVENTS_ABI, eventName: "TreasuryClaimed" });
 
 // Chunked log fetcher
 function getIndexerRpcAbortReason(signal: AbortSignal) {
@@ -412,7 +401,8 @@ async function fetchLogsRequestAdaptiveSplit(
   } catch (err) {
     signal.throwIfAborted();
     if (isIndexerRpcWorkBudgetError(err)) throw err;
-    if (isIndexerRpcResponseLimitError(err)) throw err;
+    const responseLimitErr = getIndexerRpcResponseLimitError(err);
+    if (responseLimitErr && !responseLimitErr.message.endsWith("upstream_range")) throw err;
     const span = to - from + 1n;
     if (span <= MIN_ADAPTIVE_LOG_RANGE_BLOCKS) {
       throw err;
@@ -665,14 +655,9 @@ function processLogs(logs: Log[], finalizedAtBlock: bigint) {
   const dustSettlements: DustSettlementRecord[] = [];
   const dailyJackpotEpochs = new Set<string>();
   const weeklyJackpotEpochs = new Set<string>();
-  const rewardBatchClaimTxs = new Set(
+  const claimedAllTxs = new Set(
     logs
-      .filter((log) => log.topics[0] === rewardBatchClaimedSig && log.transactionHash)
-      .map((log) => log.transactionHash!.toLowerCase()),
-  );
-  const rebateBatchClaimTxs = new Set(
-    logs
-      .filter((log) => log.topics[0] === rebateBatchClaimedSig && log.transactionHash)
+      .filter((log) => log.topics[0] === claimedAllSig && log.transactionHash)
       .map((log) => log.transactionHash!.toLowerCase()),
   );
 
@@ -699,127 +684,53 @@ function processLogs(logs: Log[], finalizedAtBlock: bigint) {
           blockNumber: (log.blockNumber ?? 0n).toString(),
           logIndex,
         });
-      } else if (topic0 === batchSig) {
-        const decoded = decodeEventLog({ abi: EVENTS_ABI, data: log.data, topics: log.topics });
-        if (decoded.eventName !== "BatchBetsPlaced") continue;
-        const args = decoded.args as {
-          epoch: bigint; user: string; tileIds: bigint[]; amounts: bigint[]; totalAmount: bigint;
-        };
-        const tileIds = parseChainTileIds(args.tileIds);
-        const logIndex = normalizeIndexerLogIndex(log.logIndex);
-        if (
-          tileIds === null ||
-          tileIds.length !== args.amounts.length ||
-          !log.transactionHash ||
-          logIndex === null
-        ) continue;
-        bets.push({
-          epoch: args.epoch.toString(),
-          user: args.user.toLowerCase(),
-          tileIds,
-          amounts: args.amounts.map((a) => formatUnits(a, 18)),
-          totalAmount: formatUnits(args.totalAmount, 18),
-          totalAmountNum: toDisplayNumberWei(args.totalAmount),
-          txHash: log.transactionHash ?? "",
-          blockNumber: (log.blockNumber ?? 0n).toString(),
-          logIndex,
-        });
-      } else if (topic0 === batchSameAmountSig) {
-        const decoded = decodeEventLog({ abi: EVENTS_ABI, data: log.data, topics: log.topics });
-        if (decoded.eventName !== "BatchBetsSameAmountPlaced") continue;
-        const args = decoded.args as {
-          epoch: bigint; user: string; tileIds: bigint[]; amount: bigint; totalAmount: bigint;
-        };
-        const tileIds = parseChainTileIds(args.tileIds);
-        const logIndex = normalizeIndexerLogIndex(log.logIndex);
-        if (tileIds === null || !log.transactionHash || logIndex === null) continue;
-        const formattedAmount = formatUnits(args.amount, 18);
-        bets.push({
-          epoch: args.epoch.toString(),
-          user: args.user.toLowerCase(),
-          tileIds,
-          amounts: tileIds.map(() => formattedAmount),
-          totalAmount: formatUnits(args.totalAmount, 18),
-          totalAmountNum: toDisplayNumberWei(args.totalAmount),
-          txHash: log.transactionHash ?? "",
-          blockNumber: (log.blockNumber ?? 0n).toString(),
-          logIndex,
-        });
-      } else if (topic0 === batchBitmapSig) {
-        const decoded = decodeEventLog({ abi: EVENTS_ABI, data: log.data, topics: log.topics });
-        if (decoded.eventName !== "BatchBetsBitmapPlaced") continue;
-        const args = decoded.args as {
-          epoch: bigint; user: string; tileMask: number; amount: bigint; totalAmount: bigint;
-        };
-        const tileIds = tileMaskToTileIds(args.tileMask);
-        const logIndex = normalizeIndexerLogIndex(log.logIndex);
-        if (!log.transactionHash || logIndex === null) continue;
-        const formattedAmount = formatUnits(args.amount, 18);
-        bets.push({
-          epoch: args.epoch.toString(),
-          user: args.user.toLowerCase(),
-          tileIds,
-          amounts: tileIds.map(() => formattedAmount),
-          totalAmount: formatUnits(args.totalAmount, 18),
-          totalAmountNum: toDisplayNumberWei(args.totalAmount),
-          txHash: log.transactionHash ?? "",
-          blockNumber: (log.blockNumber ?? 0n).toString(),
-          logIndex,
-        });
       } else if (topic0 === resolvedSig) {
         const decoded = decodeEventLog({ abi: EVENTS_ABI, data: log.data, topics: log.topics });
         if (decoded.eventName !== "EpochResolved") continue;
         const args = decoded.args as {
-          epoch: bigint; winningTile: bigint; totalPool: bigint; fee: bigint; rewardPool: bigint; jackpotBonus: bigint;
+          epoch: bigint;
+          winningTile: number | bigint;
+          totalPool: bigint;
+          rewardPool: bigint;
+          nearMissPool: bigint;
+          treasuryFee: bigint;
+          isSurgeJackpot: boolean;
+          isGrandJackpot: boolean;
         };
-        const winningTile = parseChainTileId(args.winningTile);
+        const winningTile = parseChainTileId(BigInt(args.winningTile));
         if (winningTile === null) continue;
         epochs.set(args.epoch.toString(), {
           winningTile,
           totalPool: formatUnits(args.totalPool, 18),
           rewardPool: formatUnits(args.rewardPool, 18),
-          fee: formatUnits(args.fee, 18),
-          jackpotBonus: formatUnits(args.jackpotBonus, 18),
-          isDailyJackpot: dailyJackpotEpochs.has(args.epoch.toString()),
-          isWeeklyJackpot: weeklyJackpotEpochs.has(args.epoch.toString()),
+          fee: formatUnits(args.treasuryFee, 18),
+          jackpotBonus: "0",
+          isDailyJackpot: Boolean(args.isSurgeJackpot) || dailyJackpotEpochs.has(args.epoch.toString()),
+          isWeeklyJackpot: Boolean(args.isGrandJackpot) || weeklyJackpotEpochs.has(args.epoch.toString()),
           resolvedBlock: (log.blockNumber ?? 0n).toString(),
         });
-      } else if (topic0 === dailySig) {
+      } else if (topic0 === jackpotWonSig) {
         const decoded = decodeEventLog({ abi: EVENTS_ABI, data: log.data, topics: log.topics });
-        if (decoded.eventName !== "DailyJackpotAwarded") continue;
-        const args = decoded.args as { epoch: bigint; amount: bigint };
+        if (decoded.eventName !== "JackpotWon") continue;
+        const args = decoded.args as { epoch: bigint; isGrand: boolean; amount: bigint; winningTile: number };
         const ep = args.epoch.toString();
+        const kind = args.isGrand ? "weekly" : "daily";
         const logIndex = normalizeIndexerLogIndex(log.logIndex);
         const blockHash = normalizeBlockHash(log.blockHash);
         if (!log.transactionHash || logIndex === null || blockHash === null) continue;
-        dailyJackpotEpochs.add(ep);
+        if (kind === "weekly") {
+          weeklyJackpotEpochs.add(ep);
+        } else {
+          dailyJackpotEpochs.add(ep);
+        }
         const existing = epochs.get(ep);
-        if (existing) existing.isDailyJackpot = true;
+        if (existing) {
+          if (kind === "weekly") existing.isWeeklyJackpot = true;
+          else existing.isDailyJackpot = true;
+        }
         jackpots.push({
           epoch: ep,
-          kind: "daily",
-          amount: formatUnits(args.amount, 18),
-          amountNum: toDisplayNumberWei(args.amount),
-          txHash: log.transactionHash,
-          blockNumber: (log.blockNumber ?? 0n).toString(),
-          logIndex,
-          blockHash,
-          finalizedAtBlock: finalizedAtBlock.toString(),
-        });
-      } else if (topic0 === weeklySig) {
-        const decoded = decodeEventLog({ abi: EVENTS_ABI, data: log.data, topics: log.topics });
-        if (decoded.eventName !== "WeeklyJackpotAwarded") continue;
-        const args = decoded.args as { epoch: bigint; amount: bigint };
-        const ep = args.epoch.toString();
-        const logIndex = normalizeIndexerLogIndex(log.logIndex);
-        const blockHash = normalizeBlockHash(log.blockHash);
-        if (!log.transactionHash || logIndex === null || blockHash === null) continue;
-        weeklyJackpotEpochs.add(ep);
-        const existing = epochs.get(ep);
-        if (existing) existing.isWeeklyJackpot = true;
-        jackpots.push({
-          epoch: ep,
-          kind: "weekly",
+          kind,
           amount: formatUnits(args.amount, 18),
           amountNum: toDisplayNumberWei(args.amount),
           txHash: log.transactionHash,
@@ -830,99 +741,36 @@ function processLogs(logs: Log[], finalizedAtBlock: bigint) {
         });
       } else if (topic0 === rewardClaimedSig) {
         const isRewardBatchClaim = Boolean(
-          log.transactionHash && rewardBatchClaimTxs.has(log.transactionHash.toLowerCase()),
+          log.transactionHash && claimedAllTxs.has(log.transactionHash.toLowerCase()),
         );
         const decoded = decodeEventLog({ abi: EVENTS_ABI, data: log.data, topics: log.topics });
         if (decoded.eventName !== "RewardClaimed") continue;
         const id = buildNormalizedEventIdForLog(log);
         if (!id) continue;
-        const args = decoded.args as { epoch: bigint; user: string; reward: bigint };
+        const args = decoded.args as { epoch: bigint; user: string; winAmount: bigint; nearMissAmount: bigint };
+        const totalWei = (args.winAmount ?? 0n) + (args.nearMissAmount ?? 0n);
         rewardClaims.push({
           id,
           epoch: args.epoch.toString(),
           user: args.user.toLowerCase(),
-          reward: formatUnits(args.reward, 18),
-          rewardNum: toDisplayNumberWei(args.reward),
+          reward: formatUnits(totalWei, 18),
+          rewardNum: toDisplayNumberWei(totalWei),
           txHash: log.transactionHash ?? "",
           blockNumber: (log.blockNumber ?? 0n).toString(),
           recordUserActivity: !isRewardBatchClaim,
         });
-      } else if (topic0 === rewardBatchClaimedSig) {
+      } else if (topic0 === claimedAllSig) {
         const decoded = decodeEventLog({ abi: EVENTS_ABI, data: log.data, topics: log.topics });
-        if (decoded.eventName !== "RewardBatchClaimed") continue;
+        if (decoded.eventName !== "ClaimedAll") continue;
         const id = buildNormalizedEventIdForLog(log);
         if (!id) continue;
-        const args = decoded.args as { user: string; totalAmount: bigint; epochsClaimed: bigint };
-        const epochsClaimed = parseChainPositiveSafeInteger(args.epochsClaimed);
-        if (epochsClaimed === null) continue;
+        const args = decoded.args as { user: string; totalAmount: bigint };
         batchClaims.push({
           id,
           kind: "reward",
           user: args.user.toLowerCase(),
           totalAmount: formatUnits(args.totalAmount, 18),
-          epochsClaimed,
-          txHash: log.transactionHash ?? "",
-          blockNumber: (log.blockNumber ?? 0n).toString(),
-        });
-      } else if (topic0 === rebateClaimedSig) {
-        if (log.transactionHash && rebateBatchClaimTxs.has(log.transactionHash.toLowerCase())) continue;
-        const decoded = decodeEventLog({ abi: EVENTS_ABI, data: log.data, topics: log.topics });
-        if (decoded.eventName !== "RebateClaimed") continue;
-        const id = buildNormalizedEventIdForLog(log);
-        if (!id) continue;
-        const args = decoded.args as { user: string; epoch: bigint; amount: bigint };
-        batchClaims.push({
-          id,
-          kind: "rebate",
-          user: args.user.toLowerCase(),
-          totalAmount: formatUnits(args.amount, 18),
           epochsClaimed: 1,
-          txHash: log.transactionHash ?? "",
-          blockNumber: (log.blockNumber ?? 0n).toString(),
-        });
-      } else if (topic0 === rebateBatchClaimedSig) {
-        const decoded = decodeEventLog({ abi: EVENTS_ABI, data: log.data, topics: log.topics });
-        if (decoded.eventName !== "RebateBatchClaimed") continue;
-        const id = buildNormalizedEventIdForLog(log);
-        if (!id) continue;
-        const args = decoded.args as { user: string; amount: bigint; epochsClaimed: bigint };
-        const epochsClaimed = parseChainPositiveSafeInteger(args.epochsClaimed);
-        if (epochsClaimed === null) continue;
-        batchClaims.push({
-          id,
-          kind: "rebate",
-          user: args.user.toLowerCase(),
-          totalAmount: formatUnits(args.amount, 18),
-          epochsClaimed,
-          txHash: log.transactionHash ?? "",
-          blockNumber: (log.blockNumber ?? 0n).toString(),
-        });
-      } else if (topic0 === rewardDustSettledSig || topic0 === rebateDustSettledSig) {
-        const decoded = decodeEventLog({ abi: EVENTS_ABI, data: log.data, topics: log.topics });
-        if (decoded.eventName !== "RewardDustSettled" && decoded.eventName !== "RebateDustSettled") continue;
-        const id = buildNormalizedEventIdForLog(log);
-        if (!id) continue;
-        const args = decoded.args as { epoch: bigint; amount: bigint };
-        dustSettlements.push({
-          id,
-          kind: decoded.eventName === "RewardDustSettled" ? "reward" : "rebate",
-          epoch: args.epoch.toString(),
-          amount: formatUnits(args.amount, 18),
-          txHash: log.transactionHash ?? "",
-          blockNumber: (log.blockNumber ?? 0n).toString(),
-        });
-      } else if (topic0 === resolverRewardAccruedSig) {
-        const decoded = decodeEventLog({ abi: EVENTS_ABI, data: log.data, topics: log.topics });
-        if (decoded.eventName !== "ResolverRewardAccrued") continue;
-        const id = buildNormalizedEventIdForLog(log);
-        if (!id) continue;
-        const args = decoded.args as { resolver: string; epoch: bigint; amount: bigint };
-        resolverRewards.push({
-          id,
-          kind: "accrued",
-          resolver: args.resolver.toLowerCase(),
-          epoch: args.epoch.toString(),
-          amount: formatUnits(args.amount, 18),
           txHash: log.transactionHash ?? "",
           blockNumber: (log.blockNumber ?? 0n).toString(),
         });
@@ -940,16 +788,16 @@ function processLogs(logs: Log[], finalizedAtBlock: bigint) {
           txHash: log.transactionHash ?? "",
           blockNumber: (log.blockNumber ?? 0n).toString(),
         });
-      } else if (topic0 === feesFlushedSig) {
+      } else if (topic0 === treasuryClaimedSig) {
         const decoded = decodeEventLog({ abi: EVENTS_ABI, data: log.data, topics: log.topics });
-        if (decoded.eventName !== "ProtocolFeesFlushed") continue;
+        if (decoded.eventName !== "TreasuryClaimed") continue;
         const id = buildNormalizedEventIdForLog(log);
         if (!id) continue;
-        const args = decoded.args as { ownerAmount: bigint; burnAmount: bigint };
+        const args = decoded.args as { recipient: string; amount: bigint };
         feeFlushes.push({
           id,
-          ownerAmount: formatUnits(args.ownerAmount, 18),
-          burnAmount: formatUnits(args.burnAmount, 18),
+          ownerAmount: formatUnits(args.amount, 18),
+          burnAmount: "0",
           txHash: log.transactionHash ?? "",
           blockNumber: (log.blockNumber ?? 0n).toString(),
         });
@@ -1743,7 +1591,7 @@ async function runEpochReconcile(
     let isDailyJackpot = false;
     let isWeeklyJackpot = false;
     try {
-      type EpochState = readonly [bigint, bigint, bigint, boolean, boolean, boolean];
+      type EpochState = readonly [bigint, bigint, bigint, bigint, bigint, number, boolean, boolean, boolean, boolean, `0x${string}`];
       const epochState = await readWithExactIndexerRpcAgreement<EpochState>(
         `read epochs(${epNum},${currentBlock})`,
         (rpcClient) => rpcClient.readContract({
@@ -1756,8 +1604,8 @@ async function runEpochReconcile(
         (value) => value.map((item) => String(item)).join(":"),
         budget,
       );
-      isDailyJackpot = Boolean(epochState[4]);
-      isWeeklyJackpot = Boolean(epochState[5]);
+      isDailyJackpot = Boolean(epochState[8]);
+      isWeeklyJackpot = Boolean(epochState[9]);
     } catch (err) {
       if (isIndexerRpcWorkBudgetError(err)) throw err;
       console.warn(`[indexer][reconcile] Could not read jackpot flags for epoch ${epNum}: ${describeIndexerError(err)}`);
@@ -1774,18 +1622,25 @@ async function runEpochReconcile(
       const decoded = decodeEventLog({ abi: EVENTS_ABI, data: log.data, topics: log.topics });
       if (decoded.eventName !== "EpochResolved") continue;
       const args = decoded.args as {
-        epoch: bigint; winningTile: bigint; totalPool: bigint; fee: bigint; rewardPool: bigint; jackpotBonus: bigint;
+        epoch: bigint;
+        winningTile: number | bigint;
+        totalPool: bigint;
+        rewardPool: bigint;
+        nearMissPool: bigint;
+        treasuryFee: bigint;
+        isSurgeJackpot: boolean;
+        isGrandJackpot: boolean;
       };
-      const winningTile = parseChainTileId(args.winningTile);
+      const winningTile = parseChainTileId(BigInt(args.winningTile));
       if (winningTile === null) continue;
       epochsPatch.set(args.epoch.toString(), {
         winningTile,
         totalPool: formatUnits(args.totalPool, 18),
         rewardPool: formatUnits(args.rewardPool, 18),
-        fee: formatUnits(args.fee, 18),
-        jackpotBonus: formatUnits(args.jackpotBonus, 18),
-        isDailyJackpot,
-        isWeeklyJackpot,
+        fee: formatUnits(args.treasuryFee, 18),
+        jackpotBonus: "0",
+        isDailyJackpot: isDailyJackpot || Boolean(args.isSurgeJackpot),
+        isWeeklyJackpot: isWeeklyJackpot || Boolean(args.isGrandJackpot),
         resolvedBlock: (log.blockNumber ?? 0n).toString(),
       });
       completedTargetEpochs.add(epNum);

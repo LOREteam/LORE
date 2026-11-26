@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { formatUnits, getAddress } from "viem";
+import { formatUnits, getAddress, type Abi } from "viem";
 import { applyNoStoreHeaders } from "../_lib/responseHeaders";
 import { enforceSharedRateLimit } from "../_lib/sharedRateLimit";
 import { CONTRACT_ADDRESS, publicClient } from "../_lib/dataBridge";
@@ -59,8 +59,8 @@ export async function GET(request: NextRequest) {
   try {
     const contracts = page.epochs.map((epoch) => ({
       address: CONTRACT_ADDRESS,
-      abi: GAME_ABI,
-      functionName: "getRebateInfo" as const,
+      abi: GAME_ABI as Abi,
+      functionName: "getRebateInfo",
       args: [BigInt(epoch), user] as const,
     }));
     const results = await publicClient.multicall({

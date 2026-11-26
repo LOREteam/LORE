@@ -216,6 +216,17 @@ type BuildWalletShellPropsOptions = {
   cancelPendingTransaction: WalletSettingsProps["onCancelPendingTx"];
 };
 
+export function shouldShowPrivyBackupGate(
+  embeddedWalletAddress: string | null | undefined,
+  formattedPrivyEthBalance: string | null | undefined,
+  formattedPrivyBalance: string | null | undefined,
+): boolean {
+  if (!embeddedWalletAddress) return false;
+  const ethBalance = Number.parseFloat(String(formattedPrivyEthBalance ?? "0").replace(",", "."));
+  const tokenBalance = Number.parseFloat(String(formattedPrivyBalance ?? "0").replace(",", "."));
+  return (Number.isFinite(ethBalance) && ethBalance > 0) || (Number.isFinite(tokenBalance) && tokenBalance > 0);
+}
+
 export function buildWalletShellProps({
   backupGateVersion,
   embeddedWalletAddress,
@@ -284,7 +295,11 @@ export function buildWalletShellProps({
       onExportPrivateKey: exportEmbeddedWallet,
       onConfirm: handleBackupConfirm,
     },
-    showBackupGate: Boolean(embeddedWalletAddress),
+    showBackupGate: shouldShowPrivyBackupGate(
+      embeddedWalletAddress,
+      formattedPrivyEthBalance,
+      formattedPrivyBalance,
+    ),
     showWalletSettings: isWalletSettingsOpen,
     walletSettingsProps: {
       isOpen: isWalletSettingsOpen,
@@ -368,6 +383,9 @@ type BuildPageTabContentPropsOptions = {
   jackpotHistoryLoading: PageTabContentProps["analyticsProps"]["jackpotHistoryLoading"];
   jackpotHistoryError: PageTabContentProps["analyticsProps"]["jackpotHistoryError"];
   refreshJackpotHistory: PageTabContentProps["analyticsProps"]["onRefreshJackpotHistory"];
+  walletTransfers?: PageTabContentProps["analyticsProps"]["walletTransfers"];
+  walletTransfersLoading?: PageTabContentProps["analyticsProps"]["walletTransfersLoading"];
+  fetchWalletTransfers?: PageTabContentProps["analyticsProps"]["onLoadWalletTransfers"];
   autoMinePhase: PageTabContentProps["hubProps"]["autoMinePhase"];
   autoMineProgress: PageTabContentProps["hubProps"]["autoMineProgress"];
   readOnlyReason: PageTabContentProps["hubProps"]["readOnlyReason"];
@@ -448,6 +466,9 @@ export function buildPageTabContentProps({
   jackpotHistoryLoading,
   jackpotHistoryError,
   refreshJackpotHistory,
+  walletTransfers,
+  walletTransfersLoading,
+  fetchWalletTransfers,
   autoMinePhase,
   autoMineProgress,
   readOnlyReason,
@@ -528,6 +549,9 @@ export function buildPageTabContentProps({
       jackpotHistoryLoading,
       jackpotHistoryError,
       onRefreshJackpotHistory: refreshJackpotHistory,
+      walletTransfers,
+      walletTransfersLoading,
+      onLoadWalletTransfers: fetchWalletTransfers,
     },
     hubProps: {
       autoMinePhase,

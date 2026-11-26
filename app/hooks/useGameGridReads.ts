@@ -34,8 +34,7 @@ export function useGameGridReads({
   const { data: epochEndTime, refetch: refetchEpochEndTime } = useReadContract({
     address: CONTRACT_ADDRESS,
     abi: GAME_ABI,
-    functionName: "getEpochEndTime",
-    args: resolvedCurrentEpoch ? [resolvedCurrentEpoch] : undefined,
+    functionName: "epochEndTime",
     chainId,
     query: { enabled: liveContractReadsEnabled && !!resolvedCurrentEpoch, refetchInterval: epochEndInterval },
   });
@@ -76,7 +75,7 @@ export function useGameGridReads({
   useReadContract({
     address: CONTRACT_ADDRESS,
     abi: GAME_ABI,
-    functionName: "getUserBetsAll",
+    functionName: "getUserBets",
     args: prefetchEpoch && walletAddress ? [prefetchEpoch, walletAddress] : undefined,
     chainId,
     query: {
@@ -88,8 +87,7 @@ export function useGameGridReads({
   useReadContract({
     address: CONTRACT_ADDRESS,
     abi: GAME_ABI,
-    functionName: "getEpochEndTime",
-    args: prefetchEpoch ? [prefetchEpoch] : undefined,
+    functionName: "epochEndTime",
     chainId,
     query: { enabled: liveContractReadsEnabled && !!prefetchEpoch && isPageVisible, refetchInterval: 0 },
   });

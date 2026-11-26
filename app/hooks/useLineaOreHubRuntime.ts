@@ -1,7 +1,8 @@
 "use client";
 
-import { useMemo } from "react";
+import { useEffect, useMemo } from "react";
 import type { PublicClient } from "viem";
+import { COPY_BET_EVENT, normalizeCopyBetTiles } from "../lib/chatBotAnnouncements";
 import type { WagmiBalanceLike } from "../lib/balanceFormatting";
 import type { SoundName } from "./useSound";
 import { useMining } from "./useMining";
@@ -105,6 +106,19 @@ export function useLineaOreHubRuntime({
   });
 
   const mining = useMining(miningOptions);
+  const { setTiles } = mining;
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const handleCopyBet = (event: Event) => {
+      const detail = (event as CustomEvent<{ tiles?: number[] }>).detail;
+      const tiles = normalizeCopyBetTiles(Array.isArray(detail?.tiles) ? detail.tiles : []);
+      if (tiles.length === 0) return;
+      setTiles(tiles);
+      notify(`Copied tiles to grid: #${tiles.join(", #")}`, "success");
+    };
+    window.addEventListener(COPY_BET_EVENT, handleCopyBet);
+    return () => window.removeEventListener(COPY_BET_EVENT, handleCopyBet);
+  }, [notify, setTiles]);
   const autoMineDebugOverride = useAutoMineDebugOverride();
   const effectiveAutoMinePhase = autoMineDebugOverride?.phase ?? mining.autoMinePhase;
   const effectiveAutoMineProgress = autoMineDebugOverride?.progress ?? mining.autoMineProgress;
@@ -125,9 +139,9 @@ export function useLineaOreHubRuntime({
   });
 
   const rewardScanner = useRewardScanner(actualCurrentEpoch ?? undefined, {
-    enabled: activeTab === "hub" && Boolean(embeddedWalletAddress),
+    enabled: activeTab === "hub" && Boolean(embeddedWalletAddress || address),
     isPageVisible,
-    preferredAddress: embeddedWalletAddress,
+    preferredAddress: embeddedWalletAddress ?? address ?? null,
     sendTransactionSilent: miningSendTransactionSilent,
     onNotify: notify,
   });

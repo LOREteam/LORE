@@ -3,7 +3,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useReadContracts } from "wagmi";
 import { CONTRACT_ADDRESS, GAME_ABI, HISTORY_DEPTH } from "../lib/constants";
-import { buildHistoryViewData, EpochTuple } from "./useGameData.helpers";
+import { normalizeV11EpochTuple } from "../lib/v11Adapters";
+import { buildHistoryViewData } from "./useGameData.helpers";
 
 interface UseGameHistoryDataOptions {
   chainId: number;
@@ -61,11 +62,11 @@ export function useGameHistoryData(options: UseGameHistoryDataOptions) {
     }
     return historyEpochsList.map((epoch, index) => {
       const res = historyData[index]?.result;
-      const winBlock = res != null ? (res as EpochTuple)[2] : 0n;
+      const winBlock = normalizeV11EpochTuple(res)?.[2] ?? 0n;
       return {
         address: CONTRACT_ADDRESS,
         abi: GAME_ABI,
-        functionName: "userBets" as const,
+        functionName: "userTileBets" as const,
         args: [epoch, winBlock, walletAddress],
         chainId,
       };

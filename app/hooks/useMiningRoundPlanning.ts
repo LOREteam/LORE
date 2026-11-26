@@ -73,9 +73,9 @@ export async function planAutoMineRound({
   const existingBets = (await withMiningRpcTimeout(client.readContract({
     address: CONTRACT_ADDRESS,
     abi: GAME_ABI,
-    functionName: "getUserBetsAll",
+    functionName: "getUserBets",
     args: [targetEpoch, actorAddress],
-  }), "plan.getUserBetsAll")) as bigint[];
+  }), "plan.getUserBets")) as bigint[];
 
   existingBets.forEach((bet, index) => {
     if (bet > 0n) alreadyBetTiles.add(index + 1);

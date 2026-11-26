@@ -56,15 +56,22 @@ const nextConfig = {
 };
 
 const canUploadSentrySourcemaps = Boolean(
-  process.env.SENTRY_AUTH_TOKEN && process.env.SENTRY_ORG && process.env.SENTRY_PROJECT,
+  (process.env.CI || process.env.VERCEL || process.env.SENTRY_UPLOAD_SOURCEMAPS === "1")
+  && process.env.SENTRY_AUTH_TOKEN
+  && process.env.SENTRY_ORG
+  && process.env.SENTRY_PROJECT,
 );
 
 const sentryConfig = {
-  org: process.env.SENTRY_ORG,
-  project: process.env.SENTRY_PROJECT,
-  authToken: process.env.SENTRY_AUTH_TOKEN,
+  org: canUploadSentrySourcemaps ? process.env.SENTRY_ORG : undefined,
+  project: canUploadSentrySourcemaps ? process.env.SENTRY_PROJECT : undefined,
+  authToken: canUploadSentrySourcemaps ? process.env.SENTRY_AUTH_TOKEN : undefined,
   silent: !process.env.CI,
   telemetry: false,
+  release: {
+    create: canUploadSentrySourcemaps,
+    finalize: canUploadSentrySourcemaps,
+  },
   sourcemaps: {
     disable: !canUploadSentrySourcemaps,
     deleteSourcemapsAfterUpload: true,

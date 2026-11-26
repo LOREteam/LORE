@@ -2,7 +2,8 @@ import { decodeEventLog, encodeEventTopics, toHex } from "viem";
 import {
   GAME_ABI as GENERATED_LIVE_STATE_ABI,
   GAME_EVENTS_ABI as LIVE_STATE_EVENTS_ABI,
-} from "../../../config/generated/lineaOreV10Abi";
+} from "../../../config/generated/lineaOreV11Abi";
+import { buildV11JackpotTuple, normalizeV11EpochTuple } from "../../lib/v11Adapters";
 import {
   publicClient,
   CONTRACT_ADDRESS,
@@ -10,7 +11,6 @@ import {
   isSafePositiveInteger,
 } from "../_lib/dataBridge";
 import { parseLineaAmountWei } from "../../lib/tokenAmountMath";
-import { tileMaskToTileIds } from "../../lib/tileMask";
 import {
   LIVE_STATE_LOG_SCAN_CHUNK,
   buildLiveStateWithSnapshotFallback,
@@ -48,15 +48,6 @@ const LIVE_STATE_SNAPSHOT_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 
 export const LIVE_STATE_ABI = GENERATED_LIVE_STATE_ABI;
 const [betPlacedSig] = encodeEventTopics({ abi: LIVE_STATE_EVENTS_ABI, eventName: "BetPlaced" });
-const [batchPlacedSig] = encodeEventTopics({ abi: LIVE_STATE_EVENTS_ABI, eventName: "BatchBetsPlaced" });
-const [batchSameAmountPlacedSig] = encodeEventTopics({
-  abi: LIVE_STATE_EVENTS_ABI,
-  eventName: "BatchBetsSameAmountPlaced",
-});
-const [batchBitmapPlacedSig] = encodeEventTopics({
-  abi: LIVE_STATE_EVENTS_ABI,
-  eventName: "BatchBetsBitmapPlaced",
-});
 
 export type LiveStatePayload = {
   currentEpoch: string;
@@ -96,9 +87,7 @@ type LiveStateTileUserScan = {
   promise: Promise<number[] | null>;
 };
 
-type LiveStateEpochTuple = [bigint, bigint, bigint, boolean, boolean, boolean];
 type LiveStateTileTuple = [bigint[], bigint[]];
-type LiveStateJackpotTuple = [bigint, bigint, bigint, bigint, bigint, bigint, bigint, bigint];
 
 let storedBootstrapCache: CachedStoredBootstrap | null = null;
 let lastLiveStateSnapshotSignature: string | null = null;
@@ -173,29 +162,9 @@ async function scanEpochTileUserCountsFromChain(
       if (tileId !== null) appendUsers([args.user], [tileId]);
       return;
     }
-    if (decoded.eventName === "BatchBetsPlaced") {
-      const args = decoded.args as { user: string; tileIds: readonly bigint[] };
-      appendUsers([args.user], args.tileIds.flatMap((tileId) => {
-        const parsed = parseLiveStateChainTileId(tileId, gridSize);
-        return parsed === null ? [] : [parsed];
-      }));
-      return;
-    }
-    if (decoded.eventName === "BatchBetsSameAmountPlaced") {
-      const args = decoded.args as { user: string; tileIds: readonly bigint[] };
-      appendUsers([args.user], args.tileIds.flatMap((tileId) => {
-        const parsed = parseLiveStateChainTileId(tileId, gridSize);
-        return parsed === null ? [] : [parsed];
-      }));
-      return;
-    }
-    if (decoded.eventName === "BatchBetsBitmapPlaced") {
-      const args = decoded.args as { user: string; tileMask: number };
-      appendUsers([args.user], tileMaskToTileIds(args.tileMask));
-    }
   };
 
-  for (const topic0 of [betPlacedSig, batchPlacedSig, batchSameAmountPlacedSig, batchBitmapPlacedSig]) {
+  for (const topic0 of [betPlacedSig]) {
     let cursor = fromBlock;
     let chunkSize = LIVE_STATE_LOG_SCAN_CHUNK;
     while (cursor <= toBlock) {
@@ -509,13 +478,12 @@ export async function buildLiveStatePayload(): Promise<LiveStatePayload> {
         {
           address: CONTRACT_ADDRESS,
           abi: LIVE_STATE_ABI,
-          functionName: "getEpochEndTime",
-          args: [currentEpoch],
+          functionName: "epochEndTime",
         },
         {
           address: CONTRACT_ADDRESS,
           abi: LIVE_STATE_ABI,
-          functionName: "getJackpotInfo",
+          functionName: "surgeJackpotPool",
         },
         {
           address: CONTRACT_ADDRESS,
@@ -552,21 +520,44 @@ export async function buildLiveStatePayload(): Promise<LiveStatePayload> {
         {
           address: CONTRACT_ADDRESS,
           abi: LIVE_STATE_ABI,
-          functionName: "pendingEpochDurationEffectiveFromEpoch",
+          functionName: "grandJackpotPool",
+        },
+        {
+          address: CONTRACT_ADDRESS,
+          abi: LIVE_STATE_ABI,
+          functionName: "surgeWindowStart",
+        },
+        {
+          address: CONTRACT_ADDRESS,
+          abi: LIVE_STATE_ABI,
+          functionName: "grandWindowStart",
         },
       ],
     }),
   );
 
   const epochEndTime = snapshotResults[0];
-  const jackpotInfo = snapshotResults[1];
+  const surgePoolRes = snapshotResults[1];
   const rolloverPool = snapshotResults[2];
   const currentEpochData = snapshotResults[3];
   const tileData = snapshotResults[4];
   const epochDuration = snapshotResults[5];
   const pendingEpochDuration = snapshotResults[6];
   const pendingEpochDurationEta = snapshotResults[7];
-  const pendingEpochDurationEffectiveFromEpoch = snapshotResults[8];
+  const grandPoolRes = snapshotResults[8];
+  const surgeWindowStartRes = snapshotResults[9];
+  const grandWindowStartRes = snapshotResults[10];
+  const normalizedCurrentEpochData =
+    currentEpochData.status === "success" ? normalizeV11EpochTuple(currentEpochData.result) : null;
+  const liveJackpotTuple =
+    surgePoolRes.status === "success" || grandPoolRes.status === "success"
+      ? buildV11JackpotTuple({
+          surgePool: surgePoolRes.status === "success" ? (surgePoolRes.result as bigint) : 0n,
+          grandPool: grandPoolRes.status === "success" ? (grandPoolRes.result as bigint) : 0n,
+          surgeWindowStart: surgeWindowStartRes.status === "success" ? (surgeWindowStartRes.result as bigint) : 0n,
+          grandWindowStart: grandWindowStartRes.status === "success" ? (grandWindowStartRes.result as bigint) : 0n,
+        })
+      : null;
   const currentEpochString = currentEpoch.toString();
   const sameEpochSnapshot = snapshot?.currentEpoch === currentEpochString ? snapshot : null;
   const currentEpochNumber = parseLiveStateChainEpoch(currentEpoch);
@@ -614,23 +605,21 @@ export async function buildLiveStatePayload(): Promise<LiveStatePayload> {
       epochEndTime.status === "success"
         ? epochEndTime.result.toString()
         : sameEpochSnapshot?.epochEndTime ?? null,
-    jackpotInfo:
-      jackpotInfo.status === "success"
-        ? (jackpotInfo.result as LiveStateJackpotTuple).map((value) => value.toString())
-        : snapshot?.jackpotInfo ?? null,
+    jackpotInfo: liveJackpotTuple
+      ? liveJackpotTuple.map((value) => value.toString())
+      : snapshot?.jackpotInfo ?? null,
     rolloverPool:
       rolloverPool.status === "success" ? rolloverPool.result.toString() : snapshot?.rolloverPool ?? null,
-    currentEpochData:
-      currentEpochData.status === "success"
-        ? [
-            (currentEpochData.result as LiveStateEpochTuple)[0].toString(),
-            (currentEpochData.result as LiveStateEpochTuple)[1].toString(),
-            (currentEpochData.result as LiveStateEpochTuple)[2].toString(),
-            (currentEpochData.result as LiveStateEpochTuple)[3],
-            (currentEpochData.result as LiveStateEpochTuple)[4],
-            (currentEpochData.result as LiveStateEpochTuple)[5],
-          ]
-        : sameEpochSnapshot?.currentEpochData ?? null,
+    currentEpochData: normalizedCurrentEpochData
+      ? [
+          normalizedCurrentEpochData[0].toString(),
+          normalizedCurrentEpochData[1].toString(),
+          normalizedCurrentEpochData[2].toString(),
+          normalizedCurrentEpochData[3],
+          normalizedCurrentEpochData[4],
+          normalizedCurrentEpochData[5],
+        ]
+      : sameEpochSnapshot?.currentEpochData ?? null,
     tileData:
       tileData.status === "success"
         ? {
@@ -650,10 +639,7 @@ export async function buildLiveStatePayload(): Promise<LiveStatePayload> {
       pendingEpochDurationEta.status === "success"
         ? pendingEpochDurationEta.result.toString()
         : snapshot?.pendingEpochDurationEta ?? null,
-    pendingEpochDurationEffectiveFromEpoch:
-      pendingEpochDurationEffectiveFromEpoch.status === "success"
-        ? pendingEpochDurationEffectiveFromEpoch.result.toString()
-        : snapshot?.pendingEpochDurationEffectiveFromEpoch ?? null,
+    pendingEpochDurationEffectiveFromEpoch: snapshot?.pendingEpochDurationEffectiveFromEpoch ?? null,
     fetchedAt: Date.now(),
   };
 

@@ -3,6 +3,7 @@
 import { formatUnits } from "viem";
 import { GRID_SIZE } from "../lib/constants";
 import { formatLineaAmountFixed, formatLineaWeiDisplayNumber } from "../lib/tokenAmountMath";
+import { normalizeV11EpochTuple } from "../lib/v11Adapters";
 
 export type EpochTuple = readonly [bigint, bigint, bigint, boolean, boolean, boolean];
 type JackpotInfoTuple = readonly [bigint, bigint, bigint, bigint, bigint, bigint, bigint, bigint];
@@ -171,10 +172,11 @@ export function buildHistoryViewData(
   return (
     historyData
       .map((dataObj, index) => {
-        if (!dataObj?.result) return null;
+        const normalizedTuple = normalizeV11EpochTuple(dataObj?.result);
+        if (!normalizedTuple) return null;
         const roundId = historyEpochsList[index];
         if (!roundId) return null;
-        const [pool, , winBlock, isRes, isDailyJackpot, isWeeklyJackpot] = dataObj.result as EpochTuple;
+        const [pool, , winBlock, isRes, isDailyJackpot, isWeeklyJackpot] = normalizedTuple;
         const userBetOnWinner =
           historyUserBetsData?.[index]?.result != null
             ? BigInt(historyUserBetsData[index]?.result as bigint) > 0n
