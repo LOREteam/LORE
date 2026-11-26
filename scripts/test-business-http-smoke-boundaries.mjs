@@ -496,7 +496,7 @@ async function testPageAndApiContracts() {
   );
   const robotsBody = "User-agent: *\nSitemap: https://lore.example/sitemap.xml";
   await findCheck("robots").assert(new Response(robotsBody, { headers: { "content-type": "text/plain" } }), robotsBody);
-  const sitemapBody = "<urlset>/jackpot-win /privacy /terms</urlset>";
+  const sitemapBody = "<urlset>/faq /whitepaper /leaderboards /privacy /terms</urlset>";
   await findCheck("sitemap").assert(new Response(sitemapBody, { headers: { "content-type": "application/xml" } }), sitemapBody);
 
   const syncPayload = {
@@ -619,7 +619,7 @@ async function testSelectedRouteOrchestration() {
   };
   const validText = {
     "/robots.txt": "User-agent: *\nSitemap: https://lore.example/sitemap.xml",
-    "/sitemap.xml": "<urlset>/jackpot-win /privacy /terms</urlset>",
+    "/sitemap.xml": "<urlset>/faq /whitepaper /leaderboards /privacy /terms</urlset>",
   };
   const selectedChecks = [
     "live-state",
@@ -666,7 +666,7 @@ async function testSelectedRouteOrchestration() {
     ["deposits", (payloads) => { payloads["/api/deposits"].deposits[0].tileIds = [1, 1]; }],
     ["deposits-rewards", (payloads) => { payloads["/api/deposits?includeRewards=1"].rewards[10].winningTile = 26; }],
     ["robots", (_payloads, text) => { text["/robots.txt"] = "User-agent: *"; }],
-    ["sitemap", (_payloads, text) => { text["/sitemap.xml"] = "<urlset>/jackpot-win /privacy</urlset>"; }],
+    ["sitemap", (_payloads, text) => { text["/sitemap.xml"] = "<urlset>/faq /privacy</urlset>"; }],
   ];
   for (const [name, mutate] of adversarialMutations) {
     const result = await runWithMutation(mutate);

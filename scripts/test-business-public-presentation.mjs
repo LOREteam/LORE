@@ -3,16 +3,23 @@ import { readFileSync } from "node:fs";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import * as faqModule from "../app/components/FAQ.tsx";
+import * as firstVisitTutorialModule from "../app/components/FirstVisitTutorial.tsx";
+import * as leaderboardsModule from "../app/components/Leaderboards.tsx";
+import * as analyticsAchievementsModule from "../app/components/analytics/analyticsAchievements.ts";
 import * as whitePaperModule from "../app/components/WhitePaper.tsx";
 import * as termsPageModule from "../app/terms/page.tsx";
 import * as privacyPageModule from "../app/privacy/page.tsx";
 
 const faq = faqModule.default ?? faqModule;
+const firstVisitTutorial = firstVisitTutorialModule.default ?? firstVisitTutorialModule;
+const leaderboards = leaderboardsModule.default ?? leaderboardsModule;
+const analyticsAchievements = analyticsAchievementsModule.default ?? analyticsAchievementsModule;
 const whitePaper = whitePaperModule.default ?? whitePaperModule;
 const termsPage = termsPageModule.default ?? termsPageModule;
 const privacyPage = privacyPageModule.default ?? privacyPageModule;
 const FAQ = faq.FAQ;
 const getFaqPresentationModel = faq.getFaqPresentationModel;
+const Leaderboards = leaderboards.Leaderboards;
 const WhitePaper = whitePaper.WhitePaper;
 const TermsPage = termsPage.default;
 const PrivacyPage = privacyPage.default;
@@ -50,8 +57,31 @@ export function runPublicPresentationTests() {
   const termsPageText = presentationText(termsPageMarkup);
   const privacyPageMarkup = renderToStaticMarkup(React.createElement(PrivacyPage));
   const roundBettingSource = readFileSync("app/hooks/useMiningRoundBetting.ts", "utf8");
-  const leaderboardsComponentSource = readFileSync("app/components/Leaderboards.tsx", "utf8");
-  const firstVisitTutorialSource = readFileSync("app/components/FirstVisitTutorial.tsx", "utf8");
+  const leaderboardsText = presentationText(renderToStaticMarkup(React.createElement(Leaderboards, {
+    data: {
+      biggestSingleWin: [{ rank: 1, address: "0x1111111111111111111111111111111111111111", value: "100 LINEA" }],
+      luckiest: [],
+      oneTileWonder: [],
+      mostWins: [],
+      whales: [],
+      underdog: [],
+      luckyTile: [{ tileId: 7, wins: 3, pct: 12 }],
+    },
+    loading: false,
+    error: null,
+    refetch: () => undefined,
+  })));
+  const tutorialText = firstVisitTutorial.TUTORIAL_STEPS.flatMap((_, stepIndex) =>
+    presentationText(renderToStaticMarkup(React.createElement(firstVisitTutorial.FirstVisitTutorial, {
+      activeTab: "hub",
+      onTabChange: () => undefined,
+      initialVisible: true,
+      initialStepIndex: stepIndex,
+    }))),
+  ).join(" ");
+  const achievementsText = analyticsAchievements.achievementDefs
+    .map((def) => `${def.title} ${def.description}`)
+    .join(" ");
 
   assert.match(
     readFileSync("app/hooks/useMiningStandardBetPath.ts", "utf8"),
@@ -87,7 +117,7 @@ export function runPublicPresentationTests() {
     assert.match(backLink, /\bfocus-visible:ring-2\b/, "legal-page back link must keep a visible focus ring");
   }
   assert.doesNotMatch(
-    `${layoutSource}\n${leaderboardsComponentSource}\n${firstVisitTutorialSource}\n${readFileSync("app/opengraph-image.tsx", "utf8")}\n${readFileSync("app/components/analytics/analyticsAchievements.ts", "utf8")}`,
+    `${layoutSource}\n${leaderboardsText}\n${tutorialText}\n${readFileSync("app/opengraph-image.tsx", "utf8")}\n${achievementsText}`,
     /Mine, bet, and earn|return on investment|earn rewards|\bEarn\b|\bROI\b|Play consistently/,
     "public metadata, docs, and leaderboard copy must avoid investment-style promises",
   );

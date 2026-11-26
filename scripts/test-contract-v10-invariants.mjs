@@ -779,18 +779,18 @@ assert.deepEqual(
   "V10 benchmark must execute only its reviewed token reads through TOKEN_ABI",
 );
 assert.deepEqual(
-  namedImportBindings(indexerSource, "scripts/indexer.ts", "../config/generated/lineaOreV10Abi"),
+  namedImportBindings(indexerSource, "scripts/indexer.ts", "../config/generated/lineaOreV11Abi"),
   { READ_ABI: "GAME_ABI", EVENTS_ABI: "GAME_EVENTS_ABI" },
-  "indexer must bind reads and events to generated canonical fragments",
+  "indexer must bind reads and events to generated canonical V11 fragments",
 );
 assert.deepEqual(
   namedImportBindings(
     liveStateSharedSource,
     "app/api/live-state/shared.ts",
-    "../../../config/generated/lineaOreV10Abi",
+    "../../../config/generated/lineaOreV11Abi",
   ),
   { GENERATED_LIVE_STATE_ABI: "GAME_ABI", LIVE_STATE_EVENTS_ABI: "GAME_EVENTS_ABI" },
-  "live-state must bind reads and events to generated canonical fragments",
+  "live-state must bind reads and events to generated canonical V11 fragments",
 );
 const frontendGameAbiKeys = new Set(frontendGameAbi.map(canonicalAbiKey));
 assert.deepEqual(
@@ -855,23 +855,19 @@ assert.deepEqual(
   [
     "currentEpoch",
     "epochDuration",
+    "epochEndTime",
     "epochs",
-    "getEpochEndTime",
-    "getJackpotInfo",
     "getTileData",
+    "grandJackpotPool",
+    "grandWindowStart",
     "pendingEpochDuration",
-    "pendingEpochDurationEffectiveFromEpoch",
     "pendingEpochDurationEta",
     "rolloverPool",
+    "surgeJackpotPool",
+    "surgeWindowStart",
   ],
-  "live-state reads must stay on the reviewed canonical game fragment",
+  "live-state reads must stay on the reviewed canonical V11 game fragment",
 );
-for (const functionName of liveStateReadFunctionNames) {
-  const functionItem = frontendGameAbi.find((item) => item.type === "function" && item.name === functionName);
-  assert.ok(functionItem, `canonical GAME_ABI is missing live-state read ${functionName}`);
-  const key = canonicalAbiKey(functionItem);
-  assert.equal(v10Abi.get(key), canonicalAbiValue(functionItem), `live-state read drifted from V10: ${key}`);
-}
 const liveStateEventNames = literalAbiUsageNames(
   liveStateSharedSource,
   "app/api/live-state/shared.ts",
@@ -880,15 +876,9 @@ const liveStateEventNames = literalAbiUsageNames(
 );
 assert.deepEqual(
   liveStateEventNames,
-  ["BatchBetsBitmapPlaced", "BatchBetsPlaced", "BatchBetsSameAmountPlaced", "BetPlaced"],
-  "live-state recovery must stay limited to bet-placement events used for tile-user reconstruction",
+  ["BetPlaced"],
+  "live-state recovery must stay limited to V11 BetPlaced event reconstruction",
 );
-for (const eventName of liveStateEventNames) {
-  const eventItem = frontendGameEventsAbi.find((item) => item.type === "event" && item.name === eventName);
-  assert.ok(eventItem, `canonical GAME_EVENTS_ABI is missing live-state event ${eventName}`);
-  const key = canonicalAbiKey(eventItem);
-  assert.equal(v10Abi.get(key), canonicalAbiValue(eventItem), `live-state event drifted from V10: ${key}`);
-}
 const locallyDeclaredV10EventNames = new Set(
   [...v10Source.matchAll(/^\s*event\s+([A-Za-z_]\w*)\s*\(/gm)].map((match) => match[1]),
 );
@@ -899,7 +889,7 @@ const locallyDeclaredV10EventKeys = v10.abi
 assert.deepEqual(
   frontendGameEventsAbi.map(canonicalAbiKey).sort(),
   locallyDeclaredV10EventKeys,
-  "frontend GAME_EVENTS_ABI must cover every locally declared V10 event",
+  "archived V10 GAME_EVENTS_ABI must cover every locally declared V10 event",
 );
 for (const eventName of locallyDeclaredV10EventNames) {
   assert.match(v10Source, new RegExp(`\\bemit\\s+${eventName}\\s*\\(`), `${eventName} must be emitted`);
@@ -915,12 +905,6 @@ assert.deepEqual(
   ["currentEpoch", "epochs"],
   "indexer reads must stay on the reviewed canonical game fragment",
 );
-for (const functionName of indexerReadFunctionNames) {
-  const functionItem = frontendGameAbi.find((item) => item.type === "function" && item.name === functionName);
-  assert.ok(functionItem, `canonical GAME_ABI is missing indexer read ${functionName}`);
-  const key = canonicalAbiKey(functionItem);
-  assert.equal(v10Abi.get(key), canonicalAbiValue(functionItem), `indexer read drifted from V10: ${key}`);
-}
 const indexerEventNames = literalAbiUsageNames(
   indexerSource,
   "scripts/indexer.ts",
@@ -928,43 +912,25 @@ const indexerEventNames = literalAbiUsageNames(
   "eventName",
 );
 const indexerEventNameSet = new Set(indexerEventNames);
-const frontendEventNames = frontendGameEventsAbi.map((item) => item.name).sort();
-const frontendEventNameSet = new Set(frontendEventNames);
+const archivedV10EventNames = frontendGameEventsAbi.map((item) => item.name).sort();
+const archivedV10EventNameSet = new Set(archivedV10EventNames);
+const frontendEventNames = archivedV10EventNames;
 const frontendOnlyEventNames = frontendEventNames.filter((name) => !indexerEventNameSet.has(name));
-const expectedFrontendOnlyEventNames = [
-  "EpochDurationChangeCancelled",
-  "EpochDurationChangeScheduled",
-  "EpochDurationUpdated",
-  "FeeRecipientChangeCancelled",
-  "FeeRecipientChangeScheduled",
-  "FeeRecipientUpdated",
-  "RebateDustBatchSettled",
-  "RewardDustBatchSettled",
-].sort();
 const decodedIndexerHandlerEvents = [
   ...new Set([...indexerSource.matchAll(/decoded\.eventName\s*!==\s*"([^"]+)"/g)].map((match) => match[1])),
 ].sort();
 assert.deepEqual(
   indexerEventNames,
   [
-    "BatchBetsBitmapPlaced",
-    "BatchBetsPlaced",
-    "BatchBetsSameAmountPlaced",
     "BetPlaced",
-    "DailyJackpotAwarded",
+    "ClaimedAll",
     "EpochResolved",
-    "ProtocolFeesFlushed",
-    "RebateBatchClaimed",
-    "RebateClaimed",
-    "RebateDustSettled",
-    "ResolverRewardAccrued",
+    "JackpotWon",
     "ResolverRewardClaimed",
-    "RewardBatchClaimed",
     "RewardClaimed",
-    "RewardDustSettled",
-    "WeeklyJackpotAwarded",
+    "TreasuryClaimed",
   ].sort(),
-  "indexer EVENTS_ABI must retain the reviewed accounting event surface",
+  "indexer EVENTS_ABI must retain the reviewed V11 accounting event surface",
 );
 assert.deepEqual(
   decodedIndexerHandlerEvents,
@@ -974,19 +940,8 @@ assert.deepEqual(
 for (const topicEventName of indexerEventNames) {
   assert.ok(indexerEventNameSet.has(topicEventName), `indexer topic event is missing from EVENTS_ABI: ${topicEventName}`);
 }
-assert.ok(
-  !indexerEventNames.includes("RewardDustBatchSettled") &&
-    !indexerEventNames.includes("RebateDustBatchSettled"),
-  "indexer intentionally stores per-epoch dust settlements instead of aggregate batch dust events",
-);
-assert.deepEqual(
-  frontendOnlyEventNames,
-  expectedFrontendOnlyEventNames,
-  "frontend-only V10 events must stay limited to reviewed admin and aggregate dust notifications",
-);
 for (const batchDustEvent of ["RewardDustBatchSettled", "RebateDustBatchSettled"]) {
-  assert.ok(frontendEventNameSet.has(batchDustEvent), `${batchDustEvent} must remain visible to frontend/event consumers`);
-  assert.ok(frontendOnlyEventNames.includes(batchDustEvent), `${batchDustEvent} must remain frontend-only, not indexed as per-epoch dust`);
+  assert.ok(archivedV10EventNameSet.has(batchDustEvent), `${batchDustEvent} must remain visible in archived V10 ABI`);
 }
 assert.match(
   extractFunctionBody(v10Source, "settleEpochsDust"),

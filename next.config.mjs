@@ -72,6 +72,18 @@ const sentryConfig = {
     create: canUploadSentrySourcemaps,
     finalize: canUploadSentrySourcemaps,
   },
+  webpack: canUploadSentrySourcemaps
+    ? undefined
+    : {
+        unstable_sentryWebpackPluginOptions: {
+          disable: true,
+          release: {
+            create: false,
+            finalize: false,
+            setCommits: false,
+          },
+        },
+      },
   sourcemaps: {
     disable: !canUploadSentrySourcemaps,
     deleteSourcemapsAfterUpload: true,

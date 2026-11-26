@@ -6,11 +6,13 @@ import * as chatBotModule from "../app/lib/chatBotAnnouncements.ts";
 import * as v11AdaptersModule from "../app/lib/v11Adapters.ts";
 import * as rewardsXpPanelModule from "../app/components/RewardsXpPanel.tsx";
 import * as faqModule from "../app/components/FAQ.tsx";
+import * as headerJackpotsModule from "../app/components/header/HeaderJackpots.tsx";
 
 const chatBot = chatBotModule.default ?? chatBotModule;
 const v11Adapters = v11AdaptersModule.default ?? v11AdaptersModule;
 const rewardsXpPanel = rewardsXpPanelModule.default ?? rewardsXpPanelModule;
 const faq = faqModule.default ?? faqModule;
+const headerJackpots = headerJackpotsModule.default ?? headerJackpotsModule;
 
 const {
   evaluateBotEpochAnnouncements,
@@ -24,6 +26,7 @@ const {
 const { buildV11JackpotTuple, normalizeV11EpochTuple } = v11Adapters;
 const { RewardsXpPanel } = rewardsXpPanel;
 const { FAQ } = faq;
+const { HeaderJackpots } = headerJackpots;
 
 test("chatBotAnnouncements normalizes copy-bet tags and evaluates epoch wins without duplicates", () => {
   assert.equal(isBotSender(BOT_SENDER_ADDRESS), true);
@@ -88,4 +91,51 @@ test("RewardsXpPanel and FAQ render cleanly with Refresh, Guide, and Demo contro
   assert.match(faqMarkup, /faq-tutorial-trigger/);
   assert.match(faqMarkup, /faq-demo-toggle/);
   assert.match(faqMarkup, /Try Demo Mode/);
+});
+
+test("HeaderJackpots renders active Daily and Weekly jackpot cards and awarded state cleanly", () => {
+  const nowMs = 1_700_000_000_000;
+  const activeMarkup = renderToStaticMarkup(
+    React.createElement(HeaderJackpots, {
+      jackpotInfo: {
+        dailyPool: 125.5,
+        weeklyPool: 840.25,
+        lastDailyDay: 0,
+        lastWeeklyWeek: 0,
+        lastDailyJackpotEpoch: null,
+        lastWeeklyJackpotEpoch: null,
+        lastDailyJackpotAmount: 0,
+        lastWeeklyJackpotAmount: 0,
+      },
+      historyReady: true,
+      initialNowMs: nowMs,
+      isPageVisible: true,
+      jackpotHistory: [],
+    }),
+  );
+  assert.match(activeMarkup, /data-testid="jackpot-daily-metric"[^>]*>125\.50</);
+  assert.match(activeMarkup, /data-testid="jackpot-weekly-metric"[^>]*>840\.25</);
+  assert.match(activeMarkup, /Forge Core/);
+
+  const todayIdx = Math.floor(nowMs / 86_400_000);
+  const awardedMarkup = renderToStaticMarkup(
+    React.createElement(HeaderJackpots, {
+      jackpotInfo: {
+        dailyPool: 10,
+        weeklyPool: 20,
+        lastDailyDay: todayIdx,
+        lastWeeklyWeek: 0,
+        lastDailyJackpotEpoch: "42",
+        lastWeeklyJackpotEpoch: null,
+        lastDailyJackpotAmount: 10,
+        lastWeeklyJackpotAmount: 0,
+      },
+      historyReady: true,
+      initialNowMs: nowMs,
+      isPageVisible: true,
+      jackpotHistory: [{ kind: "daily", epoch: "42", amount: 10, txHash: "0x1", timestamp: nowMs - 1000 }],
+    }),
+  );
+  assert.match(awardedMarkup, /data-testid="jackpot-daily-metric"[^>]*>AWARDED</);
+  assert.match(awardedMarkup, /#42/);
 });

@@ -6,9 +6,9 @@ import { useDialogFocusTrap } from "../hooks/useDialogFocusTrap";
 import { UiButton } from "./ui/UiButton";
 import { UiPanel } from "./ui/UiPanel";
 
-const FIRST_VISIT_TUTORIAL_KEY = "lore:first-visit-tutorial:v1";
+export const FIRST_VISIT_TUTORIAL_KEY = "lore:first-visit-tutorial:v1";
 
-function readTutorialDismissed(): boolean {
+export function readTutorialDismissed(): boolean {
   if (typeof window === "undefined") return false;
   const dismissed = window.localStorage.getItem(FIRST_VISIT_TUTORIAL_KEY);
   if (dismissed === null) return false;
@@ -21,7 +21,7 @@ function readTutorialDismissed(): boolean {
   return false;
 }
 
-type TutorialStep = {
+export type TutorialStep = {
   eyebrow: string;
   title: string;
   body: string;
@@ -29,7 +29,7 @@ type TutorialStep = {
   tab?: TabId;
 };
 
-const TUTORIAL_STEPS: TutorialStep[] = [
+export const TUTORIAL_STEPS: TutorialStep[] = [
   {
     eyebrow: "Step 1 · Mining Grid",
     title: "Pick tiles, check live multipliers, or try Demo Mode",
@@ -68,11 +68,20 @@ const TUTORIAL_STEPS: TutorialStep[] = [
 interface FirstVisitTutorialProps {
   activeTab: TabId;
   onTabChange: (tab: TabId) => void;
+  initialVisible?: boolean;
+  initialStepIndex?: number;
 }
 
-export function FirstVisitTutorial({ activeTab, onTabChange }: FirstVisitTutorialProps) {
-  const [visible, setVisible] = useState(false);
-  const [stepIndex, setStepIndex] = useState(0);
+export function FirstVisitTutorial({
+  activeTab,
+  onTabChange,
+  initialVisible = false,
+  initialStepIndex = 0,
+}: FirstVisitTutorialProps) {
+  const [visible, setVisible] = useState(initialVisible);
+  const [stepIndex, setStepIndex] = useState(() =>
+    Math.min(Math.max(0, initialStepIndex), TUTORIAL_STEPS.length - 1),
+  );
   const titleId = useId();
   const stepTitleId = useId();
   const descriptionId = useId();

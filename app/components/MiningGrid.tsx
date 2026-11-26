@@ -300,7 +300,7 @@ function MiningGridView({
   }, [onTileClick]);
 
   return (
-    <div className="ore-board-shell relative flex w-full aspect-square min-h-72 flex-col overflow-hidden rounded-[1.1rem] border border-violet-200/22 bg-[#070611]/90 shadow-[inset_0_1px_0_rgba(255,255,255,0.06),0_0_32px_rgba(124,58,237,0.12),0_18px_54px_rgba(0,0,0,0.36)] sm:min-h-80 min-[900px]:aspect-auto min-[900px]:h-[clamp(19rem,calc(100dvh-20.5rem),37rem)] min-[900px]:min-h-76">
+    <div className="ore-board-shell relative flex w-full aspect-square min-h-72 flex-col overflow-hidden rounded-[1.1rem] border border-violet-200/22 bg-[#070611]/90 shadow-[inset_0_1px_0_rgba(255,255,255,0.06),0_0_32px_rgba(124,58,237,0.12),0_18px_54px_rgba(0,0,0,0.36)] sm:min-h-80 min-[900px]:aspect-auto min-[900px]:h-[clamp(19rem,calc(100dvh-20.5rem),37rem)] [@media(min-width:900px)_and_(min-height:860px)]:h-[clamp(24rem,calc(100dvh-16rem),43rem)] min-[900px]:min-h-76">
       <Image
         src="/jackpot-og-weekly-painted.png"
         alt=""
@@ -323,7 +323,7 @@ function MiningGridView({
           data-testid="mining-grid-heatmap-toggle"
           aria-pressed={heatmapEnabled}
           onClick={() => setHeatmapEnabled((current) => !current)}
-          className={`shrink-0 rounded-md border px-2 py-0.5 text-[9px] font-black uppercase tracking-[0.1em] transition-colors ${
+          className={`shrink-0 rounded-md border px-2 py-0.5 max-[899px]:min-h-11 max-[899px]:px-3 text-[9px] font-black uppercase tracking-[0.1em] transition-colors ${
             heatmapEnabled
               ? "border-cyan-300/45 bg-cyan-400/14 text-cyan-200 shadow-[0_0_10px_rgba(34,211,238,0.18)]"
               : "border-white/12 bg-white/5 text-slate-300 hover:border-violet-300/35 hover:text-white"

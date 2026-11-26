@@ -64,9 +64,9 @@ under [`docs/archive/`](archive/).
 - [x] Committed audited baseline at `d3916c37d`: `5387/6166` behavioral assertions
       (`87.37%`) across `106` modules; the coordinator has `95` direct runner
       imports, `2` side-effect imports, and `95` direct runner calls.
-- [x] Latest local schema-v2 packet reports `5861/6406` behavioral assertions
-      (`91.49%`) with `545` source operands across `113` modules (`--self-test` `17/17`).
-      the audit self-test passes `17/17`. The v2 denominator includes all
+- [x] Latest local schema-v2 packet reports `5875/6411` behavioral assertions
+      (`91.64%`) with `536` source operands across `113` modules (`--self-test` `17/17`).
+      The v2 denominator includes all
       Node 24 assert methods and the source count includes confirmed transparent
       transitive bindings, so it is not directly comparable to schema v1.
 - [x] Move the awaited Preview runner under the existing release-evidence
@@ -134,8 +134,13 @@ under [`docs/archive/`](archive/).
       wallet/manual/Auto-Miner SSR, rebate freshness, runtime recovery, mobile
       mining, public metadata, Preview child-env behavior, Privy timeout
       suppression, and the Share-on-X intent. Preserve remaining structural contracts.
-- [ ] Continue replacing source operands only when a stable public behavior seam
-      exists; preserve meaningful policy/source bindings.
+- [x] Additional P1.10 pass exported `readTutorialDismissed` / `TUTORIAL_STEPS`
+      and SSR-rendered `FirstVisitTutorial`, `Leaderboards`, and `achievementDefs`
+      checks in `test-business-tutorial-public-copy.mjs` and
+      `test-business-public-presentation.mjs`, reducing source operands from
+      `545` to `536` (`91.64%` behavioral). Continue replacing remaining source
+      operands only when a stable public behavior seam exists; preserve meaningful
+      policy/source bindings.
 - [ ] Keep new assertions in focused domain modules, not coordinator bloat.
 
 ### P1.17 sealed performance evidence

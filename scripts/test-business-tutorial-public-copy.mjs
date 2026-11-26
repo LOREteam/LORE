@@ -5,9 +5,11 @@ import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import * as backupGateModule from "../app/components/BackupGate.tsx";
 import * as faqModule from "../app/components/FAQ.tsx";
+import * as firstVisitTutorialModule from "../app/components/FirstVisitTutorial.tsx";
 
 const backupGate = backupGateModule.default ?? backupGateModule;
 const faq = faqModule.default ?? faqModule;
+const firstVisitTutorial = firstVisitTutorialModule.default ?? firstVisitTutorialModule;
 
 function faqCategoryText(category) {
   return faq.getFaqPresentationModel(category).items
@@ -15,10 +17,30 @@ function faqCategoryText(category) {
     .join("\n");
 }
 
+function decodeHtmlEntities(markup) {
+  return markup
+    .replaceAll("&amp;", "&")
+    .replaceAll("&#x27;", "'")
+    .replaceAll("&quot;", '"')
+    .replaceAll("&apos;", "'");
+}
+
+function renderTutorialStepsMarkup() {
+  return firstVisitTutorial.TUTORIAL_STEPS.map((_, stepIndex) =>
+    decodeHtmlEntities(renderToStaticMarkup(React.createElement(firstVisitTutorial.FirstVisitTutorial, {
+      activeTab: "hub",
+      onTabChange: () => undefined,
+      initialVisible: true,
+      initialStepIndex: stepIndex,
+    }))),
+  );
+}
+
 export function runTutorialAndPublicCopyTests() {
   const homePageSource = readFileSync("app/LorePage.tsx", "utf8");
   const rootPageSource = readFileSync("app/page.tsx", "utf8");
-  const firstVisitTutorialSource = readFileSync("app/components/FirstVisitTutorial.tsx", "utf8");
+  const renderedTutorialSteps = renderTutorialStepsMarkup();
+  const allTutorialMarkup = renderedTutorialSteps.join("\n");
   const backupGateMarkup = renderToStaticMarkup(React.createElement(backupGate.BackupGate, {
     embeddedWalletAddress: "0x1111111111111111111111111111111111111111",
     onExportPrivateKey: () => undefined,
@@ -42,42 +64,72 @@ export function runTutorialAndPublicCopyTests() {
     "FAQ must not promise unsupported Google or social recovery",
   );
   assert.match(
-    firstVisitTutorialSource,
+    allTutorialMarkup,
     /After email sign-in, Privy normally creates the embedded wallet[\s\S]*Wallet Settings[\s\S]*private-key backup[\s\S]*same enabled method/,
     "tutorial must match the email creation, Settings fallback, same-method restoration, and backup model",
   );
-  assert.doesNotMatch(firstVisitTutorialSource, /Sign in with the same account to restore normal access/, "tutorial must not imply every account method restores the embedded wallet");
+  assert.doesNotMatch(allTutorialMarkup, /Sign in with the same account to restore normal access/, "tutorial must not imply every account method restores the embedded wallet");
   assert.match(
     backupGateMarkup,
     /same enabled method that created it \(email or your external wallet\)[\s\S]*private-key backup is your independent recovery route/,
     "backup gate must distinguish same-method access from independent private-key recovery",
   );
   assert.doesNotMatch(backupGateMarkup, /same email or social login/, "backup gate must not promise social-login recovery");
-  assert.match(
-    firstVisitTutorialSource,
-    /aria-labelledby=\{titleId\}[\s\S]*aria-describedby=\{`\$\{stepTitleId\} \$\{descriptionId\}`\}/,
-    "first-visit tutorial dialog must expose a stable dialog name and the current step title/body to assistive technology",
-  );
-  assert.match(
-    firstVisitTutorialSource,
-    /<h2 id=\{titleId\} className="sr-only">First visit tutorial<\/h2>[\s\S]*<h3 id=\{stepTitleId\}[\s\S]*<p id=\{descriptionId\}/,
-    "first-visit tutorial stable title, step title, and body ids must stay wired to the dialog",
-  );
-  assert.doesNotMatch(
-    firstVisitTutorialSource,
-    /aria-label="First visit tutorial"/,
-    "first-visit tutorial must not fall back to a generic dialog label",
-  );
-  assert.match(
-    firstVisitTutorialSource,
-    /role="progressbar"[\s\S]*aria-label="Tutorial progress"[\s\S]*aria-valuemin=\{1\}[\s\S]*aria-valuemax=\{TUTORIAL_STEPS\.length\}[\s\S]*aria-valuenow=\{stepIndex \+ 1\}/,
-    "first-visit tutorial progress must expose the current step to assistive technology",
-  );
-  assert.match(
-    firstVisitTutorialSource,
-    /function readTutorialDismissed\(\): boolean[\s\S]*dismissed === "1"[\s\S]*dismissed === "true"[\s\S]*setItem\(FIRST_VISIT_TUTORIAL_KEY, "1"\)[\s\S]*removeItem\(FIRST_VISIT_TUTORIAL_KEY\)/,
-    "first-visit tutorial must normalize legacy dismissed state and clear invalid localStorage values",
-  );
+
+  renderedTutorialSteps.forEach((stepMarkup, stepIndex) => {
+    const labelledBy = stepMarkup.match(/\baria-labelledby="([^"]+)"/)?.[1];
+    const describedBy = stepMarkup.match(/\baria-describedby="([^"]+)"/)?.[1];
+    assert.ok(labelledBy, `tutorial step ${stepIndex + 1} must expose aria-labelledby on dialog`);
+    assert.ok(describedBy, `tutorial step ${stepIndex + 1} must expose aria-describedby on dialog`);
+    const [stepTitleId, descriptionId] = describedBy.split(" ");
+    assert.ok(stepTitleId && descriptionId, "aria-describedby must reference both step title and description ids");
+    assert.ok(
+      stepMarkup.includes(`<h2 id="${labelledBy}" class="sr-only">First visit tutorial</h2>`),
+      "first-visit tutorial dialog must bind its stable heading id to aria-labelledby",
+    );
+    assert.ok(
+      stepMarkup.includes(`<h3 id="${stepTitleId}"`) && stepMarkup.includes(`<p id="${descriptionId}"`),
+      "first-visit tutorial dialog must bind step title and body ids to aria-describedby",
+    );
+    assert.doesNotMatch(
+      stepMarkup,
+      /aria-label="First visit tutorial"/,
+      "first-visit tutorial must not fall back to a generic dialog label",
+    );
+    assert.match(
+      stepMarkup,
+      new RegExp(`role="progressbar"[^>]*aria-label="Tutorial progress"[^>]*aria-valuemin="1"[^>]*aria-valuemax="3"[^>]*aria-valuenow="${stepIndex + 1}"`),
+      `first-visit tutorial progress must expose step ${stepIndex + 1} to assistive technology`,
+    );
+  });
+
+  const store = new Map();
+  const previousWindow = globalThis.window;
+  globalThis.window = {
+    localStorage: {
+      getItem: (k) => (store.has(k) ? store.get(k) : null),
+      setItem: (k, v) => { store.set(k, String(v)); },
+      removeItem: (k) => { store.delete(k); },
+    },
+  };
+  try {
+    assert.equal(firstVisitTutorial.readTutorialDismissed(), false, "unset tutorial dismissed flag must evaluate false");
+    store.set(firstVisitTutorial.FIRST_VISIT_TUTORIAL_KEY, "1");
+    assert.equal(firstVisitTutorial.readTutorialDismissed(), true, "canonical tutorial dismissed flag must evaluate true");
+    store.set(firstVisitTutorial.FIRST_VISIT_TUTORIAL_KEY, "true");
+    assert.equal(firstVisitTutorial.readTutorialDismissed(), true, "legacy dismissed flag must evaluate true");
+    assert.equal(store.get(firstVisitTutorial.FIRST_VISIT_TUTORIAL_KEY), "1", "legacy dismissed flag must normalize to '1'");
+    store.set(firstVisitTutorial.FIRST_VISIT_TUTORIAL_KEY, "bogus");
+    assert.equal(firstVisitTutorial.readTutorialDismissed(), false, "invalid tutorial dismissed value must fail false");
+    assert.equal(store.has(firstVisitTutorial.FIRST_VISIT_TUTORIAL_KEY), false, "invalid tutorial dismissed value must be cleared");
+  } finally {
+    if (previousWindow === undefined) {
+      delete globalThis.window;
+    } else {
+      globalThis.window = previousWindow;
+    }
+  }
+
   assert.match(
     homePageSource,
     /Promise\.all\(\[\s*getInitialLiveState\(\),\s*getInitialRecentWins\(\),?\s*\]\)/,
@@ -98,7 +150,7 @@ export function runTutorialAndPublicCopyTests() {
   assert.equal(presentation.signal, null, `public-copy presentation fixture was terminated by ${presentation.signal ?? "an unknown signal"}`);
   assert.equal(presentation.status, 0, `public-copy presentation fixture failed:\n${presentation.stderr || presentation.stdout}`);
 
-  assert.match(firstVisitTutorialSource, /Coldest 5[\s\S]*Repeat Last[\s\S]*Demo Mode/, "3-step tutorial must cover Coldest 5, Repeat Last, and Demo Mode");
-  const tutorialStepCount = (firstVisitTutorialSource.match(/tab:\s*"hub"/g) ?? []).length;
-  assert.equal(tutorialStepCount, 3, "tutorial must stay condensed to 3 Hub-focused interactive steps");
+  assert.match(allTutorialMarkup, /Coldest 5[\s\S]*Repeat Last[\s\S]*Demo Mode/, "3-step tutorial must cover Coldest 5, Repeat Last, and Demo Mode");
+  assert.equal(firstVisitTutorial.TUTORIAL_STEPS.length, 3, "tutorial must stay condensed to 3 Hub-focused interactive steps");
+  assert.ok(firstVisitTutorial.TUTORIAL_STEPS.every((step) => step.tab === "hub"), "every condensed tutorial step must target the hub tab");
 }

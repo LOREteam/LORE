@@ -738,9 +738,9 @@ assertSubset({
 });
 
 assert.equal(
-  importedName(indexerSource, indexerPath, "../config/generated/lineaOreV10Abi", "EVENTS_ABI"),
+  importedName(indexerSource, indexerPath, "../config/generated/lineaOreV11Abi", "EVENTS_ABI"),
   "GAME_EVENTS_ABI",
-  "indexer EVENTS_ABI must bind to the executable generated event fragment",
+  "indexer EVENTS_ABI must bind to the active generated V11 event fragment",
 );
 const indexerEvents = abiDeclarations(generatedGameEventsAbi, "event");
 assertSubset({
@@ -763,27 +763,22 @@ assertSubset({
     "RebateDustSettled",
   ])),
   actual: indexerEvents,
-  label: "critical indexer events",
+  label: "archived V9/V10 compatibility events",
 });
 assert.match(
   indexerSource,
-  /decoded\.eventName !== "RebateClaimed"[\s\S]*epochsClaimed:\s*1/,
-  "indexer must store single RebateClaimed events as one-epoch rebate claim activity",
+  /decoded\.eventName !== "RewardClaimed"[\s\S]*recordUserActivity:\s*!isRewardBatchClaim/,
+  "indexer must store single RewardClaimed events while suppressing duplicate ClaimedAll user activity",
 );
 assert.match(
   indexerSource,
-  /rebateBatchClaimTxs[\s\S]*topic0 === rebateClaimedSig[\s\S]*rebateBatchClaimTxs\.has/,
-  "indexer must not duplicate RebateClaimed rows when the same tx also has RebateBatchClaimed",
+  /claimedAllTxs[\s\S]*topic0 === rewardClaimedSig[\s\S]*claimedAllTxs\.has/,
+  "indexer must not duplicate user activity rows when ClaimedAll settles multiple RewardClaimed logs",
 );
 assert.match(
   indexerSource,
-  /decoded\.eventName !== "RewardDustSettled"[\s\S]*decoded\.eventName !== "RebateDustSettled"[\s\S]*gamedata\/dustSettlements/,
-  "indexer must retain per-epoch reward and rebate dust settlement evidence",
-);
-assert.match(
-  indexerSource,
-  /dailyJackpotEpochs\.has\(args\.epoch\.toString\(\)\)[\s\S]*weeklyJackpotEpochs\.has\(args\.epoch\.toString\(\)\)/,
-  "resolved epoch rows must preserve jackpot flags when award events precede EpochResolved",
+  /isSurgeJackpot[\s\S]*isGrandJackpot/,
+  "resolved epoch rows must retain jackpot flags",
 );
 assert.equal(
   requiredName(

@@ -344,8 +344,15 @@ export const HTTP_SMOKE_CHECKS = [
       if (!response.headers.get("content-type")?.includes("text/plain")) {
         throw new Error("expected text/plain");
       }
-      if (!body.includes("Sitemap:") || !body.includes("/sitemap.xml")) {
-        throw new Error("robots.txt is missing sitemap reference");
+      const allowIndexing = process.env.LORE_ALLOW_PUBLIC_INDEXING === "1";
+      const hasSitemap = body.includes("Sitemap:") && body.includes("/sitemap.xml");
+      const hasFailClosedDisallow = /Disallow:\s*\//i.test(body);
+      if (allowIndexing ? !hasSitemap : !hasFailClosedDisallow && !hasSitemap) {
+        throw new Error(
+          allowIndexing
+            ? "robots.txt is missing sitemap reference"
+            : "robots.txt must fail closed with Disallow: / or declare Sitemap",
+        );
       }
       if (body.includes("ReferenceError") || body.includes("Internal Server Error")) {
         throw new Error("robots.txt contains server error markers");
@@ -359,7 +366,7 @@ export const HTTP_SMOKE_CHECKS = [
       if (!response.headers.get("content-type")?.includes("application/xml")) {
         throw new Error("expected application/xml");
       }
-      for (const path of ["/jackpot-win", "/privacy", "/terms"]) {
+      for (const path of ["/faq", "/whitepaper", "/leaderboards", "/privacy", "/terms"]) {
         if (!body.includes(path)) {
           throw new Error(`sitemap missing path: ${path}`);
         }

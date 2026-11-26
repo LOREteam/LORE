@@ -823,6 +823,33 @@ async function main() {
       installSmokePageObservers({ page: chartPage, pageErrorSource: "pool-chart-freshness", pageErrors });
       let updatedPool = false;
       let liveStateRequests = 0;
+      const buildChartPayload = (poolWei) =>
+        JSON.stringify({
+          currentEpoch: chartEpoch,
+          epochEndTime: String(Math.floor(Date.now() / 1000) + 3600),
+          jackpotInfo: ["0", "0", "0", "0", "0", "0", "0", "0"],
+          rolloverPool: "0",
+          currentEpochData: [poolWei, "0", "0", false, false, false],
+          tileData: { pools: [poolWei, ...Array(24).fill("0")], users: Array(25).fill("0") },
+          tileUserCounts: Array(25).fill(0),
+          indexedTilePools: [poolWei, ...Array(24).fill("0")],
+          epochDuration: "60",
+          pendingEpochDuration: null,
+          pendingEpochDurationEta: null,
+          pendingEpochDurationEffectiveFromEpoch: null,
+          fetchedAt: Date.now(),
+        });
+      await chartPage.route("**/api/live-stream", (route) => {
+        liveStateRequests += 1;
+        const poolWei = updatedPool ? "20000000000000000000" : "10000000000000000000";
+        const body = `retry: 1200\nevent: live-state\ndata: ${buildChartPayload(poolWei)}\n\n`;
+        return route.fulfill({
+          status: 200,
+          contentType: "text/event-stream; charset=utf-8",
+          headers: { "cache-control": "no-store" },
+          body,
+        });
+      });
       await chartPage.route("**/api/live-state", (route) => {
         liveStateRequests += 1;
         const poolWei = updatedPool ? "20000000000000000000" : "10000000000000000000";
@@ -830,21 +857,7 @@ async function main() {
           status: 200,
           contentType: "application/json",
           headers: { "cache-control": "no-store" },
-          body: JSON.stringify({
-            currentEpoch: chartEpoch,
-            epochEndTime: String(Math.floor(Date.now() / 1000) + 3600),
-            jackpotInfo: ["0", "0", "0", "0", "0", "0", "0", "0"],
-            rolloverPool: "0",
-            currentEpochData: [poolWei, "0", "0", false, false, false],
-            tileData: { pools: [poolWei, ...Array(24).fill("0")], users: Array(25).fill("0") },
-            tileUserCounts: Array(25).fill(0),
-            indexedTilePools: [poolWei, ...Array(24).fill("0")],
-            epochDuration: "60",
-            pendingEpochDuration: null,
-            pendingEpochDurationEta: null,
-            pendingEpochDurationEffectiveFromEpoch: null,
-            fetchedAt: Date.now(),
-          }),
+          body: buildChartPayload(poolWei),
         });
       });
       await ensureLandingPage(chartPage, smokeOptions);

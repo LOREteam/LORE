@@ -448,7 +448,7 @@ export const ManualBetPanel = React.memo(function ManualBetPanel({
             type="button"
             disabled={betInputDisabled}
             onClick={() => setBetAmount(scaleManualBetAmount(betAmount, 0.5))}
-            className="h-8 rounded-md border border-white/10 bg-white/4 text-[10px] font-black uppercase tracking-wider text-slate-300 transition hover:border-violet-400/35 hover:bg-violet-500/12 hover:text-white disabled:pointer-events-none disabled:opacity-40"
+            className="h-11 min-[900px]:h-8 rounded-md border border-white/10 bg-white/4 text-[10px] font-black uppercase tracking-wider text-slate-300 transition hover:border-violet-400/35 hover:bg-violet-500/12 hover:text-white disabled:pointer-events-none disabled:opacity-40"
           >
             0.5&times;
           </button>
@@ -456,7 +456,7 @@ export const ManualBetPanel = React.memo(function ManualBetPanel({
             type="button"
             disabled={betInputDisabled}
             onClick={() => setBetAmount(scaleManualBetAmount(betAmount, 2))}
-            className="h-8 rounded-md border border-white/10 bg-white/4 text-[10px] font-black uppercase tracking-wider text-slate-300 transition hover:border-violet-400/35 hover:bg-violet-500/12 hover:text-white disabled:pointer-events-none disabled:opacity-40"
+            className="h-11 min-[900px]:h-8 rounded-md border border-white/10 bg-white/4 text-[10px] font-black uppercase tracking-wider text-slate-300 transition hover:border-violet-400/35 hover:bg-violet-500/12 hover:text-white disabled:pointer-events-none disabled:opacity-40"
           >
             2&times;
           </button>
@@ -467,7 +467,7 @@ export const ManualBetPanel = React.memo(function ManualBetPanel({
               disabled={betInputDisabled}
               onClick={() => setBetAmount(preset)}
               className={cn(
-                "lore-nums h-8 rounded-md border text-[10px] font-black transition disabled:pointer-events-none disabled:opacity-40",
+                "lore-nums h-11 min-[900px]:h-8 rounded-md border text-[10px] font-black transition disabled:pointer-events-none disabled:opacity-40",
                 betAmount === preset
                   ? "border-emerald-400/45 bg-emerald-500/14 text-emerald-200"
                   : "border-white/10 bg-white/4 text-slate-300 hover:border-emerald-400/30 hover:bg-emerald-500/10 hover:text-white",
