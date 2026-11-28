@@ -5,7 +5,7 @@
   "contractAddress": "0x04ea2a646699ca02dfc87bf3aece1900687b0ee0",
   "deployBlock": "33890447",
   "deploymentTransactionHash": "0x1fe77e798112bf348ab0482d453aa89d931668d1f7564b47ad7fcb66aa1cf11e",
-  "sourceArtifactGitSha": "d717bc70a806bf3ca28e3e946335cafce13e145d",
+  "sourceArtifactGitSha": "d289dd6ab0535b6edb0539a16cf68b5be1e68cab",
   "compilationManifestSha256": "f7f8f79ed6ad9742c5fe1422d2a7b2625e31a07b6760b4c6db338ee1c753fba6",
   "sourceSha256": "920c037bed33c00844ce6f95e44585bc43946aba13d843913dbc72a7cdde3ec0",
   "abiSha256": "70a4fc18fca0d2504511e92979ee2a57e6c1d4cf976d4b9c09e4ef5cc4c05a0c",
