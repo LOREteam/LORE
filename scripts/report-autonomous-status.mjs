@@ -90,19 +90,19 @@ const AUTONOMOUS_STATUS_POLICY = [
   { id: "security-followup", label: "security follow-up", script: "proof:security-followup:summary", ok: [0] },
   { id: "collector-redaction", label: "proof collector redaction", script: "proof:collector-redaction:summary", ok: [0] },
   { id: "wallet-runtime", label: "wallet runtime logic", script: "test:logic:summary", ok: [0] },
-  { id: "v10-invariants", label: "V10 invariants", script: "test:contract:v10:summary", ok: [0] },
+  { id: "v11-invariants", label: "V11 invariants", script: "test:contract:v11:summary", ok: [0] },
   { id: "abi-indexer-storage", label: "ABI/indexer storage", script: "test:indexer-storage:summary", ok: [0] },
-  { id: "v10-deployed", label: "V10 deployed identity", script: "proof:contract-deployed:v10:summary", ok: [0, 1] },
+  { id: "v11-manifest", label: "V11 Sepolia manifest", script: "proof:contract-deployed:v11:sepolia-manifest:summary", ok: [0, 1] },
   { id: "signoff", label: "contract / funds sign-off strict", script: "proof:signoff:strict:summary", ok: [0, 1] },
   { id: "chain", label: "chain reconciliation strict", script: "proof:chain:strict:summary", ok: [0, 1] },
   { id: "host", label: "production host strict", script: "proof:host:strict:summary", ok: [0, 1] },
   { id: "soak", label: "testnet soak", script: "soak:testnet:status:compact", ok: [0] },
   { id: "pending-nonce", label: "pending nonce dry-run", script: "soak:testnet:clear-pending:summary", ok: [0] },
-  { id: "v10-preview", label: "V10 dry-run preview", script: "preview:canary:v10:dry-run:summary", ok: [0, 1] },
-  { id: "v10-authorization-preview", label: "V10 authorization-ready preview", script: "preview:canary:v10:authorization-ready:summary", ok: [0, 1] },
+  { id: "v10-preview", label: "Canary dry-run preview", script: "preview:canary:dry-run:summary", ok: [0, 1] },
+  { id: "v10-authorization-preview", label: "Canary authorization-ready preview", script: "preview:canary:authorization-ready:summary", ok: [0, 1] },
   { id: "cleanup", label: "workspace cleanup dry-run", script: "cleanup:workspace:dry-run:summary", ok: [0] },
   { id: "qa", label: "wallet / UX QA strict", script: "proof:qa:strict:summary", ok: [0, 1] },
-  { id: "v10-canary", label: "V10 canary matrix", script: "proof:testnet:canary:v10:summary", ok: [0, 1] },
+  { id: "v10-canary", label: "V11 canary matrix", script: "proof:testnet:canary:matrix:summary", ok: [0, 1] },
   { id: "launch", label: "full launch proof strict", script: "proof:launch:strict:summary", ok: [0, 1] },
   { id: "runtime-monitor", label: "runtime monitor config", script: "monitor:runtime:summary", ok: [0, 1] },
   { id: "indexer", label: "indexer strict", script: "proof:indexer:strict:summary", ok: [0, 1] },
@@ -373,10 +373,10 @@ function summarizeV10Deployed(output) {
   try {
     const parsed = parseJsonObject(output);
     return clamp(
-      `status=${jsonStatus(parsed.status)}, network=${safeTokenList([parsed.network])}, chainId=${integerField(parsed.chainId)}, manifestMatches=${parsed.manifestMatches === true}, runtimeBytes=${integerField(parsed.runtimeBytes)}, expectedRuntimeBytes=${integerField(parsed.expectedRuntimeBytes)}, runtimeBytecode=${parsed.runtimeBytecode === true}, runtimeExecutable=${parsed.runtimeExecutable === true}, metadataOnlyMismatch=${parsed.metadataOnlyMismatch === true}, transactionSent=${parsed.transactionSent === true}, assertionFailures=${integerField(parsed.assertionFailures)}`,
+      `status=${jsonStatus(parsed.status)}, target=${safeTokenList([parsed.target])}, chainId=${integerField(parsed.chainId)}, epochBound=${parsed.epochBoundBetsRequired === true}, transactionSent=${parsed.transactionSent === true}`,
     );
   } catch {
-    return "status=fail issue=invalid-v10-deployed-json";
+    return "status=fail issue=invalid-v11-manifest-json";
   }
 }
 
@@ -411,7 +411,7 @@ function summarizeWalletRuntimeLogic(output) {
   try {
     const parsed = parseJsonObject(output);
     return clamp(
-      `status=${parsed.status === "pass" ? "pass" : "fail"}, businessLogic=${parsed.businessLogic === true}, localProof=${parsed.localProof === true}, apiBoundaryProof=${parsed.apiBoundaryProof === true}, walletTxStateMachineProof=${parsed.walletTxStateMachineProof === true}, walletClaimStateMachineProof=${parsed.walletClaimStateMachineProof === true}, authBoundaryProof=${parsed.authBoundaryProof === true}, replicaRateLimitBoundaryProof=${parsed.replicaRateLimitBoundaryProof === true}, browserBaselineCompactPerformance=${parsed.browserBaselineCompactPerformance === true}, jsonNoStoreRoutes=${parsed.jsonNoStoreRoutes === true}, sessionVaryCookie=${parsed.sessionVaryCookie === true}, boundedJsonRoutes=${parsed.boundedJsonRoutes === true}, rateLimitNoStore=${parsed.rateLimitNoStore === true}, routeErrorRedaction=${parsed.routeErrorRedaction === true}, depositsRecoveryGlobalBound=${parsed.depositsRecoveryGlobalBound === true}, miningPendingRecoveryScoped=${parsed.miningPendingRecoveryScoped === true}, miningReceiptRevertExplicit=${parsed.miningReceiptRevertExplicit === true}, walletHashlessNonceRecovery=${parsed.walletHashlessNonceRecovery === true}, manualMinePendingAmbiguousSafe=${parsed.manualMinePendingAmbiguousSafe === true}, approvalDuplicateSendSafe=${parsed.approvalDuplicateSendSafe === true}, autoMinerNonceRecoverySafe=${parsed.autoMinerNonceRecoverySafe === true}, autoMinerRpcReconnectSafe=${parsed.autoMinerRpcReconnectSafe === true}, rewardClaimStateSafe=${parsed.rewardClaimStateSafe === true}, safetyPoolClaimStateSafe=${parsed.safetyPoolClaimStateSafe === true}, resolverClaimStateSafe=${parsed.resolverClaimStateSafe === true}, authTrustedOriginFailClosed=${parsed.authTrustedOriginFailClosed === true}, authReplayNonceBoundary=${parsed.authReplayNonceBoundary === true}, authCanonicalNonceBoundary=${parsed.authCanonicalNonceBoundary === true}, authSessionCookieBoundary=${parsed.authSessionCookieBoundary === true}, sharedRateLimitRetryAfterBound=${parsed.sharedRateLimitRetryAfterBound === true}, externalRateLimitPublicEndpoint=${parsed.externalRateLimitPublicEndpoint === true}, externalRateLimitResponseBound=${parsed.externalRateLimitResponseBound === true}, externalSharedLockCanonical=${parsed.externalSharedLockCanonical === true}, replicaRateLimitStrictConfig=${parsed.replicaRateLimitStrictConfig === true}, expectedWarnings=${integerField(parsed.expectedWarnings)}, assertionFailures=${integerField(parsed.assertionFailures)}, timedOut=${parsed.timedOut === true}, durationMs=${integerField(parsed.durationMs)}, childExitCode=${optionalIntegerField(parsed.childExitCode)}`,
+      `status=${parsed.status === "pass" ? "pass" : "fail"}, businessLogic=${parsed.businessLogic === true}, localProof=${parsed.localProof === true}, apiBoundaryProof=${parsed.apiBoundaryProof === true}, walletTxStateMachineProof=${parsed.walletTxStateMachineProof === true}, walletClaimStateMachineProof=${parsed.walletClaimStateMachineProof === true}, authBoundaryProof=${parsed.authBoundaryProof === true}, replicaRateLimitBoundaryProof=${parsed.replicaRateLimitBoundaryProof === true}, browserBaselineCompactPerformance=${parsed.browserBaselineCompactPerformance === true}, jsonNoStoreRoutes=${parsed.jsonNoStoreRoutes === true}, sessionVaryCookie=${parsed.sessionVaryCookie === true}, boundedJsonRoutes=${parsed.boundedJsonRoutes === true}, rateLimitNoStore=${parsed.rateLimitNoStore === true}, routeErrorRedaction=${parsed.routeErrorRedaction === true}, depositsRecoveryGlobalBound=${parsed.depositsRecoveryGlobalBound === true}, miningPendingRecoveryScoped=${parsed.miningPendingRecoveryScoped === true}, miningReceiptRevertExplicit=${parsed.miningReceiptRevertExplicit === true}, walletHashlessNonceRecovery=${parsed.walletHashlessNonceRecovery === true}, manualMinePendingAmbiguousSafe=${parsed.manualMinePendingAmbiguousSafe === true}, approvalDuplicateSendSafe=${parsed.approvalDuplicateSendSafe === true}, autoMinerNonceRecoverySafe=${parsed.autoMinerNonceRecoverySafe === true}, autoMinerRpcReconnectSafe=${parsed.autoMinerRpcReconnectSafe === true}, rewardClaimStateSafe=${parsed.rewardClaimStateSafe === true}, resolverClaimStateSafe=${parsed.resolverClaimStateSafe === true}, authTrustedOriginFailClosed=${parsed.authTrustedOriginFailClosed === true}, authReplayNonceBoundary=${parsed.authReplayNonceBoundary === true}, authCanonicalNonceBoundary=${parsed.authCanonicalNonceBoundary === true}, authSessionCookieBoundary=${parsed.authSessionCookieBoundary === true}, sharedRateLimitRetryAfterBound=${parsed.sharedRateLimitRetryAfterBound === true}, externalRateLimitPublicEndpoint=${parsed.externalRateLimitPublicEndpoint === true}, externalRateLimitResponseBound=${parsed.externalRateLimitResponseBound === true}, externalSharedLockCanonical=${parsed.externalSharedLockCanonical === true}, replicaRateLimitStrictConfig=${parsed.replicaRateLimitStrictConfig === true}, expectedWarnings=${integerField(parsed.expectedWarnings)}, assertionFailures=${integerField(parsed.assertionFailures)}, timedOut=${parsed.timedOut === true}, durationMs=${integerField(parsed.durationMs)}, childExitCode=${optionalIntegerField(parsed.childExitCode)}`,
       4_096,
     );
   } catch {
@@ -419,15 +419,15 @@ function summarizeWalletRuntimeLogic(output) {
   }
 }
 
-function summarizeV10Invariants(output) {
+function summarizeV11Invariants(output) {
   try {
     const parsed = parseJsonObject(output);
     return clamp(
-      `status=${parsed.status === "pass" ? "pass" : "fail"}, suite=${safeStatusTokenList([parsed.invariantSuite])}, runtimeBytes=${integerField(parsed.runtimeBytes)}, selectors=${integerField(parsed.functionSelectors)}, guarded=${integerField(parsed.guardedLocalMutationEntrypoints)}, accountingCases=${integerField(parsed.fullRangeAccountingCases)}, proportionalCases=${integerField(parsed.fullRangeProportionalCases)}, assertionFailures=${integerField(parsed.assertionFailures)}, protocolFeeFlushCases=${integerField(parsed.protocolFeeFlushModelCases)}, protocolFeeFlushEntrypointCases=${integerField(parsed.protocolFeeFlushEntrypointCases)}, duplicateBatchCases=${integerField(parsed.duplicateBatchModelCases)}, tokenTransferRollbackCases=${integerField(parsed.tokenTransferRollbackCases)}, batchTransferRollbackCases=${integerField(parsed.batchTransferRollbackCases)}, dustTransferRollbackCases=${integerField(parsed.dustTransferRollbackCases)}, timelockBoundaryCases=${integerField(parsed.timelockBoundaryCases)}, dustBoundaryCases=${integerField(parsed.dustBoundaryCases)}, packedBoundaryCases=${integerField(parsed.packedBoundaryCases)}`,
+      `status=${parsed.status === "pass" ? "pass" : "fail"}, contract=${safeStatusTokenList([parsed.contract])}, runtimeBytes=${integerField(parsed.runtimeBytes)}, eip170Limit=${integerField(parsed.eip170Limit)}, extraInvariants=${parsed.extraInvariants === true}, assertionFailures=${integerField(parsed.assertionFailures)}`,
       2_048,
     );
   } catch {
-    return "status=fail issue=invalid-v10-invariants-json";
+    return "status=fail issue=invalid-v11-invariants-json";
   }
 }
 
@@ -435,7 +435,7 @@ function summarizeAbiIndexerStorage(output) {
   try {
     const parsed = parseJsonObject(output);
     return clamp(
-      `status=${parsed.status === "pass" ? "pass" : "fail"}, categories=${integerField(parsed.categories)}, financialEventCategories=${safeStatusTokenList(parsed.financialEventCategories)}, depositScopeIsolation=${parsed.depositScopeIsolation === true}, idempotentDepositUpsert=${parsed.idempotentDepositUpsert === true}, resolverRewardScopeIsolation=${parsed.resolverRewardScopeIsolation === true}, idempotentResolverRewardUpsert=${parsed.idempotentResolverRewardUpsert === true}, dustSettlementScopeIsolation=${parsed.dustSettlementScopeIsolation === true}, idempotentDustSettlementUpsert=${parsed.idempotentDustSettlementUpsert === true}, singleRebateClaimParity=${parsed.singleRebateClaimParity === true}, epochScopeIsolation=${parsed.epochScopeIsolation === true}, idempotentEpochUpsert=${parsed.idempotentEpochUpsert === true}, jackpotScopeIsolation=${parsed.jackpotScopeIsolation === true}, idempotentJackpotUpsert=${parsed.idempotentJackpotUpsert === true}, rewardClaimScopeIsolation=${parsed.rewardClaimScopeIsolation === true}, idempotentRewardClaimUpsert=${parsed.idempotentRewardClaimUpsert === true}, batchClaimKindParity=${parsed.batchClaimKindParity === true}, dustSettlementKindParity=${parsed.dustSettlementKindParity === true}, sameBlockEventOrdering=${parsed.sameBlockEventOrdering === true}, staleEventReplayIgnored=${parsed.staleEventReplayIgnored === true}, staleEpochReplayIgnored=${parsed.staleEpochReplayIgnored === true}, staleFinancialReplayIgnored=${parsed.staleFinancialReplayIgnored === true}, normalizedEventIdRequiresTxLog=${parsed.normalizedEventIdRequiresTxLog === true}, partialRpcLogFallback=${parsed.partialRpcLogFallback === true}, malformedPayloadFallback=${parsed.malformedPayloadFallback === true}, boundedEventStorage=${parsed.boundedEventStorage === true}, limitedEventReads=${parsed.limitedEventReads === true}, legacyRead=${parsed.legacyRead === true}, pagination=${parsed.pagination === true}, tileUserCounts=${parsed.tileUserCounts === true}, chainScopeIsolation=${parsed.chainScopeIsolation === true}, scopeIsolation=${parsed.scopeIsolation === true}, categoryIdIsolation=${parsed.categoryIdIsolation === true}, normalizedEventScopeIsolation=${parsed.normalizedEventScopeIsolation === true}, protocolFeeScopeIsolation=${parsed.protocolFeeScopeIsolation === true}, idempotentUpsert=${parsed.idempotentUpsert === true}, idempotentBetUpsert=${parsed.idempotentBetUpsert === true}, idempotentProtocolFeeUpsert=${parsed.idempotentProtocolFeeUpsert === true}, assertionFailures=${integerField(parsed.assertionFailures)}`,
+      `status=${parsed.status === "pass" ? "pass" : "fail"}, categories=${integerField(parsed.categories)}, financialEventCategories=${safeStatusTokenList(parsed.financialEventCategories)}, depositScopeIsolation=${parsed.depositScopeIsolation === true}, idempotentDepositUpsert=${parsed.idempotentDepositUpsert === true}, resolverRewardScopeIsolation=${parsed.resolverRewardScopeIsolation === true}, idempotentResolverRewardUpsert=${parsed.idempotentResolverRewardUpsert === true}, dustSettlementScopeIsolation=${parsed.dustSettlementScopeIsolation === true}, idempotentDustSettlementUpsert=${parsed.idempotentDustSettlementUpsert === true}, epochScopeIsolation=${parsed.epochScopeIsolation === true}, idempotentEpochUpsert=${parsed.idempotentEpochUpsert === true}, jackpotScopeIsolation=${parsed.jackpotScopeIsolation === true}, idempotentJackpotUpsert=${parsed.idempotentJackpotUpsert === true}, rewardClaimScopeIsolation=${parsed.rewardClaimScopeIsolation === true}, idempotentRewardClaimUpsert=${parsed.idempotentRewardClaimUpsert === true}, batchClaimKindParity=${parsed.batchClaimKindParity === true}, dustSettlementKindParity=${parsed.dustSettlementKindParity === true}, sameBlockEventOrdering=${parsed.sameBlockEventOrdering === true}, staleEventReplayIgnored=${parsed.staleEventReplayIgnored === true}, staleEpochReplayIgnored=${parsed.staleEpochReplayIgnored === true}, staleFinancialReplayIgnored=${parsed.staleFinancialReplayIgnored === true}, normalizedEventIdRequiresTxLog=${parsed.normalizedEventIdRequiresTxLog === true}, partialRpcLogFallback=${parsed.partialRpcLogFallback === true}, malformedPayloadFallback=${parsed.malformedPayloadFallback === true}, boundedEventStorage=${parsed.boundedEventStorage === true}, limitedEventReads=${parsed.limitedEventReads === true}, legacyRead=${parsed.legacyRead === true}, pagination=${parsed.pagination === true}, tileUserCounts=${parsed.tileUserCounts === true}, chainScopeIsolation=${parsed.chainScopeIsolation === true}, scopeIsolation=${parsed.scopeIsolation === true}, categoryIdIsolation=${parsed.categoryIdIsolation === true}, normalizedEventScopeIsolation=${parsed.normalizedEventScopeIsolation === true}, protocolFeeScopeIsolation=${parsed.protocolFeeScopeIsolation === true}, idempotentUpsert=${parsed.idempotentUpsert === true}, idempotentBetUpsert=${parsed.idempotentBetUpsert === true}, idempotentProtocolFeeUpsert=${parsed.idempotentProtocolFeeUpsert === true}, assertionFailures=${integerField(parsed.assertionFailures)}`,
       4_096,
     );
   } catch {
@@ -610,7 +610,7 @@ export function summarizeAutonomousStatusCheck(check, output) {
   if (check.id === "security-followup") return summarizeSecurityFollowup(output);
   if (check.id === "collector-redaction") return summarizeCollectorRedaction(output);
   if (check.id === "wallet-runtime") return summarizeWalletRuntimeLogic(output);
-  if (check.id === "v10-invariants") return summarizeV10Invariants(output);
+  if (check.id === "v11-invariants") return summarizeV11Invariants(output);
   if (check.id === "abi-indexer-storage") return summarizeAbiIndexerStorage(output);
   if (check.id === "signoff" || check.id === "host") return summarizeProofManifest(output);
   if (check.id === "chain") return summarizeChain(output);
@@ -620,7 +620,7 @@ export function summarizeAutonomousStatusCheck(check, output) {
   if (check.id === "cleanup") return summarizeCleanup(output);
   if (check.id === "qa") return summarizeQa(output);
   if (check.id === "v10-canary") return summarizeV10Canary(output);
-  if (check.id === "v10-deployed") return summarizeV10Deployed(output);
+  if (check.id === "v11-manifest") return summarizeV10Deployed(output);
   if (check.id === "launch") return summarizeLaunch(output);
   if (check.id === "runtime-monitor") return summarizeRuntimeMonitor(output);
   if (check.id === "indexer") return summarizeIndexer(output);

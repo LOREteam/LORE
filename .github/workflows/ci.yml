@@ -68,11 +68,11 @@ jobs:
       - name: P1 performance harness self-test
         run: npm run perf:p1:self-test
 
-      - name: Contract invariants (V10)
-        run: npm run test:contract:v10
+      - name: Contract invariants (V11)
+        run: npm run test:contract:v11
 
-      - name: Contract compilation provenance (V10)
-        run: npm run proof:contract-compile:v10
+      - name: Contract compilation provenance (V11)
+        run: npm run proof:contract-compile:v11
 
       - name: Indexer storage tests
         run: npm run test:indexer-storage:summary
@@ -106,7 +106,7 @@ jobs:
         with:
           name: contract-compilation-provenance
           path: |
-            .tmp/contract-compilation-provenance-v10.json
+            .tmp/contract-compilation-provenance-v11.json
           if-no-files-found: error
           retention-days: 7
           include-hidden-files: true
@@ -162,11 +162,11 @@ jobs:
       - name: P1 performance harness self-test
         run: npm run perf:p1:self-test
 
-      - name: Contract invariants (V10)
-        run: npm run test:contract:v10:summary
+      - name: Contract invariants (V11)
+        run: npm run test:contract:v11:summary
 
-      - name: Contract compilation provenance (V10)
-        run: npm run proof:contract-compile:v10:summary
+      - name: Contract compilation provenance (V11)
+        run: npm run proof:contract-compile:v11:summary
 
       - name: Indexer storage tests
         run: npm run test:indexer-storage:summary
@@ -186,7 +186,7 @@ jobs:
         with:
           name: contract-compilation-provenance-windows
           path: |
-            .tmp/contract-compilation-provenance-v10.json
+            .tmp/contract-compilation-provenance-v11.json
           if-no-files-found: error
           retention-days: 7
           include-hidden-files: true

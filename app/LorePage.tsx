@@ -117,7 +117,10 @@ async function getInitialRecentWins() {
     return snapshot.wins;
   }
 
-  const payload = await withTimeout(getRecentWinsPayloadForRender(), PAGE_RECENT_WINS_RENDER_WAIT_MS);
+  const payload = await withTimeout(
+    getRecentWinsPayloadForRender().catch(() => null),
+    PAGE_RECENT_WINS_RENDER_WAIT_MS,
+  );
   if (payload) {
     saveRecentWinsSnapshot(payload);
     return payload.wins;

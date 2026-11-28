@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
 import { getPreviewAgeMs } from "./preview-freshness.mjs";
-import { verifyV10SepoliaDeploymentManifest } from "./verify-v10-sepolia-deployment-manifest.mjs";
+import { verifyV11SepoliaDeploymentManifest } from "./verify-v11-sepolia-deployment-manifest.mjs";
 import { captureV10PreviewRepositoryState } from "./v10-preview-repository-state.mjs";
 import {
   consentEnvelopeSha256,
@@ -217,7 +217,7 @@ function runStrictDryRunAnalyzer(logBinding) {
   const result = spawnSync(process.execPath, [
     ANALYZER_SCRIPT,
     logBinding.path,
-    "--profile=v10-matrix",
+    "--profile=v11-matrix",
     "--preview-dry-run",
     "--summary-only",
     "--require-epoch-bound",
@@ -283,7 +283,7 @@ function runStrictDryRunAnalyzer(logBinding) {
 
 const REQUIRED_SECTION_TITLES = [
   "Overall Status",
-  "Read-Only Planner",
+  "Read-Only Manifest Check",
   "Pending Nonce Dry-Run",
   "V10 Matrix Dry-Run",
   "Dry-Run Proof Analysis",
@@ -479,9 +479,9 @@ function validatePreview() {
   const markdown = previewBinding.text;
   const markdownStructure = assertRequiredSectionOrder(markdown);
   const visibleMarkdown = markdownStructure.visibleLines.map((line) => line.text).join("\n");
-  const deploymentManifest = verifyV10SepoliaDeploymentManifest({
+  const deploymentManifest = verifyV11SepoliaDeploymentManifest({
     projectRoot: PROJECT_ROOT,
-    verifyGitArtifact: true,
+    verifyGitArtifact: requireFreshAuthorization,
   });
   const previewSha256 = createHash("sha256").update(markdown, "utf8").digest("hex");
   const updatedAtLines = markdownStructure.visibleLines.filter((line) => line.text.startsWith("Last updated:"));
@@ -583,7 +583,7 @@ function validatePreview() {
     throw new Error("V10 dry-run Preview overall consent bindings do not match its envelope");
   }
 
-  const planner = section(markdown, "Read-Only Planner");
+  const planner = section(markdown, "Read-Only Manifest Check");
   requireBullet(planner, "exit", "0");
   requireBullet(planner, "mode", "read-only");
   requireBullet(planner, "network", "sepolia");

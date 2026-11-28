@@ -31,7 +31,7 @@ const REQUIRED_TABLES = [
   "scoped_protocol_fee_flushes",
   "scoped_indexer_events",
 ];
-const REQUIRED_CHAIN_COMPARISONS = ["jackpot", "deposits", "rewards", "rebates", "latestEpochs"];
+const REQUIRED_CHAIN_COMPARISONS = ["jackpot", "deposits", "rewards", "latestEpochs"];
 const indexerLaunchGates = ["G7"];
 const indexerLaunchGateGroups = "indexer=1";
 const TEMPLATE_VALUE_RE = /REPLACE_|<REDACTED>|TODO|TBD/i;

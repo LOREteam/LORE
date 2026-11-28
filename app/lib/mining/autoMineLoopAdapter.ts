@@ -221,12 +221,13 @@ export function createAutoMineLoopAdapter({
       refreshSession,
       roundIndex,
     }) {
+      const targetEpoch = command.epochNeedsResolve ? command.liveEpoch + 1n : command.liveEpoch;
       const result = await executeAutoMineBetLoop({
         actorAddress,
         autoMineActive,
         betPendingGraceMs,
         betPendingStaleMs,
-        currentEpoch: command.liveEpoch,
+        currentEpoch: targetEpoch,
         currentRoundIndex: roundIndex,
         forceReplacePendingNonceGap,
         getBumpedFees,

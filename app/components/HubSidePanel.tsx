@@ -57,6 +57,9 @@ interface HubSidePanelProps {
   isAutoMining: boolean;
   manualBetForm: ManualBetFormState;
   handleManualMineWithGuard: (betAmountStr: string) => Promise<void>;
+  handleReinvestWithGuard?: (betAmountStr: string) => Promise<void>;
+  isReinvesting?: boolean;
+  unclaimedRewardCount?: number;
   onQuickPickTiles: (tileIds: number[]) => void;
   autoMinePhase: AutoMinePhase;
   autoMineProgress: string | null;
@@ -88,6 +91,9 @@ export const HubSidePanel = React.memo(function HubSidePanel({
   isAutoMining,
   manualBetForm,
   handleManualMineWithGuard,
+  handleReinvestWithGuard,
+  isReinvesting = false,
+  unclaimedRewardCount = 0,
   onQuickPickTiles,
   autoMinePhase,
   autoMineProgress,
@@ -117,6 +123,15 @@ export const HubSidePanel = React.memo(function HubSidePanel({
       actionInFlightRef.current = false;
     }
   }, [handleManualMineWithGuard]);
+  const handleReinvestAction = React.useCallback(async (betAmount: string) => {
+    if (!handleReinvestWithGuard || actionInFlightRef.current) return;
+    actionInFlightRef.current = true;
+    try {
+      await handleReinvestWithGuard(betAmount);
+    } finally {
+      actionInFlightRef.current = false;
+    }
+  }, [handleReinvestWithGuard]);
   const handleAutoAction = React.useCallback(async (betSize: string, targets: number, cycles: number) => {
     if (actionInFlightRef.current) return;
     actionInFlightRef.current = true;
@@ -154,6 +169,9 @@ export const HubSidePanel = React.memo(function HubSidePanel({
             mobileActionDocked
             manualBetForm={manualBetForm}
             onMine={handleManualAction}
+            onReinvest={handleReinvestWithGuard ? handleReinvestAction : undefined}
+            isReinvesting={isReinvesting}
+            unclaimedRewardCount={unclaimedRewardCount}
             onQuickPickTiles={onQuickPickTiles}
             onWalletSetup={handleWalletSetup}
           />

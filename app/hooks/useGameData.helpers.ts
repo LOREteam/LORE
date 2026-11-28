@@ -124,13 +124,13 @@ export function buildTileViewData(tileData: unknown, tileUserCounts: number[], u
     const poolWei = isBigIntValue(poolsArr?.[i]) ? poolsArr[i] : 0n;
     const poolDisplay = formatWeiToDisplay(poolWei, 2);
     const hasDisplayedPool = isPositiveDisplayAmount(poolDisplay);
+    const hasActiveStake = poolWei > 0n || hasDisplayedPool || hasMyBet;
     const indexedUsers = tileUserCounts[i] ?? 0;
     const liveUsers = parseChainSafeInteger(liveUsersArr?.[i]) ?? 0;
-    const users = hasDisplayedPool
+    const users = hasActiveStake
       ? Math.max(
           indexedUsers,
           liveUsers,
-          hasMyBet ? 1 : 0,
           1,
         )
       : 0;

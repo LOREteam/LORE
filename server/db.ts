@@ -187,6 +187,8 @@ function bootstrapSchema() {
       user TEXT NOT NULL,
       reward TEXT NOT NULL,
       reward_num REAL NOT NULL,
+      win_amount TEXT,
+      near_miss_amount TEXT,
       tx_hash TEXT NOT NULL,
       block_number INTEGER NOT NULL
     );
@@ -201,6 +203,8 @@ function bootstrapSchema() {
       user TEXT NOT NULL,
       reward TEXT NOT NULL,
       reward_num REAL NOT NULL,
+      win_amount TEXT,
+      near_miss_amount TEXT,
       tx_hash TEXT NOT NULL,
       block_number INTEGER NOT NULL,
       PRIMARY KEY(scope, id)
@@ -217,7 +221,7 @@ function bootstrapSchema() {
       event_id TEXT NOT NULL,
       user TEXT NOT NULL,
       activity_type TEXT NOT NULL CHECK(activity_type IN (
-        'bet', 'reward_claim', 'reward_batch_claim', 'rebate_claim', 'rebate_batch_claim'
+        'bet', 'reward_claim', 'reward_batch_claim'
       )),
       epoch INTEGER,
       amount TEXT NOT NULL,
@@ -591,6 +595,15 @@ function ensureScopedJackpotColumn(column: "log_index" | "block_hash" | "finaliz
 ensureScopedJackpotColumn("log_index", "INTEGER");
 ensureScopedJackpotColumn("block_hash", "TEXT");
 ensureScopedJackpotColumn("finalized_at_block", "INTEGER");
+
+function ensureScopedRewardClaimColumn(column: "win_amount" | "near_miss_amount", definition: string) {
+  const columns = db.prepare("PRAGMA table_info(scoped_reward_claims)").all() as Array<{ name?: unknown }>;
+  if (columns.some((entry) => entry.name === column)) return;
+  db.exec(`ALTER TABLE scoped_reward_claims ADD COLUMN ${column} ${definition}`);
+}
+
+ensureScopedRewardClaimColumn("win_amount", "TEXT");
+ensureScopedRewardClaimColumn("near_miss_amount", "TEXT");
 
 if (!shutdownGlobal.__loreDbShutdownHandlersInstalled) {
   shutdownGlobal.__loreDbShutdownHandlersInstalled = true;

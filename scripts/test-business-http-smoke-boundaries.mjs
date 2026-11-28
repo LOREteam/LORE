@@ -211,12 +211,12 @@ function testLoadHttpBehaviorPolicies() {
     assert.equal(isNonLocalHttpsOrigin(value), false, value);
   }
 
-  assert.equal(LOAD_HTTP_ENDPOINTS.length, 11);
+  assert.equal(LOAD_HTTP_ENDPOINTS.length, 10);
   assert.deepEqual(
     LOAD_HTTP_ENDPOINTS.find(({ name }) => name === "global-stats"),
     { name: "global-stats", path: "/api/global-stats", weight: 6 },
   );
-  assert.equal(LOAD_HTTP_ENDPOINTS.reduce((total, endpoint) => total + endpoint.weight, 0), 106);
+  assert.equal(LOAD_HTTP_ENDPOINTS.reduce((total, endpoint) => total + endpoint.weight, 0), 103);
 
   assert.equal(
     formatLoadStatuses(new Map([["500", 1], ["200", 2], ["01", 3], [200, 4], ["9007199254740992", 5]])),

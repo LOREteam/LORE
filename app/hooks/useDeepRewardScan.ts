@@ -296,7 +296,7 @@ export function useDeepRewardScan(
           setProgress(`Checking ${scanned + epochIds.length} indexed epochs... (${found.length} found)`);
         }
 
-        const [epochResults, claimResults] = await Promise.all([
+        const [epochResults, claimResults, nearMissResults] = await Promise.all([
           publicClient.multicall({
             contracts: epochIds.map((id) => ({
               address: CONTRACT_ADDRESS, abi: GAME_ABI, functionName: "epochs" as const, args: [id],
@@ -307,6 +307,11 @@ export function useDeepRewardScan(
               address: CONTRACT_ADDRESS, abi: GAME_ABI, functionName: "rewardClaimed" as const, args: [id, address],
             })),
           }),
+          publicClient.multicall({
+            contracts: epochIds.map((id) => ({
+              address: CONTRACT_ADDRESS, abi: GAME_ABI, functionName: "nearMissClaimed" as const, args: [id, address],
+            })),
+          }),
         ]);
         if (scanAddressRef.current !== normalizedAddress) return;
 
@@ -314,7 +319,8 @@ export function useDeepRewardScan(
         epochIds.forEach((id, index) => {
           const epRes = epochResults[index]?.result as unknown as EpochTuple | undefined;
           const claimed = claimResults[index]?.result as unknown as boolean | undefined;
-          if (epRes && claimed === false && epRes[7] === true) {
+          const nearMissAlreadyClaimed = nearMissResults[index]?.result === true;
+          if (epRes && claimed === false && !nearMissAlreadyClaimed && epRes[7] === true) {
             potentialWins.push({ id, rewardPool: epRes[1], winTile: BigInt(epRes[5]) });
           }
         });

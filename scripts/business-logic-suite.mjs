@@ -29,9 +29,8 @@ import { runApiRecoveryStorageTests } from "./test-business-api-recovery-storage
 import { runApiIntegerQueryTests } from "./test-business-api-integer-queries.mjs";
 import { runApiRequestBoundaryTests } from "./test-business-api-request-boundaries.mjs";
 import * as apiRouteMatrixTestModule from "./test-api-route-matrix.ts";
-import { runContractV9SummaryBehaviorTests } from "./test-business-contract-v9-summary.mjs";
 import { runProductionRuntimeSuite } from "./test-business-production-runtime-suite.mjs";
-import { runJackpotAndRebateSecurityTests } from "./test-business-jackpot-rebate-security.mjs";
+import { runJackpotSecurityTests } from "./test-business-jackpot-rebate-security.mjs";
 import { runChatAndClientSafetyTests } from "./test-business-chat-client-safety.mjs";
 import { runReleaseEvidenceSuite } from "./test-business-release-evidence-suite.mjs";
 import { runRuntimeMetricsTests } from "./test-business-runtime-metrics.mjs";
@@ -63,15 +62,14 @@ import { runGasShadowBehaviorTests } from "./test-business-gas-shadow.mjs";
 import { runRuntimeSmokeRedactionBehaviorTests } from "./test-business-runtime-smoke-redaction.mjs";
 import { runCiSecurityBehaviorTests } from "./test-business-ci-security.mjs";
 import { runNoticeStackBehaviorTests } from "./test-business-notice-stack.mjs";
-import { runV10DeployedInputPolicyTests } from "./test-business-v10-deployed-input-policy.mjs";
-import * as v10RuntimeIdentityTestModule from "./test-v10-runtime-identity.ts";
-import { runV10SepoliaDeploymentManifestTests } from "./test-v10-sepolia-deployment-manifest.mjs";
-import { runContractV10SummaryBehaviorTests } from "./test-business-contract-v10-summary.mjs";
+import * as v11RuntimeIdentityTestModule from "./test-v11-runtime-identity.ts";
+import { runV11SepoliaDeploymentManifestTests } from "./test-v11-sepolia-deployment-manifest.mjs";
+import { runV11MainnetDeploymentManifestTests } from "./test-v11-mainnet-deployment-manifest.mjs";
 import { runBusinessCoordinatorIsolatedFixtures } from "./test-business-coordinator-isolated-fixtures.mjs";
 import { runBusinessCoordinatorBoundaryTests } from "./test-business-coordinator-boundaries.mjs";
 
-const { runV10RuntimeIdentityTests } =
-  v10RuntimeIdentityTestModule.default ?? v10RuntimeIdentityTestModule;
+const { runV11RuntimeIdentityTests } =
+  v11RuntimeIdentityTestModule.default ?? v11RuntimeIdentityTestModule;
 
 export async function runBusinessLogicSuite() {
   await runAuthAndCanaryBoundaryTests();
@@ -88,7 +86,6 @@ export async function runBusinessLogicSuite() {
   await runApiRequestBoundaryTests();
   await apiRouteMatrixTests.runBoundedJsonRouteMatrixTests();
   const depositsRecoveryProof = apiRouteMatrixTests.runDepositsRecoveryGlobalBoundTests();
-  runContractV9SummaryBehaviorTests();
   runProductionRuntimeSuite();
   runReleaseProofSuite();
   runLaunchProofGuardSuite();
@@ -96,10 +93,9 @@ export async function runBusinessLogicSuite() {
   runLaunchDocsBehaviorTests();
   runLaunchRemainingBehaviorTests();
   await runCompilerAdvisoryBehaviorTests();
-  runContractV10SummaryBehaviorTests();
-  runV10DeployedInputPolicyTests();
-  runV10SepoliaDeploymentManifestTests({ verifyGitArtifact: false });
-  await runV10RuntimeIdentityTests();
+  runV11SepoliaDeploymentManifestTests({ verifyGitArtifact: false });
+  runV11MainnetDeploymentManifestTests({ verifyGitArtifact: false });
+  await runV11RuntimeIdentityTests();
   runSummaryTimeoutTests();
   runIndexerStorageBehaviorTests();
   await runDependencyAuditBehaviorTests();
@@ -144,7 +140,7 @@ export async function runBusinessLogicSuite() {
   runIndexerNormalizationTests();
   await runChainIndexerAuditPolicyTests();
   runHostEvidencePolicyTests();
-  runJackpotAndRebateSecurityTests();
+  runJackpotSecurityTests();
 
   await runReleaseEvidenceSuite();
 
@@ -184,7 +180,6 @@ export async function runBusinessLogicSuite() {
     autoMinerNonceRecoverySafe: true,
     autoMinerRpcReconnectSafe: true,
     rewardClaimStateSafe: true,
-    safetyPoolClaimStateSafe: true,
     resolverClaimStateSafe: true,
   })}`);
   console.log("Business logic tests passed.");

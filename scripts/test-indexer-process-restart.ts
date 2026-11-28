@@ -35,15 +35,16 @@ const ZERO_ADDRESS = `0x${"00".repeat(20)}`;
 const ZERO_BLOOM = `0x${"00".repeat(256)}`;
 const MAX_CHILD_OUTPUT_BYTES = 256 * 1024;
 
-const BET_PLACED_EVENT = {
+const BATCH_BET_PLACED_EVENT = {
   anonymous: false,
   inputs: [
     { indexed: true, name: "user", type: "address" },
     { indexed: true, name: "epoch", type: "uint256" },
-    { indexed: true, name: "tileId", type: "uint256" },
-    { indexed: false, name: "amount", type: "uint256" },
+    { indexed: false, name: "tileMask", type: "uint32" },
+    { indexed: false, name: "amountPerTile", type: "uint256" },
+    { indexed: false, name: "totalAmount", type: "uint256" },
   ],
-  name: "BetPlaced",
+  name: "BatchBetPlaced",
   type: "event",
 } as const;
 
@@ -107,13 +108,13 @@ function makeBetLog(options: {
   tileId: bigint;
   canonical: boolean;
 }) {
+  const tileMask = Number(1n << (options.tileId - 1n));
   const topics = encodeEventTopics({
-    abi: [BET_PLACED_EVENT],
-    eventName: "BetPlaced",
+    abi: [BATCH_BET_PLACED_EVENT],
+    eventName: "BatchBetPlaced",
     args: {
       epoch: options.epoch,
       user: USER_ADDRESS,
-      tileId: options.tileId,
     },
   });
   return {
@@ -122,7 +123,10 @@ function makeBetLog(options: {
       ? canonicalBlockHash(options.blockNumber)
       : hashHex(`fork-block:${options.blockNumber}`),
     blockNumber: toHex(options.blockNumber),
-    data: encodeAbiParameters([{ type: "uint256" }], [10n ** 18n]),
+    data: encodeAbiParameters(
+      [{ type: "uint32" }, { type: "uint256" }, { type: "uint256" }],
+      [tileMask, 10n ** 18n, 10n ** 18n],
+    ),
     logIndex: "0x0",
     removed: false,
     topics,

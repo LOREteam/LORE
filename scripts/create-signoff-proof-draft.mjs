@@ -11,7 +11,7 @@ function refuseFinalProofOutput(outPath) {
 
 const ZERO_ADDRESS = "0x0000000000000000000000000000000000000000";
 const ZERO_TX = "0x0000000000000000000000000000000000000000000000000000000000000000";
-const CHAIN_CHECKS = ["jackpot", "safetyPool", "deposits", "rewards", "rebates", "resolve"];
+const CHAIN_CHECKS = ["jackpot", "deposits", "rewards", "resolve"];
 const MAX_SIGNOFF_LOG_BYTES = 512 * 1024;
 const MAX_SAFE_INTEGER_BIGINT = BigInt(Number.MAX_SAFE_INTEGER);
 
@@ -120,7 +120,7 @@ function requireSuccessfulMainnetEnvLog(name, text) {
 function requireChainComparisonLog(name, text) {
   const missingChecks = CHAIN_CHECKS.filter((check) => !new RegExp(`\\b${check}\\b`, "i").test(text));
   if (!/\b(?:proof:chain|direct[-\s]?chain|on[-\s]?chain|chain comparison)\b/i.test(text) || missingChecks.length > 0) {
-    throw new Error(`--${name} must contain direct-chain comparison evidence for jackpot, safetyPool, deposits, rewards, rebates, and resolve`);
+    throw new Error(`--${name} must contain direct-chain comparison evidence for jackpot, deposits, rewards, and resolve`);
   }
 }
 
@@ -155,7 +155,7 @@ const chainId = argValue("chain-id", envValue("LINEA_CHAIN_ID", "NEXT_PUBLIC_LIN
 const contractAddress = argValue("contract", envValue("NEXT_PUBLIC_CONTRACT_ADDRESS", "KEEPER_CONTRACT_ADDRESS") || ZERO_ADDRESS);
 const tokenAddress = argValue("token", envValue("NEXT_PUBLIC_LINEA_TOKEN_ADDRESS", "LINEA_TOKEN_ADDRESS") || ZERO_ADDRESS);
 const deployBlock = argValue("deploy-block", envValue("NEXT_PUBLIC_CONTRACT_DEPLOY_BLOCK", "INDEXER_START_BLOCK") || "0");
-const protectedBetsRequired = argValue("protected-bets-required", envValue("NEXT_PUBLIC_CONTRACT_REQUIRES_EPOCH_BOUND_BETS") || "false");
+const epochBoundBetsRequired = argValue("epoch-bound-bets-required", argValue("protected-bets-required", envValue("NEXT_PUBLIC_CONTRACT_REQUIRES_EPOCH_BOUND_BETS") || "false"));
 const randomnessDecision = argValue("randomness-decision", "TODO");
 const randomnessOperator = argValue("randomness-operator", "TODO: operator or signer handle");
 const randomnessSignedAt = argValue("randomness-signed-at", "TODO: ISO timestamp");
@@ -183,7 +183,7 @@ const manifest = {
     keeperMatchesPublic: Boolean(publicContract && keeperContract && publicContract.toLowerCase() === keeperContract.toLowerCase()),
     indexerStartBlockMatchesDeployBlock: Boolean(indexerStartBlock && deployBlock && indexerStartBlock === deployBlock),
     finalityBlocksPositive: isPositiveInteger(finalityBlocks),
-    protectedBetsRequired: isTruthyEnvValue(protectedBetsRequired),
+    epochBoundBetsRequired: isTruthyEnvValue(epochBoundBetsRequired),
     command: "npm.cmd run proof:mainnet -- --strict",
     evidence: envSummary,
     checkedAt: envLog ? new Date().toISOString() : "TODO: ISO timestamp",

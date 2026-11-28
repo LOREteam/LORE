@@ -400,7 +400,7 @@ function validateDepositsRecovery(result: WorkerResult) {
       assert.match(String(row.logIndex), /^\d+$/, "recovered rows need canonical log identity");
     }
   }
-  assert.equal(result.logCallCount, 1, "only one user's BetPlaced event-family scan may acquire the global recovery slot");
+  assert.equal(result.logCallCount, 1, "only one user's BatchBetPlaced event-family scan may acquire the global recovery slot");
   assert.equal(result.maxActiveLogCalls, 1, "recovery event-family RPC scans must remain sequential");
   assert.equal(result.activeLogCalls, 0, "background recovery must settle without orphan RPC calls");
   assert.ok(responseRows.slice(0, 4).every((rows) => rows.length === 0), "slow recovery must stay off the foreground path");
@@ -417,7 +417,7 @@ function assertDepositsGlobalBoundMutantRejected(tempRoot: string) {
   assert.ok(Number(mutant.logCallCount) > 1, "fault probe must admit both users' recovery scans");
   assert.throws(
     () => validateDepositsRecovery(mutant),
-    /only one user's BetPlaced event-family scan may acquire the global recovery slot/,
+    /only one user's BatchBetPlaced event-family scan may acquire the global recovery slot/,
     "per-user/unbounded recovery admission must fail the executable global-bound contract",
   );
 }

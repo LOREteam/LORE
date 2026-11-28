@@ -31,7 +31,6 @@ const CORE_STEPS = [
   { id: "jackpot-admission", file: "scripts/test-jackpot-api-admission.ts", timeoutMs: 45_000 },
   { id: "api-recovery-admission", file: "scripts/test-api-recovery-admission.ts", timeoutMs: 45_000 },
   { id: "api-recovery-provenance", file: "scripts/test-api-recovery-provenance.ts", timeoutMs: 45_000 },
-  { id: "rebate-refresh-budget", file: "scripts/test-rebate-refresh-budget.ts", timeoutMs: 45_000 },
   { id: "api-route-matrix", file: "scripts/test-api-route-matrix.ts", timeoutMs: 90_000 },
   { id: "redaction-fuzz", file: "scripts/test-redaction-fuzz.mjs", timeoutMs: 30_000 },
   { id: "data-sync-coverage", file: "scripts/test-data-sync-epoch-coverage.ts", timeoutMs: 30_000 },
@@ -70,8 +69,8 @@ const CORE_STEPS = [
 ];
 
 const EVM_STEP = {
-  id: "v10-evm-fuzz",
-  file: "scripts/test-contract-v10-evm-fuzz.mjs",
+  id: "v11-evm-invariants",
+  file: "scripts/test-contract-v11.mjs",
   timeoutMs: 240_000,
 };
 

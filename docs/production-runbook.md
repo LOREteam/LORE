@@ -17,7 +17,7 @@ npm.cmd run proof:readiness
 Collect G1-G4 before host/indexer evidence. Final signoff must prove the exact contract/env, owner Safe or multisig path, explicit acceptance of the current non-VRF randomness model, and direct chain reconciliation for jackpot, Safety Pool, rewards, rebates, deposits, and resolve.
 
 Run this section only in the intended production or controlled canary shell after the deployment secret manager has supplied the reviewed environment. Never paste private keys, keyed RPC URLs, Privy secrets, or diagnostics secrets into proof artifacts; the collectors record only redacted status/evidence.
-The final `docs/signoff-proof.json` must include concrete `contractEnv`, `contractEnv.protectedBetsRequired=true` with V10 protected bets flag evidence, `ownership.directOwnerReadEvidence`, Safe/multisig governance evidence or proof tx, `randomness.decision=accepted-risk` with operator/signer sign-off for the current non-VRF model, `chainComparison` evidence for `jackpot`, `safetyPool`, `deposits`, `rewards`, `rebates`, and `resolve`, and existing saved artifacts for every local artifact reference.
+The final `docs/signoff-proof.json` must include concrete `contractEnv`, `contractEnv.epochBoundBetsRequired=true` with epoch-bound bets flag evidence, `ownership.directOwnerReadEvidence`, Safe/multisig governance evidence or proof tx, `randomness.decision=accepted-risk` with operator/signer sign-off for the current non-VRF model, `chainComparison` evidence for `jackpot`, `deposits`, `rewards`, and `resolve`, and existing saved artifacts for every local artifact reference.
 
 ```powershell
 npm.cmd run proof:mainnet -- --strict --out=docs/mainnet-env-proof.log
@@ -191,17 +191,17 @@ npm.cmd run proof:monitoring -- --strict
 
 ## 6. Canary and final QA
 
-For V10, regenerate the full dry-run Preview before any signed action:
+For dry-run matrix verification, regenerate the full dry-run Preview before any signed action:
 
 ```powershell
-npm.cmd run preview:canary:v10:dry-run
-npm.cmd run preview:canary:v10:dry-run:summary
-npm.cmd run preview:canary:v10:authorization-ready:summary
+npm.cmd run preview:canary:dry-run
+npm.cmd run preview:canary:dry-run:summary
+npm.cmd run preview:canary:authorization-ready:summary
 ```
 
 The Preview writes `docs/v10-canary-dry-run-preview.md`, forces non-executing
-child commands, runs the V10 read-only planner, pending nonce dry-run, bounded
-V10 matrix dry-run, and strict analyzer, then leaves G10/G11 blocked until real
+child commands, runs the V11 read-only manifest check, pending nonce dry-run, bounded
+V11 matrix dry-run, and strict analyzer, then leaves G10/G11 blocked until real
 successful canary transactions exist. Treat it as the fresh consent input, not
 as canary proof. The regular summary command validates the existing Preview
 freshness within the local proof window, bounded markdown/JSONL artifact sizes,
@@ -211,13 +211,13 @@ Preview. The authorization-ready summary applies the stricter fresh-consent
 window and must pass immediately before requesting or using any bounded
 real-transaction authorization.
 
-To inspect the planner alone, run:
+To inspect the V11 deployment manifest provenance alone, run:
 
 ```powershell
-npm.cmd run plan:canary:v10:postdeploy:summary
+npm.cmd run proof:contract-deployed:v11:sepolia-manifest:summary
 ```
 
-The command is read-only, verifies V10 provenance first, keeps stdout bounded,
+The command is read-only, verifies V11 manifest and bytecode provenance first, keeps stdout bounded,
 and reports one exact next phase. If it reports a ready funded resolve,
 authorize only that resolve, wait for its receipt, and rerun the planner before
 claims or fee flush. Never reuse a pre-resolve claim plan after the state
@@ -257,7 +257,7 @@ npm.cmd run proof:qa:summary
 npm.cmd run proof:qa:strict:summary
 npm.cmd run proof:canary:summary
 npm.cmd run proof:testnet:canary:strict:summary
-npm.cmd run proof:testnet:canary:v10:summary
+npm.cmd run proof:testnet:canary:matrix:summary
 npm.cmd run db:backup:summary
 npm.cmd run db:backup:strict:summary
 npm.cmd run proof:launch:summary

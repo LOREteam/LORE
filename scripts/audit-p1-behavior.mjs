@@ -28,7 +28,7 @@ const ASSERT_METHODS = new Set([
   "strictEqual",
   "throws",
 ]);
-const ASSERT_CONSTRUCTORS = new Set(["AssertionError", "CallTracker"]);
+const ASSERT_CONSTRUCTORS = new Set(["Assert", "AssertionError", "CallTracker"]);
 const ASSERT_MODULES = new Set(["assert", "assert/strict", "node:assert", "node:assert/strict"]);
 const FS_MODULES = new Set(["fs", "node:fs"]);
 const TRANSPARENT_INSTANCE_METHODS = new Set([
@@ -1180,7 +1180,7 @@ export function auditP1Behavior({
 
 export function runSelfTest() {
   const runtimeAssertMethods = Object.entries(assert)
-    .filter(([name, value]) => typeof value === "function" && name !== "AssertionError" && name !== "CallTracker")
+    .filter(([name, value]) => typeof value === "function" && !ASSERT_CONSTRUCTORS.has(name))
     .map(([name]) => name)
     .sort();
   assert.deepEqual([...ASSERT_METHODS].sort(), runtimeAssertMethods);

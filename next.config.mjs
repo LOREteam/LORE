@@ -1,6 +1,6 @@
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { withSentryConfig } from "@sentry/nextjs";
+import { withSentryConfig } from "@sentry/nextjs/config";
 import { resolveNextDistDir } from "./scripts/next-dist-dir.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -41,14 +41,25 @@ const nextConfig = {
       ...(config.resolve.alias ?? {}),
       "@react-native-async-storage/async-storage": false,
       "@farcaster/mini-app-solana": false,
+      "@stripe/stripe-js": false,
+      "@x402/svm/exact/client": false,
+      // Optional Tempo payment peer in viem; unused on Linea EVM.
+      "mppx/client": false,
       // `accounts` is an optional peer used only by Wagmi's Tempo connectors.
       // Keep absent peers absent rather than making the client bundle resolve an
       // unused dynamic connector module at build time.
       accounts: false,
+      "@coinbase/wallet-sdk": path.resolve(
+        projectRoot,
+        "node_modules",
+        "@privy-io",
+        "react-auth",
+        "node_modules",
+        "@coinbase",
+        "wallet-sdk",
+      ),
       tailwindcss: path.resolve(projectRoot, "node_modules", "tailwindcss"),
       "viem$": path.resolve(projectRoot, "node_modules", "viem", "_esm", "index.js"),
-      "porto/internal": path.resolve(projectRoot, "node_modules", "porto", "dist", "internal", "index.js"),
-      "zod/mini": path.resolve(projectRoot, "node_modules", "porto", "node_modules", "zod", "mini", "index.js"),
     };
     return config;
   },

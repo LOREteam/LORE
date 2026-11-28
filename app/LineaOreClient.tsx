@@ -18,7 +18,6 @@ import type { TabId } from "./lib/types";
 const MAIN_SECTION_LABELS: Record<TabId, string> = {
   hub: "Mining Hub",
   analytics: "Analytics",
-  rebate: "Safety Pool",
   rewards: "Rewards & XP",
   leaderboards: "Leaderboards",
   whitepaper: "White Paper",

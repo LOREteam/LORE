@@ -1,30 +1,41 @@
 # Release Candidate Current Manifest
 
-Last updated: 2026-11-27.
+Last updated: 2026-11-28.
 
 ## Scope Binding
 
 - branch: `codex/repo-cleanup`
-- base_head: `1c93fbf86f13fba03091619114e6ccc7baeddc99`
-- release_candidate_count: 11 (10 tracked modified, 1 untracked)
-- excluded_artifacts_count: 31
-- candidate_list_sha256: `922bb8073ff1c05e8e683e475e6e36df2962e27cfb4e891543c1df66a98ec424`
-- excluded_list_sha256: `80b1318611f71d9915395865a7bd74d49d890cb25b7318afa0e0caa8348ca72e`
+- target_release: `LineaOreV11` (`V11.1` upgrade + Mainnet deploy/manifest prep + dependency/advisory closure)
+- sepolia_contract: `0x04ea2a646699ca02dfc87bf3aece1900687b0ee0` (block `33890447`, `15623` B runtime)
+- mainnet_manifest: `config/lineaV11MainnetDeploymentManifest.json` (`pending-deployment`, chain `59144`, token `0x1789e0043623282d5dcc7f213d703c6d8bafbb04`)
+- excluded_artifacts_count: `31` (retained on disk and ignored via `.gitignore` / `.codexignore`)
 
-## Candidate Paths (11)
+## Core V11.1 Contract, Manifest & Mainnet Prep Artifacts
 
 ```text
+config/generated/lineaOreV11Abi.ts
+config/lineaV11MainnetDeploymentManifest.json
 config/lineaV11SepoliaDeploymentManifest.json
+config/publicConfig.ts
+contracts/LineaOreV11.compilation.json
+contracts/LineaOreV11.compiler-config.json
+contracts/LineaOreV11.sol
 docs/current_state.md
 docs/release-candidate-current.md
 docs/remaining-worklist.md
-scripts/analyze-live-canary-proof.mjs
-scripts/indexer.ts
+public/whitepaper.md
+scripts/check-contract-compilation-provenance.mjs
+scripts/check-solidity-compiler-advisories.mjs
+scripts/deploy-v11-mainnet.ts
+scripts/deploy-v11-sepolia.ts
 scripts/live-round-canary.ts
-scripts/smoke-live-state-recovery.mjs
-scripts/test-v10-sepolia-deployment-manifest.mjs
-scripts/v10-runtime-identity.ts
-scripts/verify-v10-sepolia-deployment-manifest.mjs
+scripts/test-contract-v11.mjs
+scripts/test-v11-mainnet-deployment-manifest.mjs
+scripts/test-v11-runtime-identity.ts
+scripts/test-v11-sepolia-deployment-manifest.mjs
+scripts/v11-runtime-identity.ts
+scripts/verify-v11-mainnet-deployment-manifest.mjs
+scripts/verify-v11-sepolia-deployment-manifest.mjs
 ```
 
 ## Retained Excluded Evidence Paths (31)
@@ -63,8 +74,6 @@ artifacts/test-campaign-2026-08-20/local-20260822-shab3e53-r15-smoke/local-test-
 artifacts/test-campaign-2026-08-20/local-test-campaign.jsonl
 ```
 
-The excluded campaign artifacts stay on disk as historical evidence. They are
-not cleanup candidates and must not be staged by an authorized commit packet.
-Any candidate path addition, deletion, rename, or new dirty path invalidates
-this manifest and requires a fresh zero-omission audit before permission is
-requested or used.
+The excluded campaign artifacts stay on disk as historical evidence (`.gitignore`
+excludes `artifacts/**/*.jsonl` and `artifacts/**/*.err`). They are not cleanup
+candidates and must not be staged in release commits.

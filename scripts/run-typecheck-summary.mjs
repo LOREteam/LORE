@@ -50,7 +50,13 @@ export function runTypecheckSummary({
   const result = spawn(command, args, {
     cwd, encoding: "utf8", maxBuffer: 2 * 1024 * 1024,
     timeout: parseSummaryTimeoutEnv("TYPECHECK_SUMMARY_TIMEOUT_MS", 300_000),
-    env: { ...env, NO_UPDATE_NOTIFIER: "1", npm_config_update_notifier: "false", npm_config_fund: "false" },
+    env: {
+      ...env,
+      NEXT_TELEMETRY_DISABLED: "1",
+      NO_UPDATE_NOTIFIER: "1",
+      npm_config_update_notifier: "false",
+      npm_config_fund: "false",
+    },
   });
   const summary = summarizeTypecheckResult(result);
   writeLine(JSON.stringify(summary));

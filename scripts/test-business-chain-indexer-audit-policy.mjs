@@ -210,11 +210,9 @@ export async function runChainIndexerAuditPolicyTests() {
     addMismatch: () => {},
   }), /missing chain audit seen set/);
 
-  assert.deepEqual(CHAIN_AUDIT_DUST_EVENT_NAMES, ["RewardDustSettled", "RebateDustSettled"]);
+  assert.deepEqual(CHAIN_AUDIT_DUST_EVENT_NAMES, ["RewardDustSettled"]);
   assert.equal(isChainAuditDustSettlementEvent("RewardDustSettled"), true);
-  assert.equal(isChainAuditDustSettlementEvent("RebateDustSettled"), true);
   assert.equal(isChainAuditDustSettlementEvent("RewardDustBatchSettled"), false);
-  assert.equal(isChainAuditDustSettlementEvent("RebateDustBatchSettled"), false);
 
   const summary = {
     status: "pass",

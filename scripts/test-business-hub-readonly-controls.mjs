@@ -68,23 +68,23 @@ export async function runHubReadOnlyControlTests() {
       tileMask: 16_777_217,
     },
   );
-  assert.deepEqual(
-    hubFeeEstimate.buildHubFeeEstimatePlan({
+  assert.throws(
+    () => hubFeeEstimate.buildHubFeeEstimatePlan({
       requiresEpochBoundBets: false,
       gridDisplayEpoch: null,
       selectedTiles: [7],
       amount: 2n,
     }),
-    { functionName: "placeBet", args: [7n, 2n], tileMask: 64 },
+    /Current epoch unavailable/,
   );
   assert.deepEqual(
     hubFeeEstimate.buildHubFeeEstimatePlan({
       requiresEpochBoundBets: false,
-      gridDisplayEpoch: null,
+      gridDisplayEpoch: "42",
       selectedTiles: [1, 2],
       amount: 3n,
     }),
-    { functionName: "placeBatchBetsBitmap", args: [3, 3n], tileMask: 3 },
+    { functionName: "placeBatchBetsBitmapForEpoch", args: [42n, 3, 3n], tileMask: 3 },
   );
   assert.throws(
     () => hubFeeEstimate.buildHubFeeEstimatePlan({

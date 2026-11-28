@@ -44,6 +44,18 @@ import { normalizeTileAmounts } from "../app/lib/tokenAmountMath";
 import { getIndexerFinalityTargetBlock } from "../app/lib/indexerFinality";
 import { parseIndexerWatchFailureLimit, recordIndexerWatchFailure } from "../app/lib/indexerWatchPolicy";
 import {
+  getMiningHourStatus,
+  isTimestampInMiningHourWindows,
+  MINING_HOUR_EPOCHS_META_KEY,
+  MINING_HOUR_META_KEY,
+  MINING_HOUR_WINDOWS_META_KEY,
+  normalizeMiningHourConfig,
+  normalizeMiningHourEpochIds,
+  normalizeMiningHourWindows,
+  upsertMiningHourWindow,
+  type MiningHourConfig,
+} from "../app/lib/miningHour";
+import {
   acquireIndexerLease,
   buildIndexerBetIdentity,
   commitIndexerChunk,
@@ -99,6 +111,7 @@ import {
 } from "./indexerSafety";
 import {
   buildNormalizedEventIdForLog,
+  expandTileMaskToIds,
   parseChainTileId,
   parseIndexedEpochKey,
   toDisplayNumberWei,
@@ -293,7 +306,7 @@ function setIndexerStatus(key: string, value: unknown) {
 }
 
 // Event topic signatures
-const [betSig] = encodeEventTopics({ abi: EVENTS_ABI, eventName: "BetPlaced" });
+const [betSig] = encodeEventTopics({ abi: EVENTS_ABI, eventName: "BatchBetPlaced" });
 const [resolvedSig] = encodeEventTopics({ abi: EVENTS_ABI, eventName: "EpochResolved" });
 const [jackpotWonSig] = encodeEventTopics({ abi: EVENTS_ABI, eventName: "JackpotWon" });
 const [rewardClaimedSig] = encodeEventTopics({ abi: EVENTS_ABI, eventName: "RewardClaimed" });
@@ -712,7 +725,7 @@ interface FeeFlushRecord {
 
 interface BatchClaimRecord {
   id: string;
-  kind: "reward" | "rebate";
+  kind: "reward";
   user: string;
   totalAmount: string;
   epochsClaimed: number;
@@ -746,11 +759,24 @@ function normalizeBetRecord(bet: BetRecord): BetRecord {
 
 interface DustSettlementRecord {
   id: string;
-  kind: "reward" | "rebate";
+  kind: "reward";
   epoch: string;
   amount: string;
   txHash: string;
   blockNumber: string;
+}
+
+function parseResolvedEpochWinningTile(
+  rawWinningTile: number | bigint,
+  totalPool: bigint,
+  rewardPool: bigint,
+): number | null {
+  const tileBigInt = BigInt(rawWinningTile);
+  // V11 emits winningTile=0 when an idle AFK or empty expired epoch is closed with zero stakes.
+  if (tileBigInt === 0n && totalPool === 0n && rewardPool === 0n) {
+    return 0;
+  }
+  return parseChainTileId(tileBigInt);
 }
 
 function processLogs(logs: Log[], finalizedAtBlock: bigint) {
@@ -777,18 +803,25 @@ function processLogs(logs: Log[], finalizedAtBlock: bigint) {
     try {
       if (topic0 === betSig) {
         const decoded = decodeEventLog({ abi: EVENTS_ABI, data: log.data, topics: log.topics });
-        if (decoded.eventName !== "BetPlaced") continue;
-        const args = decoded.args as { epoch: bigint; user: string; tileId: bigint; amount: bigint };
-        const tileId = parseChainTileId(args.tileId);
+        if (decoded.eventName !== "BatchBetPlaced") continue;
+        const args = decoded.args as {
+          user: string;
+          epoch: bigint;
+          tileMask: number | bigint;
+          amountPerTile: bigint;
+          totalAmount: bigint;
+        };
+        const tileIds = expandTileMaskToIds(args.tileMask);
         const logIndex = normalizeIndexerLogIndex(log.logIndex);
-        if (tileId === null || !log.transactionHash || logIndex === null) continue;
+        if (tileIds === null || !log.transactionHash || logIndex === null) continue;
+        const perTileStr = formatUnits(args.amountPerTile, 18);
         bets.push({
           epoch: args.epoch.toString(),
           user: args.user.toLowerCase(),
-          tileIds: [tileId],
-          amounts: [formatUnits(args.amount, 18)],
-          totalAmount: formatUnits(args.amount, 18),
-          totalAmountNum: toDisplayNumberWei(args.amount),
+          tileIds,
+          amounts: tileIds.map(() => perTileStr),
+          totalAmount: formatUnits(args.totalAmount, 18),
+          totalAmountNum: toDisplayNumberWei(args.totalAmount),
           txHash: log.transactionHash ?? "",
           blockNumber: (log.blockNumber ?? 0n).toString(),
           logIndex,
@@ -806,7 +839,11 @@ function processLogs(logs: Log[], finalizedAtBlock: bigint) {
           isSurgeJackpot: boolean;
           isGrandJackpot: boolean;
         };
-        const winningTile = parseChainTileId(BigInt(args.winningTile));
+        const winningTile = parseResolvedEpochWinningTile(
+          args.winningTile,
+          args.totalPool,
+          args.rewardPool,
+        );
         if (winningTile === null) continue;
         epochs.set(args.epoch.toString(), {
           winningTile,
@@ -857,13 +894,17 @@ function processLogs(logs: Log[], finalizedAtBlock: bigint) {
         const id = buildNormalizedEventIdForLog(log);
         if (!id) continue;
         const args = decoded.args as { epoch: bigint; user: string; winAmount: bigint; nearMissAmount: bigint };
-        const totalWei = (args.winAmount ?? 0n) + (args.nearMissAmount ?? 0n);
+        const winWei = args.winAmount ?? 0n;
+        const nearMissWei = args.nearMissAmount ?? 0n;
+        const totalWei = winWei + nearMissWei;
         rewardClaims.push({
           id,
           epoch: args.epoch.toString(),
           user: args.user.toLowerCase(),
           reward: formatUnits(totalWei, 18),
           rewardNum: toDisplayNumberWei(totalWei),
+          winAmount: formatUnits(winWei, 18),
+          nearMissAmount: formatUnits(nearMissWei, 18),
           txHash: log.transactionHash ?? "",
           blockNumber: (log.blockNumber ?? 0n).toString(),
           recordUserActivity: !isRewardBatchClaim,
@@ -997,11 +1038,7 @@ function writeBatchClaims(records: BatchClaimRecord[]) {
     activityRows.push({
       eventId: row.id,
       user: row.user,
-      // RebateClaimed logs are excluded above when their transaction also
-      // has RebateBatchClaimed, so one batch can never produce two rows.
-      activityType: row.kind === "reward"
-        ? "reward_batch_claim"
-        : row.epochsClaimed === 1 ? "rebate_claim" : "rebate_batch_claim",
+      activityType: "reward_batch_claim",
       amount: row.totalAmount,
       amountNum: Number(row.totalAmount),
       txHash: row.txHash,
@@ -1038,6 +1075,34 @@ function writeFeeFlushes(feeFlushes: FeeFlushRecord[]) {
     blockNumber: row.blockNumber,
   }));
   upsertProtocolFeeFlushes(rows);
+}
+
+function readConfiguredMiningHourWindows() {
+  const storedWindows = normalizeMiningHourWindows(getMetaJsonStrict(MINING_HOUR_WINDOWS_META_KEY));
+  const storedConfig = getMetaJsonStrict<MiningHourConfig>(MINING_HOUR_META_KEY);
+  const status = getMiningHourStatus(normalizeMiningHourConfig(storedConfig), Date.now());
+  if (status.phase !== "disabled" && status.startsAtMs && status.endsAtMs) {
+    return upsertMiningHourWindow(storedWindows, {
+      startsAtMs: status.startsAtMs,
+      endsAtMs: status.endsAtMs,
+    });
+  }
+  return storedWindows;
+}
+
+async function readCanonicalBlockTimestampMs(
+  blockNumber: bigint,
+  budget: IndexerRpcWorkBudget,
+) {
+  return readWithExactIndexerRpcAgreement(
+    `getBlockTimestamp(${blockNumber})`,
+    async (rpcClient) => {
+      const block = await rpcClient.getBlock({ blockNumber });
+      return Number(block.timestamp) * 1000;
+    },
+    (ts) => String(ts),
+    budget,
+  );
 }
 
 async function readCanonicalBlockHash(
@@ -1700,7 +1765,7 @@ async function runEpochReconcile(
     let isDailyJackpot = false;
     let isWeeklyJackpot = false;
     try {
-      type EpochState = readonly [bigint, bigint, bigint, bigint, bigint, number, boolean, boolean, boolean, boolean, `0x${string}`];
+      type EpochState = readonly [bigint, bigint, bigint, bigint, bigint, number, boolean, boolean, boolean, boolean, `0x${string}`, bigint];
       const epochState = await readWithExactIndexerRpcAgreement<EpochState>(
         `read epochs(${epNum},${currentBlock})`,
         (rpcClient) => rpcClient.readContract({
@@ -1740,7 +1805,11 @@ async function runEpochReconcile(
         isSurgeJackpot: boolean;
         isGrandJackpot: boolean;
       };
-      const winningTile = parseChainTileId(BigInt(args.winningTile));
+      const winningTile = parseResolvedEpochWinningTile(
+        args.winningTile,
+        args.totalPool,
+        args.rewardPool,
+      );
       if (winningTile === null) continue;
       epochsPatch.set(args.epoch.toString(), {
         winningTile,
@@ -1993,6 +2062,26 @@ async function runOnce(budget: IndexerRpcWorkBudget) {
       console.log(`[indexer] Chunk ${chunkIndex}/${chunkCount} parsed: ${parsed.bets.length} bets, ${parsed.epochs.size} epochs, ${parsed.jackpots.length} jackpots, ${parsed.rewardClaims.length} claims`);
     }
 
+    const miningHourEpochsMatched: string[] = [];
+    if (parsed.epochs.size > 0) {
+      const miningHourWindows = readConfiguredMiningHourWindows();
+      if (miningHourWindows.length > 0) {
+        const blockTimestampCache = new Map<string, number>();
+        for (const [epochKey, epochRecord] of parsed.epochs.entries()) {
+          const resolvedBlock = epochRecord.resolvedBlock?.trim();
+          if (!resolvedBlock || !/^\d+$/.test(resolvedBlock)) continue;
+          let tsMs = blockTimestampCache.get(resolvedBlock);
+          if (tsMs === undefined) {
+            tsMs = await readCanonicalBlockTimestampMs(BigInt(resolvedBlock), budget);
+            blockTimestampCache.set(resolvedBlock, tsMs);
+          }
+          if (isTimestampInMiningHourWindows(tsMs, miningHourWindows)) {
+            miningHourEpochsMatched.push(epochKey);
+          }
+        }
+      }
+    }
+
     commitIndexerChunk({
       leaseOwnerToken: getActiveIndexerLeaseOwnerToken(),
       expectedPreviousBlock: start - 1n,
@@ -2008,6 +2097,13 @@ async function runOnce(budget: IndexerRpcWorkBudget) {
       writeBatchClaims(parsed.batchClaims);
       writeResolverRewards(parsed.resolverRewards);
       writeDustSettlements(parsed.dustSettlements);
+      if (miningHourEpochsMatched.length > 0) {
+        const merged = normalizeMiningHourEpochIds([
+          ...normalizeMiningHourEpochIds(getMetaJsonStrict(MINING_HOUR_EPOCHS_META_KEY)),
+          ...miningHourEpochsMatched,
+        ]);
+        setMetaJson(MINING_HOUR_EPOCHS_META_KEY, merged);
+      }
       if (end === currentBlock) {
         setMetaJson(INDEXER_CATCHUP_CHUNK_BLOCKS_META_KEY, null);
       }

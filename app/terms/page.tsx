@@ -55,9 +55,9 @@ export default function TermsPage() {
           <section>
             <h2 className="mb-2 text-sm font-bold uppercase tracking-wider text-violet-400">On-chain rules</h2>
             <p>
-              Bets, pools, claims, Safety Pool rebates, jackpot outcomes, protocol fees, and one-year unclaimed
-              settlement paths are controlled by the deployed smart contract. Public UI screens explain the active
-              rules, but the contract is the final source of truth for settled game state.
+              Bets, pools, claims, Near-Miss payouts, Weekly Season XP distributions, jackpot outcomes, protocol fees, and
+              epoch rollover settlement paths are controlled by the deployed smart contract. Public UI screens explain the
+              active rules, but the contract is the final source of truth for settled game state.
             </p>
           </section>
 

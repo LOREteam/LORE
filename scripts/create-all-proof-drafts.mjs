@@ -48,7 +48,7 @@ const syntheticQaSupport = join(outDir, "synthetic-qa-support-audit-report.md");
 const syntheticQaFinal = join(outDir, "synthetic-qa-final-browser-report.md");
 const syntheticQaSmoke = join(outDir, "synthetic-qa-smoke-debug-autominer.log");
 writeFileSync(syntheticSignoffEnvLog, "Summary: all checked env gates passed. Synthetic draft bundle only; not launch proof.\n", "utf8");
-writeFileSync(syntheticSignoffChainLog, "Summary: synthetic non-proof proof:chain direct-chain comparison output for draft bundle only: jackpot safetyPool deposits rewards rebates resolve\n", "utf8");
+writeFileSync(syntheticSignoffChainLog, "Summary: synthetic non-proof proof:chain direct-chain comparison output for draft bundle only: jackpot deposits rewards resolve\n", "utf8");
 writeFileSync(syntheticHostHealthLog, "[prod-health] OK\nbase=https://playlore.xyz runtime=ok dataSync=ok finalityLagBlocks=1\n", "utf8");
 writeFileSync(syntheticHostLoadLog, "Load base URL: https://canary.playlore.xyz\nConcurrency: 1; client IPs: 1; duration: 1000ms; timeout: 10000ms\nTOTAL count= 1 fail= 0 err= 0.00% p50= 100ms p95= 100ms p99= 100ms\n", "utf8");
 writeFileSync(syntheticHostProcess, "synthetic non-proof host process model artifact for draft bundle only\n", "utf8");

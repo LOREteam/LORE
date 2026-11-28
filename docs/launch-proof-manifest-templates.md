@@ -23,6 +23,7 @@ environment before running the matching strict proof command.
     "keeperMatchesPublic": true,
     "indexerStartBlockMatchesDeployBlock": true,
     "finalityBlocksPositive": true,
+    "epochBoundBetsRequired": true,
     "command": "npm run proof:mainnet -- --strict",
     "evidence": "REPLACE_WITH_REDACTED_ENV_PROOF_SUMMARY",
     "checkedAt": "REPLACE_WITH_ISO_TIMESTAMP"

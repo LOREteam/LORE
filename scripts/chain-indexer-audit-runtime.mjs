@@ -32,7 +32,6 @@ export const CHAIN_AUDIT_METADATA_CATEGORIES = Object.freeze([
 
 export const CHAIN_AUDIT_DUST_EVENT_NAMES = Object.freeze([
   "RewardDustSettled",
-  "RebateDustSettled",
 ]);
 
 export function assertChainAuditDbFile(dbPath, { statSyncFn = statSync } = {}) {

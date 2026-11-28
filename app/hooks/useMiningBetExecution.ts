@@ -18,12 +18,7 @@ interface UseMiningBetExecutionOptions {
   ) => Promise<void>;
   ensureContractPreflight: () => Promise<void>;
   estimateGas: (
-    functionName:
-      | "placeBet"
-      | "placeBatchBets"
-      | "placeBatchBetsSameAmount"
-      | "placeBatchBetsBitmap"
-      | "placeBatchBetsBitmapForEpoch",
+    functionName: "placeBatchBetsBitmapForEpoch",
     args: readonly unknown[],
     extraBuffer: bigint,
   ) => Promise<bigint>;

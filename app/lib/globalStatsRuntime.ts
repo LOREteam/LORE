@@ -2,7 +2,6 @@ import { readJsonResponse } from "./readJsonResponse";
 
 export interface GlobalStatsAccumulator {
   volumeRaw: bigint;
-  burnRaw: bigint;
   resolvedEpochs: number;
   lastScannedEpoch: number;
   lastScannedBlock: string;
@@ -36,14 +35,13 @@ export function normalizeGlobalStatsAccumulator(value: unknown): GlobalStatsAccu
   if (!value || typeof value !== "object") return null;
   const obj = value as Record<string, unknown>;
   const volumeRaw = parseNonNegativeBigInt(obj.volumeRaw);
-  const burnRaw = parseNonNegativeBigInt(obj.burnRaw ?? 0);
   const resolvedEpochs = parseNonNegativeSafeInteger(obj.resolvedEpochs);
   const lastScannedEpoch = parseNonNegativeSafeInteger(obj.lastScannedEpoch);
   const lastScannedBlock = String(obj.lastScannedBlock ?? "");
-  if (volumeRaw === null || burnRaw === null) return null;
+  if (volumeRaw === null) return null;
   if (resolvedEpochs === null || lastScannedEpoch === null) return null;
   if (!/^\d+$/.test(lastScannedBlock)) return null;
-  return { volumeRaw, burnRaw, resolvedEpochs, lastScannedEpoch, lastScannedBlock };
+  return { volumeRaw, resolvedEpochs, lastScannedEpoch, lastScannedBlock };
 }
 
 export function getUsableGlobalStatsAccumulator(
@@ -95,7 +93,6 @@ export function saveGlobalStatsCache(
   try {
     storage.setItem(cacheKey, JSON.stringify({
       volumeRaw: acc.volumeRaw.toString(),
-      burnRaw: acc.burnRaw.toString(),
       resolvedEpochs: acc.resolvedEpochs,
       lastScannedEpoch: acc.lastScannedEpoch,
       lastScannedBlock: acc.lastScannedBlock,
@@ -123,7 +120,6 @@ export async function fetchGlobalStatsAccumulator({
   if (!payload) throw new Error("global stats response is empty");
   const next = normalizeGlobalStatsAccumulator({
     volumeRaw: payload.totalVolumeWei,
-    burnRaw: payload.totalBurnWei,
     resolvedEpochs: payload.resolvedEpochs,
     lastScannedEpoch: currentEpoch,
     lastScannedBlock: payload.lastIndexedBlock,

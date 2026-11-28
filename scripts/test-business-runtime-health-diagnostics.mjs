@@ -80,8 +80,8 @@ async function runExecutableRuntimeHealthProbe() {
     });
 
     const { NextRequest } = await import("next/server");
-    const routeModule = await import("../app/api/health/runtime/route.ts?runtime-health-executable-probe");
-    const runtimeHealthRoute = routeModule.default ?? routeModule;
+    const routeModule = await import("../app/api/health/runtime/route.ts?runtime-health-executable-probe=1");
+    const runtimeHealthRoute = typeof routeModule.GET === "function" ? routeModule : (routeModule.default ?? routeModule);
     const request = () => new NextRequest("https://health-probe.invalid/api/health/runtime");
 
     const publicResponse = await runtimeHealthRoute.GET(request());
@@ -203,8 +203,10 @@ async function runExecutableRuntimeHealthProbe() {
         }),
       },
     });
-    const adminOpsModule = await import("../app/admin/AdminOpsClient.tsx?runtime-health-executable-probe");
-    const AdminOpsClient = adminOpsModule.default?.default ?? adminOpsModule.default ?? adminOpsModule;
+    const adminOpsModule = await import("../app/admin/AdminOpsClient.tsx?runtime-health-executable-probe=1");
+    const AdminOpsClient = typeof adminOpsModule.default === "function"
+      ? adminOpsModule.default
+      : (typeof adminOpsModule.default?.default === "function" ? adminOpsModule.default.default : adminOpsModule);
     const ReadOnlyBettingMode = adminOpsModule.ReadOnlyBettingMode
       ?? adminOpsModule.default?.ReadOnlyBettingMode;
     assert.equal(typeof ReadOnlyBettingMode, "function", "admin ops read-only presenter must be exported");
@@ -406,9 +408,13 @@ async function runAdminOpsHandlerProbe() {
       namedExports: reactNamedExports,
     });
 
-    const handlerModule = await import("../app/admin/AdminOpsClient.tsx?runtime-health-handler-probe");
-    const normalizedHandlerModule = handlerModule.default ?? handlerModule;
-    const AdminOpsHandlerClient = normalizedHandlerModule.default ?? normalizedHandlerModule;
+    const handlerModule = await import("../app/admin/AdminOpsClient.tsx?runtime-health-handler-probe=1");
+    const normalizedHandlerModule = typeof handlerModule.default === "function"
+      ? handlerModule
+      : (handlerModule.default ?? handlerModule);
+    const AdminOpsHandlerClient = typeof normalizedHandlerModule === "function"
+      ? normalizedHandlerModule
+      : (normalizedHandlerModule.default ?? normalizedHandlerModule);
     AdminOpsHandlerClient();
     if (capturedCallbacks.length !== 11) {
       throw new Error(`Expected 11 AdminOps callbacks, received ${capturedCallbacks.length}`);
@@ -592,8 +598,8 @@ export function runRuntimeHealthDiagnosticsTests() {
       ...configuredPublicConfig,
       contractRequiresEpochBoundBets: false,
     }),
-    /stale build without required protected V10 bets/,
-    "HTTP smoke must reject stale builds when protected V10 bets are required",
+    /stale build without required epoch-bound bets/,
+    "HTTP smoke must reject stale builds when epoch-bound bets are required",
   );
 
   const failClosedEnvCases = [

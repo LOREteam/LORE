@@ -241,163 +241,6 @@ async function ensureAllowance(
   return hash;
 }
 
-async function placeSingleBet(
-  publicClient: PublicClient,
-  walletClient: ReturnType<typeof createWalletClient>,
-  account: TestAccount,
-  tile: number,
-  amount: bigint,
-) {
-  const nativeBalance = await publicClient.getBalance({ address: account.address });
-  const feeOverrides = await getFeeOverrides(publicClient);
-  let estimatedGas: bigint;
-  try {
-    estimatedGas = await publicClient.estimateContractGas({
-      account: account.address,
-      address: CONTRACT_ADDRESS,
-      abi: GAME_ABI as Abi,
-      functionName: "placeBet",
-      args: [BigInt(tile), amount],
-      ...feeOverrides,
-    } as never);
-  } catch {
-    estimatedGas = SINGLE_GAS_FALLBACK;
-  }
-  const gas = getBudgetedPlaytestGasLimit(
-    estimatedGas,
-    nativeBalance,
-    feeOverrides,
-    "keeper",
-  );
-
-  const hash = await walletClient.writeContract({
-    account,
-    chain: APP_CHAIN,
-    address: CONTRACT_ADDRESS,
-    abi: GAME_ABI,
-    functionName: "placeBet",
-    args: [BigInt(tile), amount],
-    gas,
-    ...feeOverrides,
-  } as never);
-  const receipt = await publicClient.waitForTransactionReceipt({ hash });
-  if (receipt.status !== "success") {
-    throw new Error(`single bet failed: ${hash}`);
-  }
-  return hash;
-}
-
-async function placeBatchBet(
-  publicClient: PublicClient,
-  walletClient: ReturnType<typeof createWalletClient>,
-  account: TestAccount,
-  tiles: number[],
-  amount: bigint,
-) {
-  const nativeBalance = await publicClient.getBalance({ address: account.address });
-  const tileArgs = tiles.map((tile) => BigInt(tile));
-  const tileMask = tileIdsToMask(tiles);
-  const feeOverrides = await getFeeOverrides(publicClient);
-  let estimatedGas: bigint;
-  let hash: `0x${string}`;
-
-  try {
-    estimatedGas = await publicClient.estimateContractGas({
-      account: account.address,
-      address: CONTRACT_ADDRESS,
-      abi: GAME_ABI as Abi,
-      functionName: "placeBatchBetsBitmap",
-      args: [tileMask, amount],
-      ...feeOverrides,
-    } as never);
-    const gas = getBudgetedPlaytestGasLimit(
-      estimatedGas,
-      nativeBalance,
-      feeOverrides,
-      "keeper",
-    );
-    hash = await walletClient.writeContract({
-      account,
-      chain: APP_CHAIN,
-      address: CONTRACT_ADDRESS,
-      abi: GAME_ABI as Abi,
-      functionName: "placeBatchBetsBitmap",
-      args: [tileMask, amount],
-      gas,
-      ...feeOverrides,
-    } as never);
-  } catch (bitmapError) {
-    if (isPlaytestFeeBudgetError(bitmapError)) throw bitmapError;
-      const bitmapMessage = describeWalletPlaytestError(bitmapError);
-    console.log(`[playtest] placeBatchBetsBitmap unavailable or failed, falling back: ${bitmapMessage}`);
-    try {
-      estimatedGas = await publicClient.estimateContractGas({
-        account: account.address,
-        address: CONTRACT_ADDRESS,
-        abi: GAME_ABI as Abi,
-        functionName: "placeBatchBetsSameAmount",
-        args: [tileArgs, amount],
-        ...feeOverrides,
-      } as never);
-      const gas = getBudgetedPlaytestGasLimit(
-        estimatedGas,
-        nativeBalance,
-        feeOverrides,
-        "keeper",
-      );
-      hash = await walletClient.writeContract({
-        account,
-        chain: APP_CHAIN,
-        address: CONTRACT_ADDRESS,
-        abi: GAME_ABI as Abi,
-        functionName: "placeBatchBetsSameAmount",
-        args: [tileArgs, amount],
-        gas,
-        ...feeOverrides,
-      } as never);
-    } catch (error) {
-      if (isPlaytestFeeBudgetError(error)) throw error;
-    const message = describeWalletPlaytestError(error);
-      console.log(`[playtest] placeBatchBetsSameAmount unavailable or failed, falling back: ${message}`);
-      const amountArgs = tiles.map(() => amount);
-      try {
-        estimatedGas = await publicClient.estimateContractGas({
-          account: account.address,
-          address: CONTRACT_ADDRESS,
-          abi: GAME_ABI as Abi,
-          functionName: "placeBatchBets",
-          args: [tileArgs, amountArgs],
-          ...feeOverrides,
-        } as never);
-      } catch {
-        estimatedGas = BATCH_GAS_FALLBACK;
-      }
-      const gas = getBudgetedPlaytestGasLimit(
-        estimatedGas,
-        nativeBalance,
-        feeOverrides,
-        "keeper",
-      );
-      hash = await walletClient.writeContract({
-        account,
-        chain: APP_CHAIN,
-        address: CONTRACT_ADDRESS,
-        abi: GAME_ABI,
-        functionName: "placeBatchBets",
-        args: [tileArgs, amountArgs],
-        gas,
-        ...feeOverrides,
-      } as never);
-    }
-  }
-
-  const receipt = await publicClient.waitForTransactionReceipt({ hash });
-  if (receipt.status !== "success") {
-    throw new Error(`batch bet failed: ${hash}`);
-  }
-  return hash;
-}
-
 async function placeEpochBoundBitmapBet(
   publicClient: PublicClient,
   walletClient: ReturnType<typeof createWalletClient>,
@@ -525,7 +368,7 @@ async function main() {
       );
     }
 
-    const [home, deposits, rebates] = await Promise.all([
+    const [home, deposits] = await Promise.all([
       fetchPlaytestStatus({
         url: `${BASE_URL}/`,
         accept: "text/html",
@@ -534,17 +377,12 @@ async function main() {
       dryRunAddress
         ? fetchJson(`${BASE_URL}/api/deposits?user=${dryRunAddress.toLowerCase()}&includeRewards=1`)
         : Promise.resolve({ ok: false, status: 0, json: "skipped: TEST_WALLET_ADDRESS not set" }),
-      dryRunAddress
-        ? fetchJson(`${BASE_URL}/api/rebates?user=${dryRunAddress.toLowerCase()}`)
-        : Promise.resolve({ ok: false, status: 0, json: "skipped: TEST_WALLET_ADDRESS not set" }),
     ]);
     console.log("[playtest] dry-run api snapshots");
     console.log(JSON.stringify({
       home,
       depositsStatus: deposits.status,
       depositsOk: deposits.ok,
-      rebatesStatus: rebates.status,
-      rebatesOk: rebates.ok,
       epochEndTime: epochWindow.epochEndTime.toString(),
       epochIsStale: secondsLeft <= 0,
       hasEnoughToken: tokenBalance == null ? null : tokenBalance >= neededAmount,
@@ -575,12 +413,8 @@ async function main() {
   }
 
   const approvedTx = await ensureAllowance(publicClient, walletClient, account, neededAmount);
-  const singleTx = useEpochBoundBets
-    ? await placeEpochBoundBitmapBet(publicClient, walletClient, account, epoch, [singleTile], SINGLE_AMOUNT)
-    : await placeSingleBet(publicClient, walletClient, account, singleTile, SINGLE_AMOUNT);
-  const batchTx = useEpochBoundBets
-    ? await placeEpochBoundBitmapBet(publicClient, walletClient, account, epoch, batchTiles, BATCH_AMOUNT)
-    : await placeBatchBet(publicClient, walletClient, account, batchTiles, BATCH_AMOUNT);
+  const singleTx = await placeEpochBoundBitmapBet(publicClient, walletClient, account, epoch, [singleTile], SINGLE_AMOUNT);
+  const batchTx = await placeEpochBoundBitmapBet(publicClient, walletClient, account, epoch, batchTiles, BATCH_AMOUNT);
 
   const userBets = await publicClient.readContract({
     address: CONTRACT_ADDRESS,
@@ -597,7 +431,6 @@ async function main() {
   await delay(POST_TX_API_WAIT_MS);
 
   const deposits = await fetchJson(`${BASE_URL}/api/deposits?user=${account.address.toLowerCase()}&includeRewards=1`);
-  const rewards = await fetchJson(`${BASE_URL}/api/rebates?user=${account.address.toLowerCase()}`);
 
   const summary: PlaytestSummary = {
     address: getAddress(account.address),
@@ -624,8 +457,6 @@ async function main() {
     summary: safeSummary,
     depositsStatus: deposits.status,
     depositsOk: deposits.ok,
-    rebatesStatus: rewards.status,
-    rebatesOk: rewards.ok,
   }, null, 2));
 }
 

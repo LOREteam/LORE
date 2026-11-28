@@ -12,7 +12,6 @@ export const REQUIRED_BROWSER_SMOKE_STEPS = Object.freeze([
   "verify isolated mobile wallet selector",
   "verify first-visit tutorial accessibility",
   "verify mobile touch targets",
-  "verify mobile safety pool touch targets",
   "verify mobile leaderboards touch targets",
   "open desktop white paper tab",
 ]);

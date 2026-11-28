@@ -490,7 +490,7 @@ export async function runWalletAndRouteSafetyTests() {
   assert.equal(miningShared.isDeterministicBetExecutionError(new Error("UnexpectedEpoch()")), true);
   assert.equal(
     miningShared.getBetErrorMessage(new Error("Configured contract is missing required epoch-bound betting support.")),
-    "Betting is unavailable: configured contract does not support protected V10 bets.",
+    "Betting is unavailable: configured contract does not support epoch-bound V11 bets.",
   );
   assert.equal(
     miningShared.isDeterministicBetExecutionError(
@@ -502,7 +502,7 @@ export async function runWalletAndRouteSafetyTests() {
     autoMineError.getAutoMineUserMessage(
       new Error("Configured contract is missing required epoch-bound betting support."),
     ).userMessage,
-    "Auto-miner stopped: configured contract does not support protected V10 bets.",
+    "Auto-miner stopped: configured contract does not support epoch-bound V11 bets.",
   );
   assert.equal(
     autoMineError.getAutoMineUserMessage(new Error("unclassified provider detail")).userMessage,
@@ -513,7 +513,7 @@ export async function runWalletAndRouteSafetyTests() {
   assert.equal(publicConfig.getContractRequiresEpochBoundBets("1"), true);
   assert.equal(publicConfig.getContractRequiresEpochBoundBets("true"), true);
   assert.equal(publicConfig.getContractRequiresEpochBoundBets("0"), false);
-  assert.equal(publicConfig.getContractRequiresEpochBoundBets("bogus"), false);
+  assert.equal(publicConfig.getContractRequiresEpochBoundBets("bogus"), true);
   assert.equal(publicConfig.getConfiguredReadOnlyMode("1"), true);
   assert.equal(publicConfig.getConfiguredReadOnlyMode("true"), true);
   assert.equal(publicConfig.getConfiguredReadOnlyMode("0"), false);

@@ -18,7 +18,7 @@ const {
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(SCRIPT_DIR, "..");
 const CONTRACT_SOURCE_UNIT = "contracts/LineaOreV11.sol";
-const COMPILER_CONFIG_PATH = "contracts/LineaOreV10.compiler-config.json";
+const COMPILER_CONFIG_PATH = "contracts/LineaOreV11.compiler-config.json";
 const OUTPUT_DIR = path.resolve(REPO_ROOT, ".tmp", "v11-remix-bundle");
 
 function sha256(text) {
@@ -223,7 +223,15 @@ function main() {
     const resolveAbi = canonicalContract.abi.filter(
       (entry) =>
         entry.type === "function" &&
-        ["currentEpoch", "epochEndTime", "epochs", "commitResolve", "revealResolve", "recommitResolve"].includes(
+        [
+          "currentEpoch",
+          "epochEndTime",
+          "epochs",
+          "resolveEpoch",
+          "commitResolve",
+          "revealResolve",
+          "recommitResolve",
+        ].includes(
           entry.name,
         ),
     );

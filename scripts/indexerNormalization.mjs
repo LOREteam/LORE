@@ -25,6 +25,18 @@ export function parseChainTileIds(values) {
   return tileIds;
 }
 
+export function expandTileMaskToIds(tileMask) {
+  const maskNum = typeof tileMask === "bigint" ? Number(tileMask) : Number(tileMask);
+  if (!Number.isSafeInteger(maskNum) || maskNum <= 0 || maskNum > 0x1ffffff) return null;
+  const tileIds = [];
+  for (let i = 0; i < MAX_TILE_ID; i += 1) {
+    if ((maskNum & (1 << i)) !== 0) {
+      tileIds.push(i + 1);
+    }
+  }
+  return tileIds.length > 0 ? tileIds : null;
+}
+
 export function parseIndexedEpochKey(value) {
   if (typeof value !== "string" || !CANONICAL_INDEXED_EPOCH_RE.test(value)) return null;
   const parsed = BigInt(value);

@@ -42,6 +42,20 @@ import {
 } from "./recoveryIdentity";
 
 const LOG_CHUNK_BLOCKS = 10_000n;
+const MIN_LOG_CHUNK_BLOCKS = 50n;
+
+function isDepositLogRangeError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message.toLowerCase() : String(error ?? "").toLowerCase();
+  return (
+    message.includes("too many results") ||
+    message.includes("exceeds limit") ||
+    message.includes("block range") ||
+    message.includes("max block") ||
+    message.includes("too large") ||
+    message.includes("more than 10000") ||
+    message.includes("exceeds the max")
+  );
+}
 const ENABLE_CHAIN_RECOVERY = process.env.API_DEPOSITS_CHAIN_RECOVERY === "1";
 const INDEXER_FINALITY_BLOCKS = parseIndexerFinalityBlocks(process.env.INDEXER_FINALITY_BLOCKS);
 const ENABLE_FINALIZED_CHAIN_RECOVERY = isFinalizedDepositsRecoveryEnabled(
@@ -59,7 +73,7 @@ const INLINE_REWARD_EPOCH_LIMIT = 64;
 const MAX_TILE_ID = 25;
 const MAX_SAFE_INTEGER_BIGINT = BigInt(Number.MAX_SAFE_INTEGER);
 const depositsBuildInflight = new Map<string, Promise<DepositsBuildResult>>();
-const [betSig] = encodeEventTopics({ abi: EVENTS_ABI, eventName: "BetPlaced" });
+const [betSig] = encodeEventTopics({ abi: EVENTS_ABI, eventName: "BatchBetPlaced" });
 
 type DepositRow = {
   epoch: string;
@@ -152,10 +166,16 @@ function parseChainEpochNumber(value: bigint): number | null {
   return isSafePositiveInteger(parsed) ? parsed : null;
 }
 
-function parseDepositTileId(value: bigint): number | null {
-  if (value <= 0n || value > BigInt(MAX_TILE_ID)) return null;
-  const parsed = Number(value);
-  return Number.isSafeInteger(parsed) && parsed >= 1 && parsed <= MAX_TILE_ID ? parsed : null;
+function expandDepositTileMask(rawMask: number | bigint): number[] | null {
+  const maskNum = typeof rawMask === "bigint" ? Number(rawMask) : Number(rawMask);
+  if (!Number.isSafeInteger(maskNum) || maskNum <= 0 || maskNum > 0x1ffffff) return null;
+  const ids: number[] = [];
+  for (let i = 0; i < MAX_TILE_ID; i += 1) {
+    if ((maskNum & (1 << i)) !== 0) {
+      ids.push(i + 1);
+    }
+  }
+  return ids.length > 0 ? ids : null;
 }
 
 function toDisplayNumberWei(value: bigint): number {
@@ -224,16 +244,30 @@ async function getLogsByTopicAndUser(
   const all: Awaited<ReturnType<typeof publicClient.getLogs>> = [];
   const startBlock = fromBlock > CONTRACT_DEPLOY_BLOCK ? fromBlock : CONTRACT_DEPLOY_BLOCK;
   if (startBlock > toBlock) return all;
-  for (let from = startBlock; from <= toBlock; from += LOG_CHUNK_BLOCKS) {
-    const to = from + LOG_CHUNK_BLOCKS - 1n > toBlock ? toBlock : from + LOG_CHUNK_BLOCKS - 1n;
+  let from = startBlock;
+  let chunkBlocks = LOG_CHUNK_BLOCKS;
+  while (from <= toBlock) {
+    const to = from + chunkBlocks - 1n > toBlock ? toBlock : from + chunkBlocks - 1n;
     const logsRequest = {
       address: CONTRACT_ADDRESS,
-      topics: [topic0, null, userTopic],
+      topics: [topic0, userTopic],
       fromBlock: from,
       toBlock: to,
     } as unknown as Parameters<typeof publicClient.getLogs>[0];
-    const logs = await publicClient.getLogs(logsRequest);
-    all.push(...logs);
+    try {
+      const logs = await publicClient.getLogs(logsRequest);
+      all.push(...logs);
+      from = to + 1n;
+      if (chunkBlocks < LOG_CHUNK_BLOCKS) {
+        chunkBlocks = chunkBlocks * 2n > LOG_CHUNK_BLOCKS ? LOG_CHUNK_BLOCKS : chunkBlocks * 2n;
+      }
+    } catch (err) {
+      if (!isDepositLogRangeError(err) || chunkBlocks <= MIN_LOG_CHUNK_BLOCKS) {
+        throw err;
+      }
+      const nextChunk = chunkBlocks / 2n;
+      chunkBlocks = nextChunk < MIN_LOG_CHUNK_BLOCKS ? MIN_LOG_CHUNK_BLOCKS : nextChunk;
+    }
   }
   return all;
 }
@@ -260,12 +294,17 @@ async function fetchDepositsFromChain(
     try {
       if (topic0 === betSig) {
         const decoded = decodeEventLog({ abi: EVENTS_ABI, data: log.data, topics: log.topics });
-        if (decoded.eventName !== "BetPlaced") continue;
-        const args = decoded.args as { epoch: bigint; tileId: bigint; amount: bigint };
+        if (decoded.eventName !== "BatchBetPlaced") continue;
+        const args = decoded.args as {
+          epoch: bigint;
+          tileMask: number | bigint;
+          amountPerTile: bigint;
+          totalAmount: bigint;
+        };
         const ep = parseChainEpochNumber(args.epoch);
         if (ep === null || (currentEpoch && ep > currentEpoch)) continue;
-        const tileId = parseDepositTileId(args.tileId);
-        if (tileId === null) continue;
+        const tileIds = expandDepositTileMask(args.tileMask);
+        if (tileIds === null) continue;
         const txHash = normalizeDepositTxHash(log.transactionHash);
         const identity = buildRecoveredDepositIdentity(
           args.epoch.toString(),
@@ -275,21 +314,22 @@ async function fetchDepositsFromChain(
         );
         if (identity === null) continue;
         const key = identity.id;
-        const amount = formatUnits(args.amount, 18);
+        const perTileStr = formatUnits(args.amountPerTile, 18);
+        const amounts = tileIds.map(() => perTileStr);
         const prev = byKey.get(key);
         if (prev) {
-          prev.tileIds.push(tileId);
-          const totalWei = parseLineaAmountWei(prev.totalAmount) + args.amount;
+          prev.tileIds.push(...tileIds);
+          const totalWei = parseLineaAmountWei(prev.totalAmount) + args.totalAmount;
           prev.totalAmount = formatUnits(totalWei, 18);
           prev.totalAmountNum = toDisplayNumberWei(totalWei);
-          prev.amounts = [...(prev.amounts ?? []), amount];
+          prev.amounts = [...(prev.amounts ?? []), ...amounts];
         } else {
           byKey.set(key, {
             epoch: args.epoch.toString(),
-            tileIds: [tileId],
-            amounts: [amount],
-            totalAmount: amount,
-            totalAmountNum: toDisplayNumberWei(args.amount),
+            tileIds,
+            amounts,
+            totalAmount: formatUnits(args.totalAmount, 18),
+            totalAmountNum: toDisplayNumberWei(args.totalAmount),
             txHash,
             blockNumber: (log.blockNumber ?? 0n).toString(),
             logIndex: identity.logIndex,

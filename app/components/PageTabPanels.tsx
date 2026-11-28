@@ -7,7 +7,7 @@ import { FAQ } from "./FAQ";
 import { Leaderboards } from "./Leaderboards";
 import { WhitePaper } from "./WhitePaper";
 import type { Analytics } from "./Analytics";
-import type { RebatePanel } from "./RebatePanel";
+import type { SeasonXpClaimItem } from "./RewardsXpPanel";
 import { isChunkLoadLikeErrorMessage } from "../lib/chunkReloadRecovery";
 
 const TabPanelFallback = () => (
@@ -36,13 +36,9 @@ async function loadStaticTabWithRetry<T>(loader: () => Promise<T>): Promise<T> {
 }
 
 const loadAnalytics = () => loadStaticTabWithRetry(() => import("./Analytics")).then((mod) => mod.Analytics);
-const loadRebatePanel = () => loadStaticTabWithRetry(() => import("./RebatePanel")).then((mod) => mod.RebatePanel);
 const loadRewardsXpPanel = () => loadStaticTabWithRetry(() => import("./RewardsXpPanel")).then((mod) => mod.RewardsXpPanel);
 
 const LazyAnalytics = dynamic(loadAnalytics, {
-  loading: TabPanelFallback,
-});
-const LazyRebatePanel = dynamic(loadRebatePanel, {
   loading: TabPanelFallback,
 });
 const LazyRewardsXpPanel = dynamic(loadRewardsXpPanel, {
@@ -54,7 +50,10 @@ interface PageTabPanelsProps {
   analyticsProps: React.ComponentProps<typeof Analytics>;
   hubProps: React.ComponentProps<typeof HubContent>;
   leaderboardsProps: React.ComponentProps<typeof Leaderboards>;
-  rebateProps: React.ComponentProps<typeof RebatePanel>;
+  rewardsProps?: {
+    walletAddress?: string | null;
+    onClaimSeasonReward?: (claim: SeasonXpClaimItem) => Promise<`0x${string}` | void>;
+  };
 }
 
 export const PageTabPanels = React.memo(function PageTabPanels({
@@ -62,7 +61,7 @@ export const PageTabPanels = React.memo(function PageTabPanels({
   analyticsProps,
   hubProps,
   leaderboardsProps,
-  rebateProps,
+  rewardsProps,
 }: PageTabPanelsProps) {
   let activePanel: React.ReactNode = null;
   switch (activeTab) {
@@ -72,11 +71,13 @@ export const PageTabPanels = React.memo(function PageTabPanels({
     case "analytics":
       activePanel = <LazyAnalytics {...analyticsProps} />;
       break;
-    case "rebate":
-      activePanel = <LazyRebatePanel {...rebateProps} />;
-      break;
     case "rewards":
-      activePanel = <LazyRewardsXpPanel walletAddress={analyticsProps.walletAddress ?? hubProps.walletAddress} />;
+      activePanel = (
+        <LazyRewardsXpPanel
+          walletAddress={rewardsProps?.walletAddress ?? analyticsProps.walletAddress ?? hubProps.walletAddress}
+          onClaimSeasonReward={rewardsProps?.onClaimSeasonReward}
+        />
+      );
       break;
     case "leaderboards":
       activePanel = <Leaderboards {...leaderboardsProps} />;

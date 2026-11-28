@@ -13,12 +13,12 @@ logs and screenshots.
 
 ## Current Scope
 
-The current supported review target is the repository's Linea Sepolia V10
-candidate, including its Solidity contract, transaction orchestration,
-indexer/API accounting, wallet recovery behavior, and production runtime
-configuration. Historical V9 code remains in the repository for compatibility
-and comparison, but new deployment findings should identify the exact contract
-version and network.
+The current supported review target is the repository's Linea Sepolia V11.1
+deployment / Mainnet release candidate (`contracts/LineaOreV11.sol`), including
+its Solidity contract, transaction orchestration, indexer/API accounting,
+wallet recovery behavior, and production runtime configuration. Historical
+Sepolia deployments remain excluded in manifests, and findings should identify
+the exact contract version and network.
 
 Mainnet deployment is not currently represented as complete or independently
 audited. Internal invariants, simulations, canaries, and automated security

@@ -52,6 +52,8 @@ yarn-error.log*
 .codex-next-start*.log
 .next-*.log
 artifacts/**/*.log
+artifacts/**/*.jsonl
+artifacts/**/*.err
 artifacts/*.pid
 artifacts/autonomous-summary-*.txt
 artifacts/business-logic-summary-*.json
@@ -102,3 +104,6 @@ artifacts/solc/
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# local agent plugins
+.agents/plugins/agy-fast/

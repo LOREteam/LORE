@@ -1,65 +1,70 @@
-LORE Protocol: Whitepaper v1.1
+# LORE Protocol: Whitepaper (V11.1)
 
-1. Introduction
+## 1. Introduction
 
-LORE (Linea + ORE) is an on-chain prediction mining game built for Linea mainnet. The current repository is tested on Linea Sepolia until final mainnet contract addresses are configured.
+LORE (Linea + ORE) is a fully on-chain prediction mining game built for **Linea Mainnet** (Chain ID `59144`), using the official LINEA ERC-20 token (`0x1789e0043623282D5DCc7F213d703C6D8BAfBB04`). Verify the active mainnet game contract address and deploy block from the live interface configuration and [LineaScan](https://lineascan.build) before signing transactions (pre-launch verification runs on Linea Sepolia testnet).
 
-Players place LINEA bets on a 5x5 grid of 25 tiles. When an epoch resolves, one tile wins. Players who backed that tile share the reward pool proportionally to their stake.
+Players stake LINEA tokens on a 5x5 grid of 25 tiles (`1..25`). Each finished round (epoch) settles into the next epoch via single-transaction `lastBetBlock + 1` resolution (with next-bet atomic auto-resolve when active players continue into `epoch + 1`, and two-step commit-reveal fallback if dormant past the 256-block `blockhash` window) to select one winning tile (`1..25`). Players who backed the winning tile split the round reward pool proportionally to their stake on that tile, while players on orthogonally adjacent tiles share the Near-Miss pool.
 
-2. Core Mechanics
+---
 
-Grid: 25 tiles, numbered 1 through 25.
+## 2. Core Mechanics & AFK Mode
 
-Epoch: The default round duration is 60 seconds. Bets are rejected at the end of the epoch, including the final safety window.
+- **Grid**: 25 tiles, numbered `1` through `25`.
+- **Epoch Timer**: Rounds run for `epochDuration` seconds (owner-adjustable between 15s and 300s, applied after a timelocked queue).
+- **Single-Bet-Per-Epoch Bitmap**: Players place one bitmap bet per wallet per epoch strictly for `expectedEpoch` via `placeBatchBetsBitmapForEpoch(expectedEpoch, tileMask, amount)` (or `reinvestBetsBitmapForEpoch`). Repeat bets in the same epoch revert with `AlreadyBetInEpoch()`, and mismatched epochs revert with `UnexpectedEpoch()`.
+- **AFK Mode**: If an epoch expires with `totalPool == 0`, no keeper transaction is required. The idle epoch pauses with zero gas until a returning bettor calls `placeBatchBetsBitmapForEpoch` or `reinvestBetsBitmapForEpoch`, which atomically closes the empty epoch and wakes the next epoch in the same transaction.
+- **Fast 1-Tx Resolution + Next-Bet Auto-Resolve**:
+  1. When a non-empty round reaches `epochEndTime` and `block.number > lastBetBlock + 1`, the next bettor targeting `epoch + 1` (manual bet, Reinvest, or Auto-Miner) atomically resolves `epoch` and enters `epoch + 1` in one transaction — or anyone may call `resolveEpoch(epoch)` after a short fallback delay.
+  2. The contract computes `keccak256(abi.encode(blockhash(lastBetBlock + 1), epoch, totalPool, address(this)))` and selects `winningTile = (randSeed % 25) + 1`, eliminating per-round `commitResolve` overhead and keeper gas during continuous rounds.
+  3. If more than 255 blocks elapse past `lastBetBlock + 1` without settlement, `resolveEpoch` yields to the emergency two-step fallback (`commitResolve` -> `revealResolve`, plus `recommitResolve` if that window also expires). Empty epochs with 0 pool skip straight ahead in a single step.
+  4. This blockhash-anchored mechanism resists single-tx resolve grinding on Linea, though it still relies on chain blockhashes and sequencer ordering rather than an external VRF oracle; future VRF hardening remains a separate protocol decision.
 
-Betting: Players can bet on one or more tiles. The contract accepts any amount greater than zero, and the UI validates amounts before submitting transactions.
+---
 
-Resolution: Anyone able to submit a valid transaction can call resolveEpoch after the epoch ends. The UI and keeper infrastructure are expected to resolve rounds automatically.
+## 3. Tokenomics & Fee Split (V11.1 — 0% Burn)
 
-Rewards: Winners claim rewards from the contract. If nobody bet on the winning tile, the base reward rolls into the next epoch.
+Fresh stake in every non-empty resolved round is split strictly in basis points (`10,000 BPS = 100%`):
 
-3. Fee Split
+| Allocation | Share | Destination |
+| --- | --- | --- |
+| **Base Winning Pool** | **94.00%** | Winners on `winningTile` (`+100%` of any carried `rolloverPool` without double fees) |
+| **Surge (2h) Jackpot Pool** | **1.50%** | Shared `surgeJackpotPool` (awarded within a 2-hour uniform/pity window) |
+| **Grand (72h) Jackpot Pool** | **1.50%** | Shared `grandJackpotPool` (awarded within a 72-hour uniform/pity window) |
+| **Near-Miss Consolation** | **0.95%** | Distributed to bets on orthogonally adjacent grid neighbors (`±1`, `±5` without wrap-around); rolls into `xpMerklePool` if no adjacent bets exist |
+| **Weekly Season XP Pool** | **1.00%** | `xpMerklePool` distributed via OpenZeppelin Merkle proofs (`claimSeasonReward`) |
+| **Treasury Fee** | **1.00%** | Accrues to `pendingTreasuryFee` for the timelocked treasury recipient |
+| **Resolver Rewards** | **0.05%** | Full `0.05%` awarded to the resolver (the `epoch + 1` auto-resolving bettor or `resolveEpoch` caller; `0.025%` + `0.025%` in fallback commit-reveal) |
+| **Token Burn** | **0.00%** | Removed in V11 — zero token burn |
 
-Each epoch splits fresh pool volume as follows:
+If nobody bet on the winning tile in a round (`tilePools[epoch][winningTile] == 0`), 94% base reward rolls over (`rolloverPool`) into the next round with a winner, without deducting fees twice.
 
-92% base reward for winning-tile holders.
+---
 
-2% accrues to the daily jackpot pool.
+## 4. Dual Pity-Guaranteed Jackpots: Surge (2h) & Grand (72h)
 
-3% accrues to the weekly jackpot pool.
+LORE V11 replaces fixed UTC calendar boundaries with two independent continuous probability windows that **guarantee a trigger before expiry** once there is a winner:
 
-2% protocol fee, split between treasury accounting and participation rebates.
+- **Surge (2h)** (`SURGE_INTERVAL = 7,200s`, 1.50% accrual): On each winning round, `remainingRounds = ceilDiv(windowEnd - block.timestamp, epochDuration)` determines `1 / remainingRounds` roll probability; at window expiry (`remainingRounds <= 1`), trigger probability reaches **100%**.
+- **Grand (72h)** (`GRAND_INTERVAL = 259,200s`, 1.50% accrual): Same uniform-to-pity guarantee over a 72-hour window. Both jackpots can trigger simultaneously (`S+G`) on the same winning round.
 
-1% burn, sent to the dead address.
+---
 
-Rollover from no-winner epochs is added to the next epoch's base reward pool. Jackpot pools are separate reserves and are only awarded when their on-chain trigger conditions are met.
+## 5. Claims, Reinvestment & Season XP
 
-4. Jackpots
+- **Unified Claim (`claimAll(claimEpochs)`)**: Settles both winning-tile payouts and orthogonal Near-Miss rewards across multiple epochs in one call. No arbitrary owner withdrawal exists; `claimAll` transfers only earned user payouts.
+- **One-Click Compound (`reinvestBetsBitmapForEpoch(expectedEpoch, tileMask, amount, claimEpochs)`)**: Claims pending epoch winnings + Near-Miss payouts and immediately applies them toward new bitmap bets on `expectedEpoch` (pulling only the net shortfall if bets exceed claims, or refunding surplus back to the wallet).
+- **Weekly Season XP Merkle Drops (`claimSeasonReward(week, amount, proof)`)**: Off-chain Season XP is computed once per `(user, epoch)` from round participation, capped stake weight, Mining Hour bonuses (`+50` XP), round wins (`+30` XP), streaks (up to `2.00x`), and clean `5x+` snipes (`+150` XP). Weekly Merkle roots include every active miner (no top-25 cap) and remain claimable on-chain with 30-day UI snapshot retention.
 
-The daily jackpot can trigger once per UTC day on a resolved epoch with at least one winner.
+---
 
-The weekly jackpot can trigger once per Monday-based UTC week on a resolved epoch with at least one winner.
+## 6. Auto-Miner, Wallets & Custody
 
-When a jackpot triggers, the entire accumulated jackpot pool is added to that epoch's winning-tile reward pool. If an epoch has no winner, jackpot pools remain untouched and continue growing.
+- **Auto-Miner**: Automates consecutive epoch-bound bitmap bets (`placeBatchBetsBitmapForEpoch`) according to user-selected bet size, target count, and cycle count while validating balances and transaction receipts. Auto-Miner does not alter per-tile probabilities.
+- **Non-Custodial Model & Privy Embedded Wallets**: Users sign via external wallets or Privy embedded wallets (requiring LINEA for stakes and ETH on Linea for gas). Approved ERC-20 allowances can be revoked at any time. Admin fee, treasury, resolver, and duration updates follow explicit timelocked governance or bounded contract rules.
 
-5. Randomness Model
+---
 
-V9 uses transparent on-chain pseudo-randomness. The hardened source derives the winner tile from block.prevrandao, the previous blockhash, epoch number, current pool state, and jackpot pool state. The resolver address is intentionally excluded from winner entropy.
+## 7. Mainnet & Security Notice
 
-This model is auditable and fully on-chain, but it is not equivalent to VRF or commit-reveal randomness. Removing the resolver address closes caller-address grinding, while sequencer influence over block inputs and transaction inclusion remains part of the risk model. Mainnet launch review should explicitly cover resolver monitoring and any future randomness hardening.
-
-6. Auto-Miner
-
-The Auto-Miner automates repeated participation. Users configure bet size, number of random target tiles, and total cycles. The bot checks wallet balances before each round, persists session state locally, and stops when funds or wallet session state are no longer valid.
-
-Auto-Miner does not improve mathematical odds. It only reduces manual clicking and increases the number of rounds a user can participate in.
-
-7. Wallet And Custody
-
-LORE uses Privy embedded wallets for low-friction transaction signing. Players need LINEA for bets and ETH on Linea for gas.
-
-The game contract is non-custodial in the normal allowance model: tokens stay in the user's wallet until a bet transaction transfers the exact staked amount. Users can revoke token allowances with standard allowance-management tools.
-
-8. Mainnet Readiness
-
-The public copy is written for Linea mainnet, while the current testing environment may still point at Sepolia contracts. Before mainnet launch, deployment addresses, token addresses, explorer links, keeper configuration, resolver monitoring, and production environment variables must be verified against the final Linea mainnet contracts.
+LORE is an on-chain entertainment game on Linea, not an investment product or profit promise. The smart contract is the final source of truth for bets, pool splits, jackpots, claims, and Merkle distributions. Always verify the active contract address and network configuration before signing transactions.

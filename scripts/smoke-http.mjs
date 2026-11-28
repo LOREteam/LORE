@@ -236,7 +236,7 @@ export function assertRuntimeHealthResponse(
     throw new Error("health-runtime public config must include weak identity diagnostics");
   }
   if (expectEpochBoundBets && json.publicConfig.contractRequiresEpochBoundBets !== true) {
-    throw new Error("health-runtime reports a stale build without required protected V10 bets");
+    throw new Error("health-runtime reports a stale build without required epoch-bound bets");
   }
 }
 
@@ -896,32 +896,6 @@ export const HTTP_SMOKE_CHECKS = [
           assertDecimalString(reward.userWinningAmount, `reward ${epoch} userWinningAmount`);
           assertTileId(reward.winningTile, `reward ${epoch} winningTile`);
         }
-      }
-    },
-  },
-  {
-    name: "rebates",
-    path: `/api/rebates?user=${ZERO_ADDRESS}`,
-    assert: async (response, body) => {
-      if (!response.headers.get("content-type")?.includes("application/json")) {
-        throw new Error("expected json");
-      }
-      JSON.parse(body);
-    },
-  },
-  {
-    name: "rebate-history",
-    path: `/api/rebate-history?user=${ZERO_ADDRESS}&limit=32`,
-    assert: async (response, body) => {
-      if (!response.headers.get("content-type")?.includes("application/json")) {
-        throw new Error("expected json");
-      }
-      const json = JSON.parse(body);
-      if (!Array.isArray(json.rows) || typeof json.hasMore !== "boolean") {
-        throw new Error("rebate history payload has an invalid page shape");
-      }
-      if (json.nextCursor !== null && (!Number.isSafeInteger(json.nextCursor) || json.nextCursor <= 0)) {
-        throw new Error("rebate history payload has an invalid cursor");
       }
     },
   },

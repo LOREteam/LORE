@@ -23,11 +23,9 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
-import * as safetyPoolClaimThresholdModule from "../app/lib/safetyPoolClaimThreshold.ts";
 import * as analyticsDepositsStatusModule from "../app/lib/analyticsDepositsStatus.ts";
 import * as liveStateSnapshotModule from "../app/hooks/useGameLiveStateSnapshot.ts";
 import * as gameConstantsModule from "../app/lib/constants.ts";
-import * as archivedV10AbiModule from "../config/generated/lineaOreV10Abi.ts";
 import * as sqliteScopeAuditModule from "./sqlite-scope-audit-lib.mjs";
 import * as chatAuthModule from "../app/lib/chatAuth.ts";
 import * as chatSessionModule from "../app/api/_lib/chatSession.ts";
@@ -52,7 +50,6 @@ import {
   parsePositiveInteger,
 } from "./collect-proof-common.mjs";
 
-const safetyPoolClaimThreshold = safetyPoolClaimThresholdModule.default ?? safetyPoolClaimThresholdModule;
 const analyticsDepositsStatus = analyticsDepositsStatusModule.default ?? analyticsDepositsStatusModule;
 const liveStateSnapshot = liveStateSnapshotModule.default ?? liveStateSnapshotModule;
 const gameConstants = gameConstantsModule.default ?? gameConstantsModule;
@@ -256,100 +253,7 @@ export function runLiveCanaryConfigurationBehaviorTests() {
   );
 }
 
-function runV10BenchmarkConfigurationProbe({ timeoutValue, v10Runs } = {}) {
-  const extraEnvironment = {};
-  if (timeoutValue !== undefined) {
-    extraEnvironment.V10_BEHAVIOR_TIMEOUT_MS = timeoutValue;
-  }
-  return spawnSync(
-    process.execPath,
-    [
-      `--import=${LIVE_CANARY_CONFIGURATION_FETCH_GUARD}`,
-      join(process.cwd(), "node_modules", "tsx", "dist", "cli.mjs"),
-      join(process.cwd(), "scripts", "benchmark-v10-linea-gas.ts"),
-      "--diagnostics-only",
-      ...(v10Runs === undefined ? [] : [`--v10-runs=${v10Runs}`]),
-    ],
-    {
-      cwd: process.cwd(),
-      env: liveCanaryConfigurationProbeEnvironment(extraEnvironment),
-      encoding: "utf8",
-      timeout: 60_000,
-      maxBuffer: 2 * 1024 * 1024,
-      windowsHide: true,
-    },
-  );
-}
-
-function summarizeV10BenchmarkConfigurationProbe(result, expectedError = null) {
-  const stdout = String(result.stdout ?? "");
-  const stderr = String(result.stderr ?? "");
-  const output = `${stdout}\n${stderr}`;
-  if (expectedError !== null) {
-    return {
-      spawnError: result.error?.message ?? null,
-      status: result.status,
-      signal: result.signal,
-      stdoutEmpty: stdout.trim() === "",
-      expectedError: output.includes(expectedError),
-      networkGuardTriggered: output.includes("NETWORK_CALL_FORBIDDEN"),
-    };
-  }
-  let summary = null;
-  try {
-    const lines = stdout.trim().split(/\r?\n/).filter(Boolean);
-    const parsed = JSON.parse(lines.at(-1) ?? "null");
-    summary = {
-      status: parsed?.status ?? null,
-      compilerVersionPinned: /^0\.8\.36\+/.test(String(parsed?.compilerVersion ?? "")),
-      transactionSent: parsed?.transactionSent ?? null,
-      rpcUsed: parsed?.rpcUsed ?? null,
-      environmentFilesLoaded: parsed?.environmentFilesLoaded ?? null,
-      harnessFunctions: parsed?.harnessFunctions ?? null,
-    };
-  } catch {
-    summary = null;
-  }
-  return {
-    spawnError: result.error?.message ?? null,
-    status: result.status,
-    signal: result.signal,
-    stderrEmpty: stderr.trim() === "",
-    summary,
-    networkGuardTriggered: output.includes("NETWORK_CALL_FORBIDDEN"),
-  };
-}
-
-const V10_BENCHMARK_CONFIGURATION_SUCCESS_RECEIPT = {
-  spawnError: null,
-  status: 0,
-  signal: null,
-  stderrEmpty: true,
-  summary: {
-    status: "passed",
-    compilerVersionPinned: true,
-    transactionSent: false,
-    rpcUsed: false,
-    environmentFilesLoaded: false,
-    harnessFunctions: 17,
-  },
-  networkGuardTriggered: false,
-};
-
-function v10BenchmarkConfigurationFailureReceipt() {
-  return {
-    spawnError: null,
-    status: 1,
-    signal: null,
-    stdoutEmpty: true,
-    expectedError: true,
-    networkGuardTriggered: false,
-  };
-}
-
 export function runReleaseCliConfigurationBehaviorTests() {
-  const timeoutMinimumResult = runV10BenchmarkConfigurationProbe({ timeoutValue: "1000", v10Runs: "1" });
-  const timeoutMaximumResult = runV10BenchmarkConfigurationProbe({ timeoutValue: "900000", v10Runs: "1000000" });
   assert.deepEqual(
     summarizeLiveCanaryConfigurationProbe(
       runLiveCanaryConfigurationProbe({
@@ -367,77 +271,6 @@ export function runReleaseCliConfigurationBehaviorTests() {
     ),
     liveCanaryConfigurationFailureReceipt(),
     "live canary must reject Linea mainnet before wallet, RPC, or transaction setup",
-  );
-
-  const timeoutRangeError = "V10_BEHAVIOR_TIMEOUT_MS must be between 1000 and 900000";
-  assert.deepEqual(
-    [
-      summarizeV10BenchmarkConfigurationProbe(timeoutMinimumResult),
-      summarizeV10BenchmarkConfigurationProbe(timeoutMaximumResult),
-      summarizeV10BenchmarkConfigurationProbe(
-        runV10BenchmarkConfigurationProbe({ timeoutValue: "999", v10Runs: "1" }),
-        timeoutRangeError,
-      ),
-      summarizeV10BenchmarkConfigurationProbe(
-        runV10BenchmarkConfigurationProbe({ timeoutValue: "900001", v10Runs: "1" }),
-        timeoutRangeError,
-      ),
-    ],
-    [
-      V10_BENCHMARK_CONFIGURATION_SUCCESS_RECEIPT,
-      V10_BENCHMARK_CONFIGURATION_SUCCESS_RECEIPT,
-      v10BenchmarkConfigurationFailureReceipt(),
-      v10BenchmarkConfigurationFailureReceipt(),
-    ],
-    "V10 diagnostics must accept timeout boundaries and reject values outside the configured range without operational work",
-  );
-
-  const runsRangeError = "--v10-runs must be between 1 and 1000000";
-  assert.deepEqual(
-    [
-      summarizeV10BenchmarkConfigurationProbe(timeoutMinimumResult),
-      summarizeV10BenchmarkConfigurationProbe(timeoutMaximumResult),
-      summarizeV10BenchmarkConfigurationProbe(
-        runV10BenchmarkConfigurationProbe({ timeoutValue: "1000", v10Runs: "0" }),
-        runsRangeError,
-      ),
-      summarizeV10BenchmarkConfigurationProbe(
-        runV10BenchmarkConfigurationProbe({ timeoutValue: "1000", v10Runs: "1000001" }),
-        runsRangeError,
-      ),
-    ],
-    [
-      V10_BENCHMARK_CONFIGURATION_SUCCESS_RECEIPT,
-      V10_BENCHMARK_CONFIGURATION_SUCCESS_RECEIPT,
-      v10BenchmarkConfigurationFailureReceipt(),
-      v10BenchmarkConfigurationFailureReceipt(),
-    ],
-    "V10 diagnostics must accept optimizer-run boundaries and reject values outside the configured range without operational work",
-  );
-
-  const timeoutCanonicalError = "V10_BEHAVIOR_TIMEOUT_MS must be a canonical decimal integer";
-  const runsCanonicalError = "--v10-runs must be a canonical decimal integer";
-  assert.deepEqual(
-    [
-      ...["01000", "1e3", "1000.0"].map((timeoutValue) => summarizeV10BenchmarkConfigurationProbe(
-        runV10BenchmarkConfigurationProbe({ timeoutValue, v10Runs: "1" }),
-        timeoutCanonicalError,
-      )),
-      summarizeV10BenchmarkConfigurationProbe(
-        runV10BenchmarkConfigurationProbe({ timeoutValue: "9007199254740992", v10Runs: "1" }),
-        timeoutRangeError,
-      ),
-      ...["01", "1e2", "1.0"].map((v10Runs) => summarizeV10BenchmarkConfigurationProbe(
-        runV10BenchmarkConfigurationProbe({ timeoutValue: "1000", v10Runs }),
-        runsCanonicalError,
-      )),
-      summarizeV10BenchmarkConfigurationProbe(
-        runV10BenchmarkConfigurationProbe({ timeoutValue: "1000", v10Runs: "9007199254740992" }),
-        runsRangeError,
-      ),
-    ],
-    Array.from({ length: 8 }, () => v10BenchmarkConfigurationFailureReceipt()),
-    "V10 diagnostics must reject leading-zero, exponent, fractional, and unsafe timeout or run values without broad coercion",
   );
 }
 
@@ -715,8 +548,7 @@ export function assertLocalCampaignSourceProvenance() {
     for (const script of [
       "business-logic-isolated-runner.mjs",
       "run-p1-hardening-tests.mjs",
-      "test-contract-v9-invariants.mjs",
-      "test-contract-v10-invariants.mjs",
+      "test-contract-v11.mjs",
       "test-hermetic-build.mjs",
     ]) {
       writeFileSync(join(scriptDirectory, script), "process.exit(0);\n", "utf8");
@@ -864,7 +696,7 @@ export function assertLocalCampaignSourceProvenance() {
     const clean = runCampaignFixturePowerShell(scriptPath, "fixture-clean");
     const cleanEvidence = readEventsSafely("fixture-clean");
     const cleanEvents = cleanEvidence.events ?? [];
-    const expectedCleanStatuses = ["started", ...Array(7).fill("passed"), "completed"];
+    const expectedCleanStatuses = ["started", ...Array(6).fill("passed"), "completed"];
     const cleanUnexpected = clean.status !== 0
       || clean.error !== undefined
       || cleanEvidence.error !== null
@@ -920,7 +752,7 @@ export function assertLocalCampaignSourceProvenance() {
     const parentTransientEvents = readEvents("fixture-parent-transient-restored");
     assert.equal(parentTransient.error, undefined, parentTransient.error?.message);
     assert.equal(parentTransient.status, 0, `${parentTransient.stdout ?? ""}\n${parentTransient.stderr ?? ""}`);
-    assert.deepEqual(parentTransientEvents.map((event) => event.status), ["started", ...Array(7).fill("passed"), "completed"]);
+    assert.deepEqual(parentTransientEvents.map((event) => event.status), ["started", ...Array(6).fill("passed"), "completed"]);
     assertBoundSourceSha(parentTransientEvents, parentTransientSourceSha);
     assert.equal(parentTransientEvents[0].executionSource, "detached-worktree");
     assert.equal(readBehaviorArtifactText(activeP1Path), activeP1Original, "the original source must be restored unchanged");
@@ -1191,7 +1023,7 @@ export function assertLocalCampaignSourceProvenance() {
     const sourceDriftEvents = readEvents("fixture-source-drift");
     assert.deepEqual(
       sourceDriftEvents.map((event) => event.status),
-      ["started", ...Array(6).fill("passed"), "failed", "stopped-on-failure"],
+      ["started", ...Array(5).fill("passed"), "failed", "stopped-on-failure"],
     );
     assertBoundSourceSha(sourceDriftEvents, completionSourceSha);
     assert.equal(sourceDriftEvents.at(-2).sourceIntegrityFailure, "source-snapshot-dirty");
@@ -1277,7 +1109,7 @@ export function runSignoffFinalityEvidenceTests() {
     writeFileSync(envLogPath, "Summary: all checked env gates passed.\n", "utf8");
     writeFileSync(
       chainLogPath,
-      "Summary: direct-chain comparison jackpot safetyPool deposits rewards rebates resolve.\n",
+      "Summary: direct-chain comparison jackpot deposits rewards resolve.\n",
       "utf8",
     );
     const finalityProbeCases = [String(Number.MAX_SAFE_INTEGER), "9999999999999999", "1e3"];
@@ -1348,7 +1180,7 @@ export function runSignoffArtifactBoundaryEvidenceTests() {
     const oversizedEnvLogPath = join(signoffArtifactProbeRoot, "oversized-mainnet-env.log");
     writeFileSync(
       chainLogPath,
-      "Summary: direct-chain comparison jackpot safetyPool deposits rewards rebates resolve.\n",
+      "Summary: direct-chain comparison jackpot deposits rewards resolve.\n",
       "utf8",
     );
     writeFileSync(oversizedEnvLogPath, Buffer.alloc((512 * 1024) + 1, 0x61));
@@ -1441,7 +1273,7 @@ export function runReleaseOperationsTests() {
   assert.equal(launchPolicy.compactStatusCheckByGate.get("G1"), "npm.cmd run proof:mainnet:strict:compact");
   assert.equal(launchPolicy.compactStatusCheckByGate.get("G14"), "npm.cmd run proof:files:summary");
   for (const [gate, markers] of Object.entries({
-    G1: ["contractEnv", "V10 protected bets"],
+    G1: ["contractEnv", "epoch-bound bets"],
     G2: ["ownership.directOwnerReadEvidence", "proof tx"],
     G3: ["randomness.decision", "operator/signer sign-off"],
     G6: ["externalRateLimit", "webReplicaCount", "sharedBucketVerified", "failClosed"],
@@ -1457,7 +1289,7 @@ export function runReleaseOperationsTests() {
   }
   assert.deepEqual(
     verifierLaunchPolicy.requiredProofMarkerExpectations.get("G1"),
-    ["contractEnv", "chain ID", "deploy block", "token", "finality", "V10 protected bets flag", "existing saved artifacts"],
+    ["contractEnv", "chain ID", "deploy block", "token", "finality", "epoch-bound bets flag", "existing saved artifacts"],
   );
   assert.ok(verifierLaunchPolicy.requiredProofMarkerExpectations.get("G8").includes("existing saved artifacts"));
   assert.ok(!launchPolicy.requiredProofMarkerExpectations.get("G8").includes("existing saved artifacts"));
@@ -1495,7 +1327,7 @@ export function runReleaseOperationsTests() {
   });
   assert.equal(remainingLaunch.status, 0, `${remainingLaunch.stdout}\n${remainingLaunch.stderr}`);
   assert.match(remainingLaunch.stdout, /Complete gates: 0\/14[\s\S]*Remaining gates: G1, G2, G3, G4, G5, G6, G7, G8, G9, G10, G11, G12, G13, G14/);
-  assert.match(remainingLaunch.stdout, /Next marker tokens: contractenv, chain-id, deploy-block, token, finality, v10-protected-bets/);
+  assert.match(remainingLaunch.stdout, /Next marker tokens: contractenv, chain-id, deploy-block, token, finality, epoch-bound-bets/);
 
   const liveRoundCanarySource = readFileSync("scripts/live-round-canary.ts", "utf8");
   const liveTestWalletConfigSource = readFileSync("scripts/live-test-wallet-config.mjs", "utf8");
@@ -1607,7 +1439,7 @@ export function runReleaseOperationsTests() {
   assert.ok(prelaunchManifestSummary.checks >= 60, "prelaunch manifest probe must inspect the complete check set");
   assert.deepEqual(prelaunchManifestSummary.externalSequence, [
     "proof:testnet:canary:strict:summary",
-    "proof:testnet:canary:v10:summary",
+    "proof:testnet:canary:matrix:summary",
     "db:backup:summary",
   ]);
   assert.equal(
@@ -2037,9 +1869,9 @@ export function runReleaseOperationsTests() {
     "testnet canary proof must expose a compact strict summary command for launch checks",
   );
   assert.equal(
-    packageScripts["proof:testnet:canary:v10:summary"],
-    "node scripts/analyze-live-canary-proof.mjs --profile=v10-matrix --strict --summary-only --require-epoch-bound --require-v10-gas-matrix --require-v10-deployment-manifest",
-    "V10 testnet canary matrix proof must expose a compact fail-closed summary command",
+    packageScripts["proof:testnet:canary:matrix:summary"],
+    "node scripts/analyze-live-canary-proof.mjs --profile=v11-matrix --strict --summary-only --require-epoch-bound --require-gas-matrix --require-deployment-manifest",
+    "V11 testnet canary matrix proof must expose a compact fail-closed summary command",
   );
   assert.match(
     analyzeCanarySource,
@@ -2183,13 +2015,13 @@ export function runReleaseOperationsTests() {
   assert.deepEqual(resolveCanaryProofProfile(" launch ").requiredRoles, requiredCanaryRoles);
   assert.deepEqual(resolveCanaryProofProfile("TESTNET").requiredRoles, requiredCanaryRoles);
   assert.equal(
-    Object.hasOwn(resolveCanaryProofProfile("v10-matrix"), "requiredRoles"),
+    Object.hasOwn(resolveCanaryProofProfile("v11-matrix"), "requiredRoles"),
     false,
-    "V10 matrix proof must remain exempt from launch/testnet role coverage",
+    "V11 matrix proof must remain exempt from launch/testnet role coverage",
   );
   assert.throws(
     () => resolveCanaryProofProfile("managed-soak"),
-    /--profile must be one of: launch, testnet, v10-matrix/,
+    /--profile must be one of: launch, testnet, v11-matrix/,
     "unknown canary proof profiles must fail closed",
   );
   assert.match(
@@ -2339,7 +2171,7 @@ export function runReleaseOperationsTests() {
   );
   assert.match(
     readFileSync("docs/mainnet-status-board.md", "utf8"),
-    /Latest aggregate verification:[\s\S]*V10 dry-run Preview[\s\S]*transactionSent=false[\s\S]*preview:canary:v10:authorization-ready:summary[\s\S]*npm\.cmd run proof:prelaunch:summary[\s\S]*all required local rows passed[\s\S]*24 external\/status blockers[\s\S]*0\/14 Complete[\s\S]*residual security follow-up 8\/8[\s\S]*appResolveEpochFiles=0[\s\S]*ABI\/indexer storage[\s\S]*sameBlockEventOrdering=true/,
+    /Latest aggregate verification:[\s\S]*dry-run Preview[\s\S]*transactionSent=false[\s\S]*preview:canary:authorization-ready:summary[\s\S]*npm\.cmd run proof:prelaunch:summary[\s\S]*all required local rows passed[\s\S]*0\/14 Complete[\s\S]*residual security follow-up 8\/8[\s\S]*appResolveEpochFiles=0[\s\S]*ABI\/indexer storage[\s\S]*sameBlockEventOrdering=true/,
     "mainnet status board must show the latest aggregate local verification without claiming launch completion",
   );
   assert.match(
@@ -2360,7 +2192,7 @@ export function runReleaseOperationsTests() {
   runSignoffArtifactBoundaryEvidenceTests();
   assert.match(
     collectSignoffSource,
-    /function requireChainComparisonLog[\s\S]*proof:chain[\s\S]*direct\[-\\s\]\?chain[\s\S]*jackpot, safetyPool, deposits, rewards, rebates, and resolve/,
+    /function requireChainComparisonLog[\s\S]*proof:chain[\s\S]*direct\[-\\s\]\?chain[\s\S]*jackpot, deposits, rewards, and resolve/,
     "signoff collector must reject chain logs missing direct-chain comparison coverage",
   );
   assert.match(
@@ -2385,8 +2217,8 @@ export function runReleaseOperationsTests() {
   );
   assert.match(
     collectSignoffSource,
-    /protected-bets-required[\s\S]*NEXT_PUBLIC_CONTRACT_REQUIRES_EPOCH_BOUND_BETS[\s\S]*protectedBetsRequired: isTruthyEnvValue/,
-    "signoff collector must carry the V10 protected-bet flag into final signoff evidence",
+    /epoch-bound-bets-required[\s\S]*NEXT_PUBLIC_CONTRACT_REQUIRES_EPOCH_BOUND_BETS[\s\S]*epochBoundBetsRequired: isTruthyEnvValue/,
+    "signoff collector must carry the epoch-bound bets flag into final signoff evidence",
   );
   runSignoffFinalityEvidenceTests();
   for (const [input, expected] of [["1", 1], [" 42 ", 42], [String(Number.MAX_SAFE_INTEGER), Number.MAX_SAFE_INTEGER]]) {
@@ -2414,18 +2246,18 @@ export function runReleaseOperationsTests() {
   );
   assert.match(
     createSignoffDraftSource,
-    /function requireChainComparisonLog[\s\S]*proof:chain[\s\S]*direct\[-\\s\]\?chain[\s\S]*jackpot, safetyPool, deposits, rewards, rebates, and resolve/,
+    /function requireChainComparisonLog[\s\S]*proof:chain[\s\S]*direct\[-\\s\]\?chain[\s\S]*jackpot, deposits, rewards, and resolve/,
     "signoff draft generator must reject chain logs missing direct-chain comparison coverage",
   );
   assert.match(
     createSignoffDraftSource,
-    /protected-bets-required[\s\S]*NEXT_PUBLIC_CONTRACT_REQUIRES_EPOCH_BOUND_BETS[\s\S]*protectedBetsRequired: isTruthyEnvValue/,
-    "signoff draft generator must carry the V10 protected-bet flag into final signoff evidence",
+    /epoch-bound-bets-required[\s\S]*NEXT_PUBLIC_CONTRACT_REQUIRES_EPOCH_BOUND_BETS[\s\S]*epochBoundBetsRequired: isTruthyEnvValue/,
+    "signoff draft generator must carry the epoch-bound bets flag into final signoff evidence",
   );
   assert.match(
     readFileSync("scripts/check-signoff-proof.mjs", "utf8"),
-    /contractEnv\.protectedBetsRequired !== true[\s\S]*V10 mainnet launch/,
-    "strict signoff proof must reject manifests missing the V10 protected-bet flag",
+    /contractEnv\.epochBoundBetsRequired !== true[\s\S]*V11 mainnet launch/,
+    "strict signoff proof must reject manifests missing the epoch-bound bets flag",
   );
   assert.match(
     liveRoundCanarySource,
@@ -2469,18 +2301,18 @@ export function runReleaseOperationsTests() {
   );
   assert.match(
     liveRoundCanarySource,
-    /V10_MATRIX_ONLY = process\.argv\.includes\("--v10-matrix-only"\)[\s\S]*DRY_RUN = [^;]*\(V10_MATRIX_ONLY && !V10_MATRIX_EXECUTE\)[\s\S]*TARGET_ROUNDS = V10_MATRIX_ONLY \? 6[\s\S]*REPEAT_SAME_BET = V10_MATRIX_ONLY/,
-    "bounded V10 matrix mode must run six repeated cases and remain transaction-free without explicit --execute",
+    /V10_MATRIX_ONLY = process\.argv\.includes\("--matrix-only"\) \|\| process\.argv\.includes\("--v10-matrix-only"\)[\s\S]*DRY_RUN = [^;]*\(V10_MATRIX_ONLY && !V10_MATRIX_EXECUTE\)[\s\S]*TARGET_ROUNDS = V10_MATRIX_ONLY \? 6[\s\S]*REPEAT_SAME_BET = V10_MATRIX_ONLY/,
+    "bounded V11 matrix mode must run six repeated cases and remain transaction-free without explicit --execute",
   );
   assert.equal(
-    packageScripts["live:canary:v10:matrix"],
-    "tsx scripts/live-round-canary.ts --v10-matrix-only",
-    "the bounded V10 matrix command must default to the script's fail-closed dry-run mode",
+    packageScripts["live:canary:matrix"],
+    "tsx scripts/live-round-canary.ts --matrix-only",
+    "the bounded V11 matrix command must default to the script's fail-closed dry-run mode",
   );
   assert.equal(
-    packageScripts["proof:testnet:canary:v10"],
-    "node scripts/analyze-live-canary-proof.mjs --profile=v10-matrix --strict --require-epoch-bound --require-v10-gas-matrix --require-v10-deployment-manifest",
-    "V10 testnet proof command must fail closed on epoch-bound and mined-gas matrix evidence",
+    packageScripts["proof:testnet:canary:matrix"],
+    "node scripts/analyze-live-canary-proof.mjs --profile=v11-matrix --strict --require-epoch-bound --require-gas-matrix --require-deployment-manifest",
+    "V11 testnet proof command must fail closed on epoch-bound and mined-gas matrix evidence",
   );
   const v10CanaryProofDir = mkdtempSync(join(tmpdir(), "lore-v10-canary-proof-"));
   try {
@@ -2639,10 +2471,10 @@ export function runReleaseOperationsTests() {
       return spawnSync(process.execPath, [
         "scripts/analyze-live-canary-proof.mjs",
         logPath,
-        "--profile=v10-matrix",
+        "--profile=v11-matrix",
         "--strict",
         "--require-epoch-bound",
-        "--require-v10-gas-matrix",
+        "--require-gas-matrix",
         ...extraArgs,
       ], {
         cwd: process.cwd(),
@@ -2673,18 +2505,18 @@ export function runReleaseOperationsTests() {
     assert.match(pendingProof.stdout, /failed bets 1/);
     const protectedProof = runV10CanaryProof("protected", [{ ...baseBetEvent, epochBound: true }]);
     assert.equal(protectedProof.status, 1, "the synthetic proof still lacks its required gas matrix");
-    const manifestBoundProof = runV10CanaryProof("manifest-bound", [{ ...baseBetEvent, epochBound: true }], ["--require-v10-deployment-manifest"]);
-    assert.equal(manifestBoundProof.status, 1, "a synthetic non-canonical V10 target must fail the deployment-manifest gate");
-    assert.match(manifestBoundProof.stdout, /target does not match current V10 deployment manifest/);
+    const manifestBoundProof = runV10CanaryProof("manifest-bound", [{ ...baseBetEvent, epochBound: true }], ["--require-deployment-manifest"]);
+    assert.equal(manifestBoundProof.status, 1, "a synthetic non-canonical target must fail the deployment-manifest gate");
+    assert.match(manifestBoundProof.stdout, /V11 Sepolia deployment manifest contractAddress does not match active target|target does not match current (?:V10|V11) deployment manifest/);
     assert.doesNotMatch(protectedProof.stdout, /successful epoch-unbound bets/);
-    assert.match(protectedProof.stdout, /missing V10 gas cases 3-contiguous,3-sparse,5-contiguous,5-sparse,25/);
+    assert.match(protectedProof.stdout, /missing V11 gas cases 3-contiguous,3-sparse,5-contiguous,5-sparse,25/);
     const malformedMatrixProof = runV10CanaryProof("malformed-matrix", [{
       ...baseBetEvent,
       epochBound: true,
       tileCount: "1.0",
     }]);
     assert.equal(malformedMatrixProof.status, 1);
-    assert.match(malformedMatrixProof.stdout, /malformed V10 gas matrix evidence 1/);
+    assert.match(malformedMatrixProof.stdout, /malformed V11 gas matrix evidence 1/);
     const unsafeRoleProof = runV10CanaryProof("unsafe-role", [{
       ...baseBetEvent,
       epochBound: true,
@@ -2908,8 +2740,8 @@ export function runReleaseOperationsTests() {
       matrixEvents.filter((event) => event.repeat !== true),
       ["--summary-only"],
     );
-    assert.equal(missingMatrixRepeatProof.status, 1, "the V10 matrix must retain one repeat fee-measurement receipt per round");
-    assert.match(missingMatrixRepeatProof.stdout, /canonical V10 matrix requires one exact primary\/repeat pair/);
+    assert.equal(missingMatrixRepeatProof.status, 1, "the V11 matrix must retain one repeat fee-measurement receipt per round");
+    assert.match(missingMatrixRepeatProof.stdout, /canonical V11 matrix requires one exact primary\/repeat pair/);
     const dualBetHashAliasProof = runV10CanaryProof(
       "dual-bet-hash-alias",
       [{ ...matrixEvents[0], txHash: "0x" + "8".repeat(64) }, ...matrixEvents.slice(1)],
@@ -4408,8 +4240,8 @@ export function runReleaseOperationsTests() {
   );
   assert.match(
     walletPlaytestSource,
-    /const singleTx = useEpochBoundBets[\s\S]*const batchTx = useEpochBoundBets/,
-    "wallet playtest must keep both V10 sends on the protected path",
+    /const singleTx = await placeEpochBoundBitmapBet\([\s\S]*const batchTx = await placeEpochBoundBitmapBet\(/,
+    "wallet playtest must keep both V11 sends on the protected epoch-bound bitmap path",
   );
   const liveCanaryDryRunPolicy = /const V10_MATRIX_EXECUTE\s*=\s*process\.argv\.includes\("--execute"\);[\s\S]*const LIVE_EXECUTION_CONFIRMED\s*=\s*process\.env\.LIVE_TEST_EXECUTE === "1" && process\.argv\.includes\("--execute-live"\);[\s\S]*const DRY_RUN\s*=\s*!LIVE_EXECUTION_CONFIRMED \|\| \(V10_MATRIX_ONLY && !V10_MATRIX_EXECUTE\);/;
   const liveCanaryDryRunPolicyOffset = liveRoundCanarySource.search(liveCanaryDryRunPolicy);
@@ -4429,7 +4261,7 @@ export function runReleaseOperationsTests() {
     ["singleFlightLease", liveCanaryMainSource.indexOf("executionLease = acquireValidatedV10CanaryExecutionLease({")],
     ["oneShotPreviewConsent", liveCanaryMainSource.indexOf("consumeValidatedPreviewConsent({")],
     ["rpcSetup", liveCanaryMainSource.indexOf("const readRpcUrls = getStableLineaReadRpcs(")],
-    ["runtimeProof", liveCanaryMainSource.indexOf("const runtimeIdentity = await assertV10RuntimeIdentity({")],
+    ["runtimeProof", liveCanaryMainSource.indexOf("const runtimeIdentity = await assertV11RuntimeIdentity({")],
     ["publicOnlyWallets", liveCanaryMainSource.indexOf("const admissionWallets = loadDryRunWallets(publicWalletConfig);")],
     ["pinnedAdmission", liveCanaryMainSource.search(/writeCanaryAdmission\(\{[\s\S]*logPath,[\s\S]*previewBinding,[\s\S]*runtimeIdentity,[\s\S]*deploymentManifest,[\s\S]*plannedSpendByRole,[\s\S]*walletSetSha256: publicWalletConfig\.walletSetSha256,[\s\S]*wallets: admissionWallets,[\s\S]*\}\);/)],
     ["liveOnlyExecutionBranch", liveCanaryMainSource.search(liveOnlyExecutionBranch)],
@@ -4530,94 +4362,21 @@ export function runReleaseOperationsTests() {
     "live canary must verify the exact allowance after every approval receipt",
   );
   assert.equal(
-    packageScripts["preview:canary:v10:dry-run"],
+    packageScripts["preview:canary:dry-run"],
     "node scripts/create-v10-canary-dry-run-preview.mjs",
-    "V10 dry-run Preview must expose a one-command reproducible operator path",
+    "Dry-run Preview must expose a one-command reproducible operator path",
   );
   assert.equal(
-    packageScripts["preview:canary:v10:dry-run:summary"],
+    packageScripts["preview:canary:dry-run:summary"],
     "node scripts/check-v10-dry-run-preview.mjs",
-    "V10 dry-run Preview must expose a lightweight validator for autonomous status without rerunning live dry-run commands",
+    "Dry-run Preview must expose a lightweight validator for autonomous status without rerunning live dry-run commands",
   );
   assert.equal(
-    packageScripts["preview:canary:v10:authorization-ready:summary"],
+    packageScripts["preview:canary:authorization-ready:summary"],
     "node scripts/check-v10-dry-run-preview.mjs --require-fresh-authorization",
-    "V10 dry-run Preview must expose a strict freshness validator before requesting real-transaction authorization",
+    "Dry-run Preview must expose a strict freshness validator before requesting real-transaction authorization",
   );
-  const v10CompilerMatrixSource = readFileSync("scripts/benchmark-contract-v10.mjs", "utf8");
-  const v10BenchmarkSource = readFileSync("scripts/benchmark-v10-linea-gas.ts", "utf8");
-  assert.match(
-    v10CompilerMatrixSource,
-    /MAX_BENCHMARK_CONTRACT_SOURCE_BYTES = 2 \* 1024 \* 1024[\s\S]*function readBoundedUtf8File\(filePath, maxBytes, label\)[\s\S]*const stats = fs\.statSync\(filePath\)[\s\S]*!stats\.isFile\(\)[\s\S]*stats\.size > maxBytes[\s\S]*too large to benchmark safely[\s\S]*fs\.readFileSync\(filePath, "utf8"\)/,
-    "V10 compiler matrix benchmark must size-gate local contract sources and imports before reading",
-  );
-  assert.match(
-    v10CompilerMatrixSource,
-    /function readImport\(importPath\)[\s\S]*path\.resolve\(importPath\)[\s\S]*path\.resolve\("node_modules", importPath\)[\s\S]*readBoundedUtf8File\(candidate, MAX_BENCHMARK_CONTRACT_SOURCE_BYTES[\s\S]*error\?\.code !== "ENOENT"[\s\S]*throw error/,
-    "V10 compiler matrix benchmark must keep deterministic import lookup while failing closed on non-file or oversized matches",
-  );
-  assert.match(
-    v10CompilerMatrixSource,
-    /function compile\(\{ compiler, contractPath, contractName, runs, viaIR \}\)[\s\S]*readBoundedUtf8File\([\s\S]*contractPath[\s\S]*MAX_BENCHMARK_CONTRACT_SOURCE_BYTES[\s\S]*`contract source \$\{contractPath\}`[\s\S]*replace\(\/\\r\\n\?\//,
-    "V10 compiler matrix benchmark must size-gate root contract sources before compiling",
-  );
-  assert.match(
-    v10BenchmarkSource,
-    /BEHAVIOR_ONLY_TIMEOUT_MS[\s\S]*withBenchmarkTimeout[\s\S]*behavior-benchmark-timeout/,
-    "V10 behavior benchmark must fail closed instead of hanging indefinitely",
-  );
-  assert.match(
-    v10BenchmarkSource,
-    /type BenchmarkRow = \{[\s\S]*gasLimit: number;[\s\S]*gasDeltaVsV9\?: number;[\s\S]*function toSafeDisplayInteger\(value: bigint, label: string\): number[\s\S]*value < 0n \|\| value > MAX_SAFE_INTEGER_BIGINT[\s\S]*return Number\(value\)[\s\S]*const rows: BenchmarkRow\[\] = \[\][\s\S]*gasLimitNumber = toSafeDisplayInteger\(gasLimit[\s\S]*gasLimit: gasLimitNumber[\s\S]*gasLimit: toSafeDisplayInteger\(BigInt\(estimate\.gasLimit\)[\s\S]*baselineByCase[\s\S]*row\.gasLimit - baseline[\s\S]*row\.gasDeltaVsV9 >= 0/,
-    "V10 gas benchmark must safely narrow RPC gas limits before report rows and regression deltas",
-  );
-  assert.doesNotMatch(
-    v10BenchmarkSource,
-    /Number\(BigInt\((?:estimate|jackpotCheckEstimate|jackpotAwardEstimate|emptyAdvanceEstimate)\.gasLimit\)\)|Number\((?:v9Deployment|v10Deployment)\.gasLimit\)|Number\(row\.gasLimit\)|Number\(row\.gasDeltaVsV9\)/,
-    "V10 gas benchmark must not broadly coerce gas-limit or delta fields after parsing",
-  );
-  assert.match(
-    v10BenchmarkSource,
-    /MAX_SAFE_INTEGER_BIGINT = BigInt\(Number\.MAX_SAFE_INTEGER\)[\s\S]*MAX_RPC_RESPONSE_BYTES[\s\S]*CONTENT_LENGTH_RE[\s\S]*function parseContentLengthHeader\(value: string \| null\)[\s\S]*const parsed = BigInt\(value\)[\s\S]*parsed > MAX_SAFE_INTEGER_BIGINT[\s\S]*return Number\(parsed\)[\s\S]*async function readBoundedJsonResponse[\s\S]*parseContentLengthHeader\(response\.headers\.get\("content-length"\)\)[\s\S]*new TextDecoder\("utf-8", \{ fatal: true \}\)[\s\S]*reader\.cancel[\s\S]*rpcRequest/,
-    "V10 Linea gas benchmark RPC reads must strictly parse and bound JSON response bodies in the shared helper",
-  );
-  assert.match(
-    v10BenchmarkSource,
-    /MAX_BENCHMARK_SOURCE_BYTES = 2 \* 1024 \* 1024;[\s\S]*MAX_BENCHMARK_COMPILER_CONFIG_BYTES = 512 \* 1024;[\s\S]*MAX_PREPARED_INITCODE_BYTES = 256 \* 1024;[\s\S]*function readBoundedUtf8File\(filePath: string, maxBytes: number, label: string\): string[\s\S]*const stats = fs\.statSync\(filePath\)[\s\S]*!stats\.isFile\(\)[\s\S]*stats\.size > maxBytes[\s\S]*too large to benchmark safely[\s\S]*fs\.readFileSync\(filePath, "utf8"\)/,
-    "V10 gas benchmark must size-gate local source, compiler config, and prepared initcode reads",
-  );
-  assert.match(
-    v10BenchmarkSource,
-    /JSON\.parse\([\s\S]*readBoundedUtf8File\([\s\S]*"contracts\/LineaOreV10\.compiler-config\.json"[\s\S]*MAX_BENCHMARK_COMPILER_CONFIG_BYTES[\s\S]*"V10 compiler config"/,
-    "V10 gas benchmark must size-gate the compiler config before JSON parsing",
-  );
-  assert.match(
-    v10BenchmarkSource,
-    /function readImport\(importPath: string\)[\s\S]*path\.resolve\(importPath\)[\s\S]*path\.resolve\("node_modules", importPath\)[\s\S]*readBoundedUtf8File\(candidate, MAX_BENCHMARK_SOURCE_BYTES[\s\S]*NodeJS\.ErrnoException[\s\S]*code !== "ENOENT"[\s\S]*throw error/,
-    "V10 gas benchmark must keep deterministic import lookup while failing closed on non-file or oversized matches",
-  );
-  assert.match(
-    v10BenchmarkSource,
-    /function compileContract\([\s\S]*readBoundedUtf8File\([\s\S]*contractPath[\s\S]*MAX_BENCHMARK_SOURCE_BYTES[\s\S]*`contract source \$\{contractPath\}`[\s\S]*replace\(\/\\r\\n\?\//,
-    "V10 gas benchmark must size-gate root contract sources before compiling",
-  );
-  assert.match(
-    v10BenchmarkSource,
-    /if \(deploymentOnly\) \{[\s\S]*readBoundedUtf8File\([\s\S]*"\.tmp\/v10-canonical-initcode\.hex"[\s\S]*MAX_PREPARED_INITCODE_BYTES[\s\S]*"prepared V10 initcode"[\s\S]*prepared V10 initcode does not match/,
-    "V10 deployment gas benchmark must size-gate prepared initcode before comparing it",
-  );
-  assert.doesNotMatch(
-    v10BenchmarkSource,
-    /Number\(response\.headers\.get\("content-length"\)\)/,
-    "V10 Linea gas benchmark RPC reads must not broadly coerce content-length headers",
-  );
-  assert.doesNotMatch(
-    v10BenchmarkSource,
-    /response\.json\(\)/,
-    "V10 Linea gas benchmark RPC reads must not use unbounded response.json",
-  );
-  const v10PostdeployPlanSource = readFileSync("scripts/plan-v10-postdeploy-canary.ts", "utf8");
-  const v10RuntimeIdentitySource = readFileSync("scripts/v10-runtime-identity.ts", "utf8");
+  const v11RuntimeIdentitySource = readFileSync("scripts/v11-runtime-identity.ts", "utf8");
   const sharedGameFunctions = new Set(
     gameConstants.GAME_ABI
       .filter((item) => item.type === "function")
@@ -4633,26 +4392,13 @@ export function runReleaseOperationsTests() {
       .filter((item) => item.type === "function")
       .map((item) => item.name),
   );
-  const archivedV10Abi = archivedV10AbiModule.default ?? archivedV10AbiModule;
-  const archivedV10Functions = new Set(
-    archivedV10Abi.GAME_ABI
-      .filter((item) => item.type === "function")
-      .map((item) => item.name),
-  );
-  const archivedV10Events = new Set(
-    archivedV10Abi.GAME_EVENTS_ABI
-      .filter((item) => item.type === "event")
-      .map((item) => item.name),
-  );
   assert.equal(
-    sharedGameFunctions.has("claimAll") && sharedGameFunctions.has("commitResolve") && sharedGameFunctions.has("revealResolve"),
+    sharedGameFunctions.has("claimAll")
+      && sharedGameFunctions.has("resolveEpoch")
+      && sharedGameFunctions.has("commitResolve")
+      && sharedGameFunctions.has("revealResolve"),
     true,
-    "the shared active V11 game ABI must expose claimAll and two-step commit-reveal resolve functions",
-  );
-  assert.equal(
-    archivedV10Functions.has("epochRewardClaimed"),
-    true,
-    "the archived V10 ABI must keep aggregate reward claims for V10 solvency compatibility",
+    "the shared active V11.1 game ABI must expose claimAll, 1-tx resolveEpoch, and fallback commit-reveal resolve functions",
   );
   assert.equal(
     sharedTokenFunctions.has("decimals"),
@@ -4660,7 +4406,7 @@ export function runReleaseOperationsTests() {
     "the shared token ABI must expose the 18-decimal runtime boundary",
   );
   const activeV11IndexedFinancialEvents = [
-    "BetPlaced",
+    "BatchBetPlaced",
     "EpochResolved",
     "JackpotWon",
     "RewardClaimed",
@@ -4681,282 +4427,15 @@ export function runReleaseOperationsTests() {
       `indexer must keep an explicit ${eventName} decode/handler reference`,
     );
   }
-  const archivedV10FinancialEvents = [
-    "BetPlaced",
-    "BatchBetsPlaced",
-    "BatchBetsSameAmountPlaced",
-    "BatchBetsBitmapPlaced",
-    "EpochResolved",
-    "DailyJackpotAwarded",
-    "WeeklyJackpotAwarded",
-    "RewardClaimed",
-    "RewardBatchClaimed",
-    "RebateClaimed",
-    "RebateBatchClaimed",
-    "RewardDustSettled",
-    "RebateDustSettled",
-    "RewardDustBatchSettled",
-    "RebateDustBatchSettled",
-    "ResolverRewardAccrued",
-    "ResolverRewardClaimed",
-    "ProtocolFeesFlushed",
-  ];
-  for (const archivedEvent of archivedV10FinancialEvents) {
-    assert.equal(
-      archivedV10Events.has(archivedEvent),
-      true,
-      `archived V10 GAME_EVENTS_ABI must preserve ${archivedEvent}`,
-    );
-  }
-  assert.doesNotMatch(
-    v10PostdeployPlanSource,
-    /createWalletClient|privateKey|writeContract|sendTransaction|\bwalletClient\b/,
-    "V10 post-deploy planning must remain transaction-free and must not load signing material",
-  );
-  assert.doesNotMatch(
-    v10PostdeployPlanSource,
-    /\.env\.live-test-wallets/,
-    "V10 post-deploy planning must never read the secret-bearing live wallet file",
-  );
   assert.match(
-    v10PostdeployPlanSource,
-    /\.env\.live-test-addresses[\s\S]*replace\(\/\^\\uFEFF\/[\s\S]*public-only/,
-    "V10 post-deploy planning must use a dedicated public-address file when process env is absent",
-  );
-  assert.match(
-    v10PostdeployPlanSource,
-    /function parsePublicAddressEnvLine\(line: string\)[\s\S]*replace\(\/\^export\\s\+\/[\s\S]*match\(\/\^\(\[A-Z0-9_\]\+\)\\s\*=\\s\*\(\.\*\?\)\\s\*\(\?:#\.\*\)\?\$\/\)[\s\S]*replace\(\/\^\["'\]\|\["'\]\$\/g, ""\)/,
-    "V10 post-deploy planning must parse normal dotenv public-address lines without requiring exact KEY=value formatting",
-  );
-  assert.match(
-    v10PostdeployPlanSource,
-    /MAX_V10_PUBLIC_ADDRESS_FILE_BYTES = 64 \* 1024;[\s\S]*function readBoundedUtf8File\(filePath: string, maxBytes: number, label: string\)[\s\S]*const stats = statSync\(filePath\)[\s\S]*!stats\.isFile\(\)[\s\S]*stats\.size > maxBytes[\s\S]*too large to validate safely[\s\S]*readFileSync\(filePath, "utf8"\)/,
-    "V10 post-deploy planning must size-gate public-address artifacts before reading",
-  );
-  assert.match(
-    v10RuntimeIdentitySource,
-    /readV10RuntimeIdentityManifest[\s\S]*readBoundedV10Utf8File\(\s*manifestPath,\s*MAX_V10_COMPILATION_MANIFEST_BYTES,\s*"Canonical V10 compilation manifest"[\s\S]*normalizeV10ExecutableRuntime[\s\S]*normalizedExecutableRuntimeSha256/,
-    "shared V10 runtime identity must size-gate and normalize the canonical compilation manifest",
-  );
-  assert.match(
-    v10PostdeployPlanSource,
-    /\.env\.live-test-addresses[\s\S]*existsSync\(addressFile\)[\s\S]*readBoundedUtf8File\([\s\S]*addressFile[\s\S]*MAX_V10_PUBLIC_ADDRESS_FILE_BYTES[\s\S]*public-only address file[\s\S]*replace\(\/\^\\uFEFF\//,
-    "V10 post-deploy planning must reject directory or oversized public-address files before reading",
-  );
-  assert.doesNotMatch(
-    v10PostdeployPlanSource,
-    /fallback\([^;]*rank:\s*true/s,
-    "one-shot V10 post-deploy planning must not keep the process alive with RPC ranking timers",
-  );
-  const v10SnapshotReadCalls = v10PostdeployPlanSource.split("client.readContract({").length - 1;
-  const v10SnapshotReadPins = v10PostdeployPlanSource.split("...readSnapshot").length - 1;
-  assert.equal(
-    v10SnapshotReadPins,
-    v10SnapshotReadCalls,
-    "every V10 post-deploy contract read must use the fixed snapshot block",
-  );
-  assert.match(
-    v10PostdeployPlanSource,
-    /const snapshotBlock = block\.number;[\s\S]*assertV10RuntimeIdentity\(\{[\s\S]*contractAddress: CONTRACT_ADDRESS,[\s\S]*deployBlock: CONTRACT_DEPLOY_BLOCK,[\s\S]*expectedChainId: APP_CHAIN\.id,[\s\S]*snapshotBlock,[\s\S]*snapshotBlockHash: block\.hash,[\s\S]*getBytecode\(\{ address: CONTRACT_ADDRESS, blockNumber: snapshotBlock \}\)[\s\S]*snapshot: \{[\s\S]*blockNumber: snapshotBlock\.toString\(\)/,
-    "V10 post-deploy identity must bind configured chain/address/deploy block before snapshot output",
-  );
-  assert.match(
-    v10PostdeployPlanSource,
-    /getBytecode\(\{ address: LINEA_TOKEN_ADDRESS, blockNumber: snapshotBlock \}\)[\s\S]*functionName: "decimals"[\s\S]*if \(!tokenBytecode\)[\s\S]*contractToken[\s\S]*if \(tokenDecimals !== 18\)[\s\S]*tokenBoundary: \{[\s\S]*runtimePresent: true[\s\S]*immutableMatch: true[\s\S]*decimals: tokenDecimals/,
-    "V10 post-deploy planning must prove token runtime, immutable identity, and decimals before financial output",
-  );
-  assert.match(
-    v10PostdeployPlanSource,
-    /async function simulateAndEstimate\([\s\S]*snapshotBlock: bigint[\s\S]*simulateContract\(\{[\s\S]*blockNumber: snapshotBlock[\s\S]*estimateContractGas\(\{[\s\S]*blockNumber: snapshotBlock/,
-    "positive V10 simulations and estimates must use the fixed snapshot block",
-  );
-  assert.match(
-    v10PostdeployPlanSource,
-    /async function requireExpectedRevert\([\s\S]*snapshotBlock: bigint[\s\S]*simulateContract\(\{[\s\S]*blockNumber: snapshotBlock[\s\S]*requireExpectedRevert\(client, call, snapshotBlock\)/,
-    "negative V10 simulations must use the same fixed snapshot block",
-  );
-  assert.match(
-    v10PostdeployPlanSource,
-    /simulateContract[\s\S]*estimateContractGas[\s\S]*claimRewards[\s\S]*claimEpochsRebate[\s\S]*claimResolverRewards[\s\S]*flushProtocolFees[\s\S]*resolveEpoch/,
-    "V10 post-deploy planning must simulate every remaining bounded mutation class",
-  );
-  assert.match(
-    v10PostdeployPlanSource,
-    /nextAuthorization: !adminStateClean[\s\S]*blockedBy: adminBlockReason[\s\S]*: resolveReady[\s\S]*transactionLimit: 1[\s\S]*rerunRequiredAfterReceipt: true[\s\S]*invalidatedByResolve: resolveReady/,
-    "V10 post-deploy planning must block untrusted governance before isolating resolve from claims",
-  );
-  const v10ResolveBarrierIndex = v10PostdeployPlanSource.indexOf("const resolveReady =");
-  const v10ClaimPlanningIndex = v10PostdeployPlanSource.indexOf("const rolesToPlan =");
-  assert.ok(
-    v10ResolveBarrierIndex >= 0 && v10ResolveBarrierIndex < v10ClaimPlanningIndex,
-    "V10 post-deploy planning must decide the resolve barrier before discovering role claims",
-  );
-  assert.match(
-    v10PostdeployPlanSource,
-    /const claimPlanningReady = scanComplete && !resolveReady && adminStateClean;[\s\S]*const rolesToPlan = claimPlanningReady \? roles : \[\];[\s\S]*if \(claimPlanningReady && \(ownerFees > 0n \|\| burnFees > 0n\)\)/,
-    "V10 post-deploy planning must skip claim and fee-flush simulations while resolve or governance blocks the phase",
-  );
-  assert.match(
-    v10PostdeployPlanSource,
-    /V10_EXPECTED_CURRENT_OWNER[\s\S]*V10_EXPECTED_CURRENT_FEE_RECIPIENT[\s\S]*V10_EXPECTED_CURRENT_EPOCH_DURATION[\s\S]*functionName: "owner"[\s\S]*functionName: "feeRecipient"[\s\S]*functionName: "epochDuration"[\s\S]*const ownerMatches =[\s\S]*const feeRecipientMatches =[\s\S]*const epochDurationMatches =[\s\S]*const adminBlockReason =[\s\S]*const adminStateClean = adminBlockReason === null;[\s\S]*const resolvePlanningReady = resolveReady && adminStateClean;[\s\S]*if \(resolvePlanningReady\)[\s\S]*recommendedResolveGasLimit = resolvePlanningReady/,
-    "V10 post-deploy planning must fail closed before recommending mutations under unexpected or pending governance",
-  );
-  assert.match(
-    v10PostdeployPlanSource,
-    /function plannedCallCount\(ready: boolean\)[\s\S]*return ready \? 1 : 0[\s\S]*plannedTransactions:[\s\S]*plannedCallCount\(rewardEpochs\.length > 0\)[\s\S]*plannedCallCount\(rebateEpochs\.length > 0\)[\s\S]*plannedCallCount\(resolverReward > 0n\)[\s\S]*admin: \{[\s\S]*clean: adminStateClean[\s\S]*ownerMatch: ownerMatches[\s\S]*feeRecipientMatch: feeRecipientMatches[\s\S]*epochDurationMatch: epochDurationMatches[\s\S]*currentlySimulatedTransactions: claimPhaseTransactions \+ plannedCallCount\(resolvePlanningReady\)/,
-    "V10 post-deploy output must expose governance matches without printing addresses and count only permitted simulations through explicit planned-call counters",
-  );
-  assert.doesNotMatch(
-    v10PostdeployPlanSource,
-    /Number\(resolvePlanningReady\)|Number\(rewardEpochs\.length > 0\)|Number\(rebateEpochs\.length > 0\)|Number\(resolverReward > 0n\)/,
-    "V10 post-deploy planner must not count authorization calls through broad boolean-to-number coercion",
-  );
-  assert.match(
-    v10PostdeployPlanSource,
-    /operationalBoundary: \{[\s\S]*transactionSent: false[\s\S]*signingMaterialLoaded: false[\s\S]*walletClientCreated: false[\s\S]*contractWriteSubmitted: false[\s\S]*outputAddressFree: true[\s\S]*operationalBoundary: output\.operationalBoundary/,
-    "V10 post-deploy summary must explicitly state that planning is transaction-free and does not load signing material",
-  );
-  assert.doesNotMatch(
-    v10PostdeployPlanSource,
-    /createWalletClient|privateKeyToAccount|sendTransaction|writeContract/,
-    "V10 post-deploy planner must remain a read-only public-client planner with no wallet signing or write helpers",
-  );
-  assert.match(
-    v10PostdeployPlanSource,
-    /if \(resolveReady\) \{[\s\S]*negativeCalls\.push\([\s\S]*expectedError: "EpochClosing"[\s\S]*label: "funded expired protected bet"/,
-    "V10 post-deploy planning must only expect EpochClosing from a currently funded expired epoch",
-  );
-  assert.match(
-    v10PostdeployPlanSource,
-    /const firstResolvedEpoch = firstResolved\?\.epoch[\s\S]*const openClaimWindowEpoch = firstResolved[\s\S]*resolvedEpochs\.find\([\s\S]*block\.timestamp < epoch\.resolvedAt \+ DUST_SETTLE_DELAY[\s\S]*expectedError: openClaimWindowEpoch \? "NoWinningBet" : "RewardClaimWindowExpired"[\s\S]*if \(openClaimWindowEpoch\) \{[\s\S]*DustSettlementDelayNotReached[\s\S]*openClaimWindowChecksApplied: Boolean\(openClaimWindowEpoch\)/,
-    "V10 post-deploy claim and dust negatives must follow the one-year lifecycle instead of becoming stale",
-  );
-  assert.match(
-    v10PostdeployPlanSource,
-    /resolverRewardsByRole = new Map\([\s\S]*pendingResolverRewards[\s\S]*knownResolverLiability[\s\S]*resolverRewardsByRole\.get\(role\.role\)/,
-    "V10 post-deploy planning must include known resolver liabilities without rereading them during claim planning",
-  );
-  assert.match(
-    v10PostdeployPlanSource,
-    /const claimPhaseCalls: SanitizedPlannedCall\[\] = \[\];[\s\S]*functionName: "claimRewards"[\s\S]*functionName: "claimEpochsRebate"[\s\S]*functionName: "claimResolverRewards"[\s\S]*functionName: "flushProtocolFees"[\s\S]*claimPhaseCalls\.length !== claimPhaseTransactions[\s\S]*calls: claimPhaseCalls/,
-    "V10 post-deploy authorization must expose one sanitized exact call per permitted claim or flush transaction",
-  );
-  assert.match(
-    v10PostdeployPlanSource,
-    /SUMMARY_ONLY = process\.argv\.includes\("--summary-only"\)[\s\S]*output\.nextAuthorization\.calls\.reduce[\s\S]*typeof call === "string" \? call : call\.functionName[\s\S]*callCounts/,
-    "V10 post-deploy planner must support compact summary output without dropping resolve-only authorization calls",
-  );
-  assert.match(
-    v10PostdeployPlanSource,
-    /claimManifestGas[\s\S]*BigInt\(call\.estimatedGas\)[\s\S]*claimManifestTransfers[\s\S]*parseUnits\(call\.expectedTransferLinea, 18\)[\s\S]*claimManifestGas !== claimPhaseGas[\s\S]*claimManifestTransfers !== claimPhaseTransfers[\s\S]*recommendedGasLimit\) <= BigInt\(call\.estimatedGas\)/,
-    "V10 post-deploy authorization must fail closed when exact call totals or gas limits diverge",
-  );
-  assert.match(
-    v10PostdeployPlanSource,
-    /type SanitizedPlannedCall = \{[\s\S]*role: RoleName;[\s\S]*functionName: PlannedCall\["functionName"\];[\s\S]*epochs: string\[\];[\s\S]*estimatedGas: string;[\s\S]*recommendedGasLimit: string;[\s\S]*expectedTransferLinea: string;/,
-    "V10 post-deploy call manifests must remain address-free while carrying exact gas and transfer bounds",
-  );
-  assert.match(
-    v10PostdeployPlanSource,
-    /epochRewardClaimed[\s\S]*epoch\.rewardClaimed > epoch\.rewardPool \|\| epoch\.rebateClaimed > epoch\.rebatePool[\s\S]*outstandingRewardLiability \+= epoch\.rewardPool - epoch\.rewardClaimed[\s\S]*outstandingRebateLiability \+= epoch\.rebatePool - epoch\.rebateClaimed/,
-    "V10 post-deploy planning must fail closed on overclaimed pools and retain every unsettled epoch liability",
-  );
-  assert.match(
-    v10PostdeployPlanSource,
-    /const lowerBoundLiability =[\s\S]*currentData\[0\][\s\S]*rolloverPool[\s\S]*dailyJackpotPool[\s\S]*weeklyJackpotPool[\s\S]*ownerFees[\s\S]*burnFees[\s\S]*knownResolverLiability[\s\S]*outstandingRewardLiability[\s\S]*outstandingRebateLiability[\s\S]*covered: lowerBoundCovered[\s\S]*if \(!lowerBoundCovered \|\| contractBalance < claimPhaseTransfers\)/,
-    "V10 post-deploy planning must enforce the complete observable liability lower bound",
-  );
-  assert.match(
-    v10PostdeployPlanSource,
-    /currentClaimPhase: \{[\s\S]*complete: claimPlanningReady[\s\S]*skipped: !claimPlanningReady[\s\S]*skipReason: claimPlanningSkipReason/,
-    "V10 post-deploy output must explain when the claim phase was deliberately skipped",
-  );
-  assert.match(
-    v10PostdeployPlanSource,
-    /const scanComplete = scanFrom === 1n[\s\S]*truncated: !scanComplete[\s\S]*transactionLimit: 0[\s\S]*resolved-history scan is truncated/,
-    "V10 post-deploy planning must block claim and fee-flush authorization when history is truncated",
-  );
-  assert.match(
-    v10PostdeployPlanSource,
-    /const READ_BATCH_SIZE = 4;[\s\S]*async function mapInBatches[\s\S]*values\.slice\(offset, offset \+ READ_BATCH_SIZE\)\.map\(mapper\)[\s\S]*readBatchSize: READ_BATCH_SIZE/,
-    "V10 post-deploy discovery must expose and enforce bounded read concurrency",
-  );
-  assert.match(
-    v10RuntimeIdentitySource,
-    /LineaOreV10\.compilation\.json[\s\S]*verifyCanonicalV10CompilationProvenance[\s\S]*assertV10RuntimeIdentity[\s\S]*getBytecode\(\{ address: contractAddress, blockNumber: deployBlock - 1n \}\)[\s\S]*getBytecode\(\{ address: contractAddress, blockNumber: deployBlock \}\)[\s\S]*getBytecode\(\{ address: contractAddress, blockNumber: snapshotBlock \}\)/,
-    "shared V10 identity must verify canonical provenance and bind pre-deploy, deploy-block, and pinned snapshot code",
-  );
-  const runtimeIdentityGateIndex = v10PostdeployPlanSource.indexOf("assertV10RuntimeIdentity({");
-  const firstLiabilityReadIndex = v10PostdeployPlanSource.indexOf('functionName: "accruedOwnerFees"');
-  assert.ok(
-    runtimeIdentityGateIndex >= 0 &&
-      firstLiabilityReadIndex >= 0 &&
-      runtimeIdentityGateIndex < firstLiabilityReadIndex,
-    "V10 runtime identity must pass before any mutation planning reads or simulations",
-  );
-  assert.match(
-    v10PostdeployPlanSource,
-    /runtimeIdentity,[\s\S]*scan:/,
-    "V10 post-deploy output must expose the successful executable-runtime identity gate",
-  );
-  assert.match(
-    v10PostdeployPlanSource,
-    /const scannedEpochs = await mapInBatches<bigint, ResolvedEpoch \| null>[\s\S]*winningPool = claimPlanningReady[\s\S]*const roleEpochStates = await mapInBatches\(resolvedEpochs/,
-    "V10 post-deploy discovery must batch epoch and per-role reads while loading each winning pool once",
-  );
-  assert.match(
-    v10PostdeployPlanSource,
-    /expectedResolverReward = \(currentData\[0\] \* 5n\) \/ 10_000n[\s\S]*estimatedResolveFee = resolveGas \* currentGasPrice[\s\S]*breakEvenEthPerLinea/,
-    "V10 post-deploy planning must expose resolver break-even without assuming a token price",
-  );
-  assert.match(
-    v10PostdeployPlanSource,
-    /RESOLVE_GAS_FLOOR = 500_000n[\s\S]*bufferedResolveGas[\s\S]*recommendedResolveGasLimit[\s\S]*recommendedGasLimit:/,
-    "V10 post-deploy planning must separate dynamic resolve estimates from a conservative execution gas limit",
-  );
-  for (const expectedError of [
-    "NotResolved",
-    "NoWinningBet",
-    "RewardClaimWindowExpired",
-    "NothingToClaim",
-    "NoRebateAvailable",
-    "UnexpectedEpoch",
-    "InvalidTile",
-    "InvalidTileMask",
-    "ArraysMismatch",
-    "InvalidEpochDuration",
-    "InvalidFeeRecipient",
-    "NoPendingEpochDurationChange",
-    "NoPendingFeeRecipientChange",
-    "OwnershipRenounceDisabled",
-    "DustSettlementDelayNotReached",
-    "OwnableUnauthorizedAccount",
-    "EpochClosing",
-  ]) {
-    assert.ok(
-      v10PostdeployPlanSource.includes(`"${expectedError}"`),
-      `V10 post-deploy planning must require exact deployed ${expectedError} errors`,
-    );
-  }
-  assert.equal(
-    packageScripts["plan:canary:v10:postdeploy"],
-    "node scripts/check-contract-compilation-provenance.mjs --target=v10 && tsx scripts/plan-v10-postdeploy-canary.ts",
-    "V10 post-deploy planner must verify canonical provenance before its stable read-only command",
+    v11RuntimeIdentitySource,
+    /LineaOreV11\.compilation\.json[\s\S]*assertV11RuntimeIdentity[\s\S]*getBytecode\(\{ address: contractAddress, blockNumber: deployBlock - 1n \}\)[\s\S]*getBytecode\(\{ address: contractAddress, blockNumber: deployBlock \}\)[\s\S]*getBytecode\(\{ address: contractAddress, blockNumber: snapshotBlock \}\)/,
+    "shared V11 identity must verify canonical provenance and bind pre-deploy, deploy-block, and pinned snapshot code",
   );
   assert.equal(
-    packageScripts["proof:contract-compile:summary"],
-    "node scripts/check-contract-compilation-provenance.mjs --summary-only",
-    "V9 provenance must expose a compact summary command for routine evidence collection",
-  );
-  assert.equal(
-    packageScripts["proof:contract-compile:v10:summary"],
-    "node scripts/check-contract-compilation-provenance.mjs --target=v10 --summary-only",
-    "V10 provenance must expose a compact summary command for routine evidence collection",
-  );
-  assert.equal(
-    packageScripts["plan:canary:v10:postdeploy:summary"],
-    "node scripts/check-contract-compilation-provenance.mjs --target=v10 --summary-only && tsx scripts/plan-v10-postdeploy-canary.ts --summary-only",
-    "V10 post-deploy planner must expose a canonical compact read-only command",
+    packageScripts["proof:contract-compile:v11:summary"],
+    "node scripts/check-contract-compilation-provenance.mjs --target=v11 --summary-only",
+    "V11 provenance must expose a compact summary command for routine evidence collection",
   );
   const contractProvenanceSource = readFileSync("scripts/check-contract-compilation-provenance.mjs", "utf8");
   assert.match(
@@ -4977,36 +4456,36 @@ export function runReleaseOperationsTests() {
   for (const docPath of ["docs/production-runbook.md", "docs/v10-contract-design.md"]) {
     const docSource = readFileSync(docPath, "utf8");
     assert.ok(
-      docSource.includes("npm.cmd run plan:canary:v10:postdeploy:summary"),
-      `${docPath} must direct routine V10 post-deploy planning to the compact command`,
+      docSource.includes("npm.cmd run proof:contract-deployed:v11:sepolia-manifest:summary"),
+      `${docPath} must direct routine manifest verification to the compact V11 command`,
     );
   }
   const productionRunbookSource = readFileSync("docs/production-runbook.md", "utf8");
   assert.match(
     productionRunbookSource,
-    /npm\.cmd run preview:canary:v10:dry-run[\s\S]*npm\.cmd run preview:canary:v10:dry-run:summary[\s\S]*npm\.cmd run preview:canary:v10:authorization-ready:summary/,
-    "production runbook must list the V10 dry-run Preview and authorization-ready freshness commands before fresh transaction consent",
+    /npm\.cmd run preview:canary:dry-run[\s\S]*npm\.cmd run preview:canary:dry-run:summary[\s\S]*npm\.cmd run preview:canary:authorization-ready:summary/,
+    "production runbook must list the dry-run Preview and authorization-ready freshness commands before fresh transaction consent",
   );
   assert.match(
     productionRunbookSource,
     /docs\/v10-canary-dry-run-preview\.md[\s\S]*fresh consent input[\s\S]*not[\s\S]*canary proof/,
-    "production runbook must treat the V10 dry-run Preview as fresh consent input without treating it as proof",
+    "production runbook must treat the dry-run Preview as fresh consent input without treating it as proof",
   );
   assert.match(
     productionRunbookSource,
     /regular summary command validates the existing Preview[\s\S]*transactionSent=false[\s\S]*G10\/G11 dry-run blocker/,
-    "production runbook must document the regular V10 dry-run Preview validator boundary",
+    "production runbook must document the regular dry-run Preview validator boundary",
   );
   assert.match(
     productionRunbookSource,
     /The authorization-ready summary applies the stricter fresh-consent[\s\S]*window/,
-    "production runbook must require and validate the V10 dry-run Preview plus authorization-ready freshness check before fresh transaction consent without treating it as proof",
+    "production runbook must require and validate the dry-run Preview plus authorization-ready freshness check before fresh transaction consent without treating it as proof",
   );
   const v10PreviewCommandMapSource = readFileSync("docs/launch-evidence-command-map.md", "utf8");
   assert.match(
     v10PreviewCommandMapSource,
-    /## Pre-Bet Dry-Run Preview[\s\S]*does not satisfy G10[\s\S]*npm\.cmd run preview:canary:v10:dry-run[\s\S]*npm\.cmd run preview:canary:v10:dry-run:summary[\s\S]*npm\.cmd run preview:canary:v10:authorization-ready:summary/,
-    "launch command map must expose the V10 dry-run Preview and authorization-ready freshness commands while keeping G10/G11 live-evidence blocked",
+    /## Pre-Bet Dry-Run Preview[\s\S]*does not satisfy G10[\s\S]*npm\.cmd run preview:canary:dry-run[\s\S]*npm\.cmd run preview:canary:dry-run:summary[\s\S]*npm\.cmd run preview:canary:authorization-ready:summary/,
+    "launch command map must expose the dry-run Preview and authorization-ready freshness commands while keeping G10/G11 live-evidence blocked",
   );
   assert.match(
     v10PreviewCommandMapSource,
@@ -5128,8 +4607,6 @@ export function runReleaseOperationsTests() {
   } finally {
     globalThis.window = previousWindow;
   }
-  assert.equal(safetyPoolClaimThreshold.isSafetyPoolClaimBelowMinimum(2n, 2n), false);
-  assert.equal(safetyPoolClaimThreshold.isSafetyPoolClaimBelowMinimum(0n, 2n), false);
   assert.equal(analyticsDepositsStatus.formatDepositFreshnessLabel(null, 10_000), null);
   assert.equal(analyticsDepositsStatus.formatDepositFreshnessLabel(9_500, 10_000), "Updated now");
   assert.equal(analyticsDepositsStatus.formatDepositFreshnessLabel(40_000, 100_000), "Updated 1m ago");

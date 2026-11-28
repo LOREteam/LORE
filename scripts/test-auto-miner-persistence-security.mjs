@@ -179,8 +179,8 @@ assert.match(
 );
 assert.equal(
   [...standardBetPathSource.matchAll(/await writeAuthorizedContract\(\{/g)].length,
-  5,
-  "every standard wallet-write bet variant must use the authorized sink wrapper",
+  1,
+  "the V11 standard wallet-write bet path must use the authorized sink wrapper",
 );
 assert.match(
   standardBetPathSource,

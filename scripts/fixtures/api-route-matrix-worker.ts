@@ -460,17 +460,20 @@ function buildRecoveryBetLog(
   logIndex: number,
 ) {
   const epoch = variant === "unsafe-epoch" ? BigInt(Number.MAX_SAFE_INTEGER) + 1n : 12n;
-  const tileId = variant === "invalid-tile" ? 26n : 7n;
+  const tileMask = variant === "invalid-tile" ? (1 << 25) : (1 << 6);
   const topics = encodeEventTopics({
     abi: GAME_EVENTS_ABI,
-    eventName: "BetPlaced",
-    args: { epoch, user, tileId },
+    eventName: "BatchBetPlaced",
+    args: { epoch, user },
   });
   return {
     address: "0x0000000000000000000000000000000000000001" as `0x${string}`,
     blockHash: `0x${"ab".repeat(32)}` as `0x${string}`,
     blockNumber: 120n,
-    data: encodeAbiParameters([{ type: "uint256" }], [1_000_000_000_000_000_000n]),
+    data: encodeAbiParameters(
+      [{ type: "uint32" }, { type: "uint256" }, { type: "uint256" }],
+      [tileMask, 1_000_000_000_000_000_000n, 1_000_000_000_000_000_000n],
+    ),
     logIndex: variant === "missing-log-index" ? null : logIndex,
     removed: false,
     topics,
@@ -591,7 +594,7 @@ async function runDepositsRecoveryScenario(options: { globalBoundMutant?: boolea
     maxActiveLogCalls = Math.max(maxActiveLogCalls, activeLogCalls);
     logCallCount += 1;
     try {
-      const userTopic = String(request.topics?.[2] ?? "");
+      const userTopic = String(request.topics?.[1] ?? "");
       const user = `0x${userTopic.slice(-40)}` as `0x${string}`;
       await new Promise<void>((resolveDone) => setTimeout(resolveDone, 10));
       return logCallCount === 1 || (options.globalBoundMutant === true && logCallCount === 2)

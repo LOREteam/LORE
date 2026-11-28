@@ -107,7 +107,12 @@ export function isFinalHttpsOrigin(value) {
 export function gateGroup(gate) {
   const normalized = String(gate ?? "").toLowerCase().replace(/[_-]+/g, " ");
   if (normalized.includes("network") || normalized.includes("chain id")) return "network";
-  if (normalized.includes("contract") || normalized.includes("token address") || normalized.includes("protected bets")) return "contract";
+  if (
+    normalized.includes("contract") ||
+    normalized.includes("token address") ||
+    normalized.includes("epoch bound bets") ||
+    normalized.includes("protected bets")
+  ) return "contract";
   if (normalized.includes("indexer") || normalized.includes("deploy block") || normalized.includes("finality") || normalized.includes("db path")) return "indexer";
   if (normalized.includes("rpc") || normalized.includes("site url")) return "rpc-site";
   if (normalized.includes("privy")) return "privy";

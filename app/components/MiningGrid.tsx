@@ -44,7 +44,10 @@ export function deriveMiningGridTilePresentation({
   coldBootDefaults: boolean;
 }) {
   const isLiveDisplayReady = liveStateReady || coldBootDefaults;
-  const hasDisplayedStake = isPositiveFixedDecimalText(formatTileAmountFixed(displayAmount));
+  const hasDisplayedStake =
+    isPositiveFixedDecimalText(formatTileAmountFixed(displayAmount)) ||
+    users > 0 ||
+    hasMyBet;
 
   return {
     isLiveDisplayReady,
@@ -53,7 +56,7 @@ export function deriveMiningGridTilePresentation({
     showUserBadge: !isLiveDisplayReady || hasDisplayedStake,
     displayedUsers: isLiveDisplayReady
       ? hasDisplayedStake
-        ? Math.max(users, hasMyBet ? 1 : 0)
+        ? Math.max(users, 1)
         : 0
       : users,
   };

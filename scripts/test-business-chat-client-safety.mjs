@@ -20,7 +20,6 @@ import * as chatRuntimePolicyModule from "../app/lib/chatRuntimePolicy.ts";
 import * as chatProfileRuntimeModule from "../app/lib/chatProfileRuntime.ts";
 import * as chatWalletRuntimeModule from "../app/lib/chatWalletRuntime.ts";
 import * as chatProfileReadPolicyModule from "../app/api/chat/profile/readPolicy.ts";
-import * as rebateModule from "../app/hooks/useRebate.ts";
 import * as chatProfileModalModule from "../app/components/chat/ChatProfileModal.tsx";
 import * as chatWindowModule from "../app/components/chat/ChatWindow.tsx";
 import * as floatingActionsModule from "../app/components/FloatingActions.tsx";
@@ -50,7 +49,6 @@ const chatRuntimePolicy = chatRuntimePolicyModule.default ?? chatRuntimePolicyMo
 const chatProfileRuntime = chatProfileRuntimeModule.default ?? chatProfileRuntimeModule;
 const chatWalletRuntime = chatWalletRuntimeModule.default ?? chatWalletRuntimeModule;
 const chatProfileReadPolicy = chatProfileReadPolicyModule.default ?? chatProfileReadPolicyModule;
-const rebate = rebateModule.default ?? rebateModule;
 const chatProfileModal = chatProfileModalModule.default ?? chatProfileModalModule;
 const chatWindow = chatWindowModule.default ?? chatWindowModule;
 const floatingActions = floatingActionsModule.default ?? floatingActionsModule;
@@ -72,7 +70,11 @@ function runRewardsAddressNormalizationProbe() {
 import { mock } from "node:test";
 
 const root = new URL("./", import.meta.url);
-const unwrap = (namespace) => namespace.default ?? namespace;
+const unwrap = (namespace) => (
+  namespace.default && typeof namespace.default === "object"
+    ? { ...namespace.default, ...namespace }
+    : (namespace.default ?? namespace)
+);
 const checksumUser = "0x52908400098527886E0F7030069857D2E4169EE7";
 let fetchCalls = 0;
 let storageMockCalls = 0;
@@ -134,7 +136,7 @@ try {
   });
 
   const rewardSummary = unwrap(await import(
-    new URL("./app/api/_lib/rewardSummary.ts?chat-client-normalization-probe", root)
+    new URL("./app/api/_lib/rewardSummary.ts?chat-client-normalization-probe=1", root)
   ));
   const validSummary = await rewardSummary.loadRewardMapsForUserEpochs(checksumUser, [7]);
   let invalidSummaryRejected = false;
@@ -176,7 +178,7 @@ try {
   });
 
   const rewardsRoute = unwrap(await import(
-    new URL("./app/api/rewards/route.ts?chat-client-normalization-probe", root)
+    new URL("./app/api/rewards/route.ts?chat-client-normalization-probe=1", root)
   ));
   const validResponse = await rewardsRoute.POST(new Request("https://example.test/api/rewards", {
     method: "POST",
@@ -1148,7 +1150,7 @@ export async function runChatAndClientSafetyTests() {
     savedTab,
   );
   assert.equal(resolveRequestedAppShellTab("/faq", "#analytics", "hub"), "faq");
-  assert.equal(resolveRequestedAppShellTab("/whitepaper/", "#rebate", "hub"), "whitepaper");
+  assert.equal(resolveRequestedAppShellTab("/whitepaper/", "#rewards", "hub"), "whitepaper");
   assert.equal(resolveRequestedAppShellTab("/leaderboards", "", "hub"), "leaderboards");
   assert.equal(resolveRequestedAppShellTab("/", "#analytics", "faq"), "analytics");
   assert.equal(resolveRequestedAppShellTab("/", "#not-a-tab", "faq"), "faq");
@@ -1434,67 +1436,6 @@ export async function runChatAndClientSafetyTests() {
     [true, true, true, 2, true],
     "chat widget, rows, and stable wallet hook must use the behavior-tested identity policy",
   );
-  const previousRebateLocalStorage = globalThis.localStorage;
-  const rebateAddress = "0xAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
-  const rebateCacheKey = "lore:rebate:v1:0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-  const claimPlanCacheKey = "lore:rebate-claim-plan:v1:0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:7,9";
-  try {
-    let malformedRebateKeyRejected = false;
-    let malformedClaimPlanKeyRejected = false;
-    try {
-      rebate.getRebateCacheKey("0xabc");
-    } catch {
-      malformedRebateKeyRejected = true;
-    }
-    try {
-      rebate.getClaimPlanCacheKey("0xabc", [7, 9]);
-    } catch {
-      malformedClaimPlanKeyRejected = true;
-    }
-    assert.deepEqual(
-      [rebate.getRebateCacheKey(rebateAddress), malformedRebateKeyRejected],
-      [rebateCacheKey, true],
-      "rebate cache keys must canonicalize valid EVM addresses and reject malformed addresses",
-    );
-    assert.deepEqual(
-      [rebate.getClaimPlanCacheKey(rebateAddress, [7, 9]), malformedClaimPlanKeyRejected],
-      [claimPlanCacheKey, true],
-      "claim-plan cache keys must canonicalize valid EVM addresses and reject malformed addresses",
-    );
-
-    const corruptRebateCache = createMemoryStorage({
-      [rebateCacheKey]: "{corrupt",
-      unrelated: "preserve",
-    });
-    Object.defineProperty(globalThis, "localStorage", {
-      configurable: true,
-      value: corruptRebateCache,
-    });
-    assert.equal(rebate.loadCachedRebatePayload(rebateAddress), null);
-    assert.deepEqual(corruptRebateCache.removed, [rebateCacheKey]);
-    assert.equal(corruptRebateCache.values.get("unrelated"), "preserve");
-
-    const invalidClaimPlanCache = createMemoryStorage({
-      [claimPlanCacheKey]: JSON.stringify({ kind: "single", savedAt: "not-a-timestamp" }),
-      unrelated: "preserve",
-    });
-    Object.defineProperty(globalThis, "localStorage", {
-      configurable: true,
-      value: invalidClaimPlanCache,
-    });
-    assert.equal(rebate.loadCachedClaimPlan(rebateAddress, [7, 9]), null);
-    assert.deepEqual(invalidClaimPlanCache.removed, [claimPlanCacheKey]);
-    assert.equal(invalidClaimPlanCache.values.get("unrelated"), "preserve");
-  } finally {
-    if (previousRebateLocalStorage === undefined) {
-      delete globalThis.localStorage;
-    } else {
-      Object.defineProperty(globalThis, "localStorage", {
-        configurable: true,
-        value: previousRebateLocalStorage,
-      });
-    }
-  }
   const normalizedCacheAddress = "0xabcdefabcdefabcdefabcdefabcdefabcdefabcd";
   const uppercaseCacheAddress = `0x${normalizedCacheAddress.slice(2).toUpperCase()}`;
   const depositCacheReadKeys = [];

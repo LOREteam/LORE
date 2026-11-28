@@ -10,16 +10,6 @@ export async function runApiRequestBoundaryTests() {
   const sharedRateLimit = sharedRateLimitModule.default ?? sharedRateLimitModule;
   const liveStateRuntimePolicy = liveStateRuntimePolicyModule.default ?? liveStateRuntimePolicyModule;
   const publicReadModelPolicy = publicReadModelPolicyModule.default ?? publicReadModelPolicyModule;
-  assert.match(
-    readFileSync("app/api/rebate-history/route.ts", "utf8"),
-    /parsePositiveIntegerParam\(cursorParam\)[\s\S]*parseBoundedPositiveIntegerParam\(limitParam, MAX_PAGE_SIZE\)[\s\S]*limit: requestedLimit/,
-    "rebate-history pagination must reject out-of-range limits instead of silently clamping them",
-  );
-  assert.doesNotMatch(
-    readFileSync("app/api/rebate-history/route.ts", "utf8"),
-    /Math\.min\(requestedLimit, MAX_PAGE_SIZE\)/,
-    "rebate-history pagination must keep max-limit rejection explicit instead of reintroducing silent clamping",
-  );
   const parsePositiveInteger = (value) => {
     if (!/^[1-9]\d*$/.test(value)) return null;
     const parsed = Number(value);

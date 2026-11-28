@@ -17,12 +17,12 @@ const profiles = {
     evidenceTerms: "sepolia|testnet",
     requiredRoles: ["MANUAL", "AUTOMINER_A", "AUTOMINER_B"],
   },
-  "v10-matrix": {
+  "v11-matrix": {
     network: "sepolia",
     chainId: 59141,
     manifestPath: "",
     draftManifestPath: "",
-    label: "Linea Sepolia bounded V10 matrix",
+    label: "Linea Sepolia bounded V11 matrix",
     evidenceTerms: "sepolia|testnet",
     manifestRequired: false,
     minEpochs: 6,
@@ -31,7 +31,8 @@ const profiles = {
 };
 
 export function resolveCanaryProofProfile(value = "launch") {
-  const key = String(value).trim().toLowerCase();
+  const rawKey = String(value).trim().toLowerCase();
+  const key = rawKey === "v10-matrix" ? "v11-matrix" : rawKey;
   const profile = profiles[key];
   if (!profile) {
     throw new Error(`--profile must be one of: ${Object.keys(profiles).join(", ")}`);

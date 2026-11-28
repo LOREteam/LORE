@@ -3,38 +3,16 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 const TARGETS = {
-  v9: {
-    contractPath: "contracts/LineaOreV9.sol",
-    contractName: "LineaOreV9",
-    manifestPath: "contracts/LineaOreV9.compilation.json",
-    compilerPackage: "solc-0.8.34",
-    expectedCompiler: "0.8.34+commit.80d5c536",
-  },
-  v10: {
-    contractPath: "contracts/LineaOreV10.sol",
-    contractName: "LineaOreV10",
-    manifestPath: "contracts/LineaOreV10.compilation.json",
-    compilerConfigPath: "contracts/LineaOreV10.compiler-config.json",
-    abiSnapshotPath: "config/generated/lineaOreV10Abi.ts",
-    abiFragmentCompilerObjects: [
-      {
-        sourcePath: "@openzeppelin/contracts/interfaces/draft-IERC6093.sol",
-        contractName: "IERC20Errors",
-      },
-    ],
-    compilerPackage: "solc",
-    expectedCompiler: "0.8.36+commit.8a079791",
-  },
   v11: {
     contractPath: "contracts/LineaOreV11.sol",
     contractName: "LineaOreV11",
     manifestPath: "contracts/LineaOreV11.compilation.json",
-    compilerConfigPath: "contracts/LineaOreV10.compiler-config.json",
+    compilerConfigPath: "contracts/LineaOreV11.compiler-config.json",
     compilerPackage: "solc",
     expectedCompiler: "0.8.36+commit.8a079791",
   },
 };
-const targetName = process.argv.find((arg) => arg.startsWith("--target="))?.slice("--target=".length) || "v9";
+const targetName = process.argv.find((arg) => arg.startsWith("--target="))?.slice("--target=".length) || "v11";
 const SUMMARY_ONLY = process.argv.includes("--summary-only");
 const WRITE_ABI_SNAPSHOT = process.argv.includes("--write-abi-snapshot");
 const SELF_TEST_IMPORT_BOUNDARY = process.argv.includes("--self-test-import-boundary");
@@ -49,145 +27,12 @@ const {
   abiFragmentCompilerObjects: ABI_FRAGMENT_COMPILER_OBJECTS = [],
 } = target;
 const OUTPUT_PATH = path.resolve(
-  process.env.CONTRACT_PROVENANCE_OUT ||
-    (targetName === "v9"
-      ? ".tmp/contract-compilation-provenance.json"
-      : `.tmp/contract-compilation-provenance-${targetName}.json`),
+  process.env.CONTRACT_PROVENANCE_OUT || `.tmp/contract-compilation-provenance-${targetName}.json`,
 );
 
 const sha256 = (value) => crypto.createHash("sha256").update(value).digest("hex");
 const canonicalizeSource = (value) => value.replace(/\r\n?/g, "\n");
-const REVIEWED_ABI_FRAGMENT_KEYS = {
-  GAME_ABI: [
-    "function:placeBet(uint256,uint256)",
-    "function:placeBatchBets(uint256[],uint256[])",
-    "function:placeBatchBetsSameAmount(uint256[],uint256)",
-    "function:placeBatchBetsBitmap(uint32,uint256)",
-    "function:placeBatchBetsBitmapForEpoch(uint256,uint32,uint256)",
-    "function:claimReward(uint256)",
-    "function:claimRewards(uint256[])",
-    "function:claimEpochRebate(uint256)",
-    "function:claimEpochsRebate(uint256[])",
-    "function:settleEpochDust(uint256)",
-    "function:settleEpochsDust(uint256[])",
-    "function:settleEpochRebateDust(uint256)",
-    "function:settleEpochsRebateDust(uint256[])",
-    "function:resolveEpoch(uint256)",
-    "function:claimResolverRewards()",
-    "function:flushProtocolFees()",
-    "function:scheduleEpochDuration(uint256)",
-    "function:cancelEpochDurationChange()",
-    "function:scheduleFeeRecipientChange(address)",
-    "function:cancelFeeRecipientChange()",
-    "function:acceptOwnership()",
-    "function:token()",
-    "function:currentEpoch()",
-    "function:owner()",
-    "function:pendingOwner()",
-    "function:feeRecipient()",
-    "function:epochDuration()",
-    "function:getEpochEndTime(uint256)",
-    "function:epochs(uint256)",
-    "function:rolloverPool()",
-    "function:dailyJackpotPool()",
-    "function:weeklyJackpotPool()",
-    "function:getJackpotInfo()",
-    "function:accruedOwnerFees()",
-    "function:accruedBurnFees()",
-    "function:pendingResolverRewards(address)",
-    "function:epochRebatePool(uint256)",
-    "function:epochRebateClaimed(uint256)",
-    "function:epochRewardClaimed(uint256)",
-    "function:rebateClaimed(uint256,address)",
-    "function:epochDustSettled(uint256)",
-    "function:epochResolvedAt(uint256)",
-    "function:previewRebate(uint256,address)",
-    "function:getRebateInfo(uint256,address)",
-    "function:getRebateSummary(address,uint256[])",
-    "function:pendingEpochDuration()",
-    "function:pendingEpochDurationEta()",
-    "function:pendingEpochDurationEffectiveFromEpoch()",
-    "function:pendingFeeRecipient()",
-    "function:pendingFeeRecipientEta()",
-    "function:getTileData(uint256)",
-    "function:userBets(uint256,uint256,address)",
-    "function:getUserBetsAll(uint256,address)",
-    "function:tilePools(uint256,uint256)",
-    "function:hasClaimed(address,uint256)",
-    "error:ERC20InsufficientAllowance(address,uint256,uint256)",
-    "error:ERC20InsufficientBalance(address,uint256,uint256)",
-    "error:TimerNotEnded()",
-    "error:AlreadyResolved()",
-    "error:CanOnlyResolveCurrent()",
-    "error:InvalidTile()",
-    "error:InvalidTileMask()",
-    "error:ZeroAmount()",
-    "error:ArraysMismatch()",
-    "error:NoWinningBet()",
-    "error:AlreadyClaimed()",
-    "error:NotResolved()",
-    "error:InvalidEpochDuration()",
-    "error:InvalidFeeRecipient()",
-    "error:NoPendingEpochDurationChange()",
-    "error:NoPendingFeeRecipientChange()",
-    "error:NothingToFlush()",
-    "error:RebateAlreadyClaimed()",
-    "error:NoRebateAvailable()",
-    "error:EmptyArray()",
-    "error:NothingToClaim()",
-    "error:InvalidTokenAddress()",
-    "error:InvalidInitialOwner()",
-    "error:OwnershipRenounceDisabled()",
-    "error:DustAlreadySettled()",
-    "error:DustSettlementDelayNotReached()",
-    "error:RewardClaimWindowExpired()",
-    "error:EpochClockOverflow()",
-    "error:ResolutionDataOverflow()",
-    "error:UserEpochVolumeOverflow()",
-    "error:SafeERC20FailedOperation(address)",
-    "error:ReentrancyGuardReentrantCall()",
-    "error:OwnableInvalidOwner(address)",
-    "error:OwnableUnauthorizedAccount(address)",
-    "error:UnexpectedEpoch()",
-    "error:EpochEnded()",
-    "error:EpochClosing()",
-  ],
-  GAME_EVENTS_ABI: [
-    "event:RewardClaimed(uint256,address,uint256)",
-    "event:RewardBatchClaimed(address,uint256,uint256)",
-    "event:BetPlaced(uint256,address,uint256,uint256)",
-    "event:BatchBetsPlaced(uint256,address,uint256[],uint256[],uint256)",
-    "event:BatchBetsSameAmountPlaced(uint256,address,uint256[],uint256,uint256)",
-    "event:BatchBetsBitmapPlaced(uint256,address,uint32,uint256,uint256)",
-    "event:EpochResolved(uint256,uint256,uint256,uint256,uint256,uint256)",
-    "event:DailyJackpotAwarded(uint256,uint256)",
-    "event:WeeklyJackpotAwarded(uint256,uint256)",
-    "event:RewardDustSettled(uint256,uint256)",
-    "event:RewardDustBatchSettled(uint256,uint256)",
-    "event:ResolverRewardAccrued(address,uint256,uint256)",
-    "event:ResolverRewardClaimed(address,uint256)",
-    "event:ProtocolFeesFlushed(uint256,uint256)",
-    "event:RebateClaimed(address,uint256,uint256)",
-    "event:RebateBatchClaimed(address,uint256,uint256)",
-    "event:RebateDustSettled(uint256,uint256)",
-    "event:RebateDustBatchSettled(uint256,uint256)",
-    "event:EpochDurationChangeScheduled(uint256,uint256,uint256,uint256)",
-    "event:EpochDurationChangeCancelled(uint256)",
-    "event:EpochDurationUpdated(uint256,uint256)",
-    "event:FeeRecipientChangeScheduled(address,address,uint256)",
-    "event:FeeRecipientChangeCancelled(address)",
-    "event:FeeRecipientUpdated(address,address)",
-  ],
-  RESOLVE_ABI: [
-    "function:resolveEpoch(uint256)",
-    "function:currentEpoch()",
-    "function:getEpochEndTime(uint256)",
-    "function:epochs(uint256)",
-    "error:TimerNotEnded()",
-    "error:AlreadyResolved()",
-    "error:CanOnlyResolveCurrent()",
-  ],
-};
+const REVIEWED_ABI_FRAGMENT_KEYS = {};
 const MAX_CONTRACT_SOURCE_BYTES = 2 * 1024 * 1024;
 const MAX_COMPILER_CONFIG_BYTES = 512 * 1024;
 const MAX_COMPILATION_MANIFEST_BYTES = 512 * 1024;
@@ -470,13 +315,8 @@ const compiledBytecode = compiled.evm.bytecode.object.toLowerCase();
 const compiledRuntimeBytecode = compiled.evm.deployedBytecode.object.toLowerCase();
 const observed = {
   compilerVersion,
-  settings:
-    targetName === "v9"
-      ? { optimizer: true, runs: 200, evmVersion: "osaka" }
-      : { optimizer: true, runs: 200, viaIR: false, evmVersion: "osaka" },
+  settings: { optimizer: true, runs: 200, viaIR: false, evmVersion: "osaka" },
   sourceSha256: sha256(source),
-  abiSha256: compiledAbiSha256,
-  ...(abiFragmentsSha256 ? { abiFragmentsSha256 } : {}),
   ...(Object.keys(abiFragmentCompilerSources).length > 0
     ? {
         abiFragmentCompilerSourceUnitsSha256: Object.fromEntries(
@@ -484,11 +324,13 @@ const observed = {
         ),
       }
     : {}),
+  abiSha256: compiledAbiSha256,
+  ...(abiFragmentsSha256 ? { abiFragmentsSha256 } : {}),
   ...(renderedAbiSnapshot ? { abiSnapshotSha256: sha256(renderedAbiSnapshot) } : {}),
   bytecodeSha256: sha256(compiledBytecode),
   bytecodeBytes: compiledBytecode.length / 2,
 };
-if (targetName === "v10" || targetName === "v11") {
+{
   const lockfile = JSON.parse(readBoundedUtf8File("package-lock.json", MAX_PACKAGE_LOCK_BYTES, "package lock"));
   observed.openzeppelinContractsVersion = lockfile.packages?.["node_modules/@openzeppelin/contracts"]?.version;
   observed.sourceUnitsSha256 = Object.fromEntries([

@@ -281,8 +281,7 @@ function Stop-CampaignForSourceIntegrityFailure(
 $commands = @(
   @{ name = 'business-logic-isolated'; arguments = @('scripts\business-logic-isolated-runner.mjs') },
   @{ name = 'p1-hardening-evm'; arguments = @('scripts\run-p1-hardening-tests.mjs', '--include-evm') },
-  @{ name = 'contract-v9'; arguments = @('scripts\test-contract-v9-invariants.mjs') },
-  @{ name = 'contract-v10'; arguments = @('scripts\test-contract-v10-invariants.mjs') },
+  @{ name = 'contract-v11'; arguments = @('scripts\test-contract-v11.mjs') },
   @{ name = 'global-stats-materialization'; arguments = @('.\node_modules\tsx\dist\cli.mjs', 'scripts\test-global-stats-materialization.ts') },
   @{ name = 'leaderboard-materialization'; arguments = @('.\node_modules\tsx\dist\cli.mjs', 'scripts\test-leaderboard-materialization.ts') },
   @{ name = 'hermetic-build'; arguments = @('scripts\test-hermetic-build.mjs') }

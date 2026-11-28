@@ -8,7 +8,7 @@ import * as productionRuntimeModule from "../config/productionRuntime.ts";
 const productionRuntime = productionRuntimeModule.default ?? productionRuntimeModule;
 const EPOCH_BOUND_PROBE = process.env.PRODUCTION_RUNTIME_ENV_TEST_MODE === "epoch-bound-probe";
 const EPOCH_BOUND_ISSUE =
-  "NEXT_PUBLIC_CONTRACT_REQUIRES_EPOCH_BOUND_BETS=1 is required for the V10 mainnet launch.";
+  "NEXT_PUBLIC_CONTRACT_REQUIRES_EPOCH_BOUND_BETS=1 is required for mainnet launch.";
 
 if (EPOCH_BOUND_PROBE) {
   assert.throws(
@@ -168,7 +168,7 @@ export function runProductionRuntimeEnvTests() {
       KEEPER_CONTRACT_ADDRESS: "0x0000000000000000000000000000000000000001",
       NEXT_PUBLIC_CONTRACT_ADDRESS: "0x0000000000000000000000000000000000000001",
       NEXT_PUBLIC_LINEA_TOKEN_ADDRESS: "0x0000000000000000000000000000000000000002",
-      NEXT_PUBLIC_CONTRACT_REQUIRES_EPOCH_BOUND_BETS: undefined,
+      NEXT_PUBLIC_CONTRACT_REQUIRES_EPOCH_BOUND_BETS: "0",
       INDEXER_START_BLOCK: "1",
       NEXT_PUBLIC_CONTRACT_DEPLOY_BLOCK: "1",
       KEEPER_RPC_URL: "https://rpc.playlore.xyz",

@@ -25,7 +25,7 @@ const EXPECTED_CORE_IDS = [
   "stored-number-parsing",
   "p1-hardening",
   "performance-self-test",
-  "contract-v10",
+  "contract-v11",
   "indexer-storage",
   "db-operations",
   "monitoring",
@@ -42,7 +42,7 @@ const EXPECTED_NPM_SCRIPTS = [
   "test:stored-number-parsing",
   "test:p1-hardening",
   "perf:p1:self-test",
-  "test:contract:v10",
+  "test:contract:v11",
   "test:indexer-storage",
   "test:db-operations",
   "test:monitoring",
@@ -106,14 +106,14 @@ export async function runCheckLocalPolicyTests() {
   ]);
   assert.equal(directPlan.steps.find(({ id }) => id === "business-logic")?.args[1], resolve("scripts", "test-business-logic.mjs"));
   assert.equal(directPlan.steps.some(({ id }) => id === "contract-v9-compatibility"), false);
-  assert.equal(directPlan.steps.find(({ id }) => id === "contract-v10")?.args[0], resolve("scripts", "test-contract-v10-invariants.mjs"));
+  assert.equal(directPlan.steps.find(({ id }) => id === "contract-v11")?.args[0], resolve("scripts", "test-contract-v11.mjs"));
   assert.equal(directPlan.steps.find(({ id }) => id === "build")?.args[0], resolve("scripts", "run-hermetic-build.mjs"));
   assert.deepEqual(directPlan.steps.find(({ id }) => id === "typescript")?.args.slice(1), ["--noEmit", "--incremental", "false"]);
   assert.equal(directPlan.smokeSteps[0].args[0], resolve("scripts", "smoke-http.mjs"));
   assert.equal(directPlan.smokeSteps[1].args[0], resolve("scripts", "smoke-browser.mjs"));
 
   for (const mutant of [
-    { ...npmPlan, steps: npmPlan.steps.filter(({ id }) => id !== "contract-v10") },
+    { ...npmPlan, steps: npmPlan.steps.filter(({ id }) => id !== "contract-v11") },
     { ...npmPlan, steps: [...npmPlan.steps, { id: "contract-v9-compatibility", command: "node-for-npm", args: ["run", "test:contract"] }] },
     { ...npmPlan, steps: npmPlan.steps.map((step) => step.id === "security-followup" ? { ...step, args: ["run", "deploy:mainnet"] } : step) },
     { ...npmPlan, steps: [...npmPlan.steps].reverse() },

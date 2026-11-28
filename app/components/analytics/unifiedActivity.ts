@@ -20,8 +20,6 @@ const INDEXED_ACTIVITY_LABELS: Record<UserActivityType, string> = {
   bet: "Bet",
   reward_claim: "Reward claim",
   reward_batch_claim: "Reward batch",
-  rebate_claim: "Rebate claim",
-  rebate_batch_claim: "Rebate batch",
 };
 
 function parseBlockNumber(value: string | bigint | undefined): bigint {

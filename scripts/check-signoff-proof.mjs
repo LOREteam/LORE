@@ -20,7 +20,7 @@ const ZERO_ADDRESS = "0x0000000000000000000000000000000000000000";
 const ZERO_TX = "0x0000000000000000000000000000000000000000000000000000000000000000";
 const TEMPLATE_VALUE_RE = /REPLACE_|<REDACTED>|TODO|TBD/i;
 const secretKeyPattern = /(secret|private[_-]?key|mnemonic|webhook|dsn|api[_-]?key|api[_-]?token|auth[_-]?token|access[_-]?token|bearer|session|cookie)/i;
-const chainReadChecks = ["jackpot", "safetyPool", "deposits", "rewards", "rebates", "resolve"];
+const chainReadChecks = ["jackpot", "deposits", "rewards", "resolve"];
 const signoffLaunchGates = ["G1", "G2", "G3", "G4"];
 const signoffLaunchGateGroups = "chain=1, env=1, signoff=2";
 const MAX_SIGNOFF_ARTIFACT_TEXT_BYTES = 256 * 1024;
@@ -532,8 +532,8 @@ if (manifest) {
     if (contractEnv.keeperMatchesPublic !== true) issues.push("contractEnv.keeperMatchesPublic must be true");
     if (contractEnv.indexerStartBlockMatchesDeployBlock !== true) issues.push("contractEnv.indexerStartBlockMatchesDeployBlock must be true");
     if (contractEnv.finalityBlocksPositive !== true) issues.push("contractEnv.finalityBlocksPositive must be true");
-    if (contractEnv.protectedBetsRequired !== true) {
-      issues.push("contractEnv.protectedBetsRequired must be true for the V10 mainnet launch");
+    if (contractEnv.epochBoundBetsRequired !== true && contractEnv.protectedBetsRequired !== true) {
+      issues.push("contractEnv.epochBoundBetsRequired must be true for the V11 mainnet launch");
     }
     if (!hasIsoTimestamp(contractEnv.checkedAt)) {
       issues.push("contractEnv.checkedAt must be ISO-8601 UTC");

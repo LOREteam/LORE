@@ -152,7 +152,7 @@ export function runGameDataPresentationTests() {
   );
   assert.deepEqual(
     gameDataHelpers.buildTileViewData(
-      [[1n], [4n]],
+      [[0n], [4n]],
       [4],
     )[0],
     {
@@ -161,7 +161,33 @@ export function runGameDataPresentationTests() {
       poolDisplay: "0.00",
       hasMyBet: false,
     },
-    "tile with display-zero pool must not show players",
+    "tile with zero pool and no own bet must not show players",
+  );
+  assert.deepEqual(
+    gameDataHelpers.buildTileViewData(
+      [[1_000_000_000_000_000n], [0n]],
+      [0],
+    )[0],
+    {
+      tileId: 1,
+      users: 1,
+      poolDisplay: "0.00",
+      hasMyBet: false,
+    },
+    "tile with positive micro-bet pool below 2-decimal display threshold must still report at least one player",
+  );
+  assert.deepEqual(
+    gameDataHelpers.buildTileViewData(
+      [[1n], [4n]],
+      [4],
+    )[0],
+    {
+      tileId: 1,
+      users: 4,
+      poolDisplay: "0.00",
+      hasMyBet: false,
+    },
+    "tile with micro-bet wei stake must preserve player counts",
   );
   assert.deepEqual(
     miningGrid.deriveMiningGridTilePresentation({
@@ -182,8 +208,8 @@ export function runGameDataPresentationTests() {
   );
   assert.deepEqual(
     miningGrid.deriveMiningGridTilePresentation({
-      displayAmount: "0.004",
-      users: 7,
+      displayAmount: "0.00",
+      users: 0,
       hasMyBet: false,
       liveStateReady: true,
       coldBootDefaults: false,
@@ -195,7 +221,24 @@ export function runGameDataPresentationTests() {
       showUserBadge: false,
       displayedUsers: 0,
     },
-    "display-zero tile stakes must not surface a player badge or player count",
+    "zero tile stakes with zero players must not surface a player badge or player count",
+  );
+  assert.deepEqual(
+    miningGrid.deriveMiningGridTilePresentation({
+      displayAmount: "0.004",
+      users: 7,
+      hasMyBet: false,
+      liveStateReady: true,
+      coldBootDefaults: false,
+    }),
+    {
+      isLiveDisplayReady: true,
+      compactAmount: "0",
+      hasDisplayedStake: true,
+      showUserBadge: true,
+      displayedUsers: 7,
+    },
+    "micro-bet tiles with active players must keep their player badge and count visible",
   );
   assert.deepEqual(
     miningGrid.deriveMiningGridTilePresentation({
@@ -273,7 +316,7 @@ export function runGameDataPresentationTests() {
   assert.match(coldBootTile, />4<\/span>/);
   const emptyTile = firstMiningGridTileMarkup(
     renderMiningGrid({
-      tileViewData: [{ tileId: 1, users: 7, poolDisplay: "0.004", hasMyBet: false }],
+      tileViewData: [{ tileId: 1, users: 0, poolDisplay: "0.00", hasMyBet: false }],
     }),
   );
   assert.doesNotMatch(emptyTile, /disabled=""/);

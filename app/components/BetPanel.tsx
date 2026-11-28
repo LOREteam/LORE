@@ -296,6 +296,9 @@ interface ManualBetProps {
   mobileActionDocked?: boolean;
   manualBetForm: ManualBetFormState;
   onMine: (betAmount: string) => void;
+  onReinvest?: (betAmount: string) => Promise<void> | void;
+  isReinvesting?: boolean;
+  unclaimedRewardCount?: number;
   onQuickPickTiles: (tileIds: number[]) => void;
   onWalletSetup?: () => void;
 }
@@ -318,6 +321,9 @@ export const ManualBetPanel = React.memo(function ManualBetPanel({
   mobileActionDocked = false,
   manualBetForm,
   onMine,
+  onReinvest,
+  isReinvesting = false,
+  unclaimedRewardCount = 0,
   onQuickPickTiles,
   onWalletSetup,
 }: ManualBetProps) {
@@ -599,6 +605,34 @@ export const ManualBetPanel = React.memo(function ManualBetPanel({
           manualAction.label
         )}
       </UiButton>
+
+      {walletCta === "ready" && onReinvest && unclaimedRewardCount > 0 && (
+        <UiButton
+          data-testid="reinvest-rewards-action"
+          onClick={() => onReinvest(betAmount)}
+          disabled={
+            Boolean(readOnlyReason) ||
+            isPending ||
+            isReinvesting ||
+            isRevealing ||
+            disabledReason === "Already bet in this round" ||
+            isAutoMining ||
+            selectedTilesCount === 0 ||
+            Boolean(betAmountError) ||
+            (!liveStateReady && !coldBootDefaults)
+          }
+          loading={isReinvesting}
+          variant="secondary"
+          size="xs"
+          uppercase
+          fullWidth
+          className="mt-1.5 min-h-9 border-emerald-400/35 bg-emerald-500/12 text-emerald-200 hover:bg-emerald-500/20"
+        >
+          {isReinvesting
+            ? "Reinvesting..."
+            : `Reinvest & Bet (${unclaimedRewardCount} reward${unclaimedRewardCount === 1 ? "" : "s"})`}
+        </UiButton>
+      )}
 
       {disabledReason && !isPending && !readOnlyReason && !manualInsufficient && !betAmountError && !manualStatusText && (
         <p id="manual-bet-disabled-reason" className="mt-1.5 text-center text-[10px] font-semibold uppercase tracking-wider text-slate-500">

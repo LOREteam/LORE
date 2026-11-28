@@ -206,10 +206,7 @@ export function useMiningRuntimeHelpers({
   const estimateGas = useCallback(
     async (functionName: string, args: readonly unknown[], bufferExtra: bigint) => {
       const minGas =
-        functionName === "placeBatchBets" ||
-        functionName === "placeBatchBetsSameAmount" ||
-        functionName === "placeBatchBetsBitmap" ||
-        functionName === "placeBatchBetsBitmapForEpoch"
+        functionName === "placeBatchBetsBitmapForEpoch" || functionName === "reinvestBetsBitmapForEpoch"
           ? minGasPlaceBatch
           : minGasPlaceBet;
       const pc = publicClientRef.current;

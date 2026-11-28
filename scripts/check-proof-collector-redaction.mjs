@@ -25,7 +25,7 @@ const unsafeSignoffEnvLog = join(makeTempDir("lore-signoff-unsafe-env-"), "mainn
 const unsafeSignoffCollectorOut = join(makeTempDir("lore-signoff-unsafe-collector-out-"), "signoff-proof.draft.json");
 const unsafeSignoffDraftOut = join(makeTempDir("lore-signoff-unsafe-draft-out-"), "signoff-proof.draft.json");
 writeFileSync(signoffEnvLog, "Summary: all checked env gates passed. Synthetic redaction guard only.\n");
-writeFileSync(signoffChainLog, "Summary: synthetic redacted proof:chain direct-chain comparison output for redaction guard: jackpot safetyPool deposits rewards rebates resolve\n");
+writeFileSync(signoffChainLog, "Summary: synthetic redacted proof:chain direct-chain comparison output for redaction guard: jackpot deposits rewards resolve\n");
 writeFileSync(unsafeSignoffEnvLog, "Summary: all checked env gates passed. PRIVATE_KEY=synthetic-secret-must-not-persist\n");
 
 const cases = [

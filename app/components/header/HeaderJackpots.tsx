@@ -209,9 +209,7 @@ export const HeaderJackpots = React.memo(function HeaderJackpots({
   }, [nowMs, jackpotInfo.lastWeeklyWeek]);
 
   const todayDayIdx = Math.floor(nowMs / 86_400_000);
-  const dailyAwardedToday = jackpotInfo.lastDailyDay < 1_000_000_000 && jackpotInfo.lastDailyDay === todayDayIdx;
   const weeklyNowIdx = Math.floor((nowMs + 3 * 86_400_000) / 604_800_000);
-  const weeklyAwardedThisWeek = jackpotInfo.lastWeeklyWeek < 1_000_000_000 && jackpotInfo.lastWeeklyWeek === weeklyNowIdx;
   const latestDailyAward = useMemo(
     () =>
       historyReady && jackpotInfo.lastDailyJackpotEpoch
@@ -244,6 +242,20 @@ export const HeaderJackpots = React.memo(function HeaderJackpots({
   const weeklyAwardVisibleUntil = latestWeeklyAward?.timestamp
     ? latestWeeklyAward.timestamp + JACKPOT_NOTICE_MS
     : 0;
+  const dailyAwardedToday =
+    jackpotInfo.lastDailyDay >= 1_000_000_000
+      ? Boolean(jackpotInfo.lastDailyJackpotEpoch) &&
+        (nowMs < dailyAwardVisibleUntil ||
+          (nowMs >= jackpotInfo.lastDailyDay * 1000 - 60_000 &&
+            nowMs - jackpotInfo.lastDailyDay * 1000 < JACKPOT_NOTICE_MS))
+      : jackpotInfo.lastDailyDay === todayDayIdx;
+  const weeklyAwardedThisWeek =
+    jackpotInfo.lastWeeklyWeek >= 1_000_000_000
+      ? Boolean(jackpotInfo.lastWeeklyJackpotEpoch) &&
+        (nowMs < weeklyAwardVisibleUntil ||
+          (nowMs >= jackpotInfo.lastWeeklyWeek * 1000 - 60_000 &&
+            nowMs - jackpotInfo.lastWeeklyWeek * 1000 < JACKPOT_NOTICE_MS))
+      : jackpotInfo.lastWeeklyWeek === weeklyNowIdx;
 
   if (jackpotInfo.dailyPool <= 0 && jackpotInfo.weeklyPool <= 0) {
     return null;

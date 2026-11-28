@@ -39,15 +39,15 @@ import {
 
 const LIVE_STATE_RPC_TIMEOUT_MS = 15_000;
 const LIVE_STATE_TILE_USER_COUNTS_TIMEOUT_MS = 3_000;
-const LIVE_STATE_LOG_SCAN_MIN_CHUNK = 2_000n;
+const LIVE_STATE_LOG_SCAN_MIN_CHUNK = 50n;
 const LIVE_STATE_TILE_USER_SCAN_MAX_BLOCK_QUERIES = 80_000n;
-const LIVE_STATE_TILE_USER_SCAN_MAX_RPC_CALLS = 8;
+const LIVE_STATE_TILE_USER_SCAN_MAX_RPC_CALLS = 16;
 const LIVE_STATE_TILE_USER_SCAN_MAX_LOGS = 10_000;
 const LIVE_STATE_SNAPSHOT_META_KEY = "snapshot:live-state:v1";
 const LIVE_STATE_SNAPSHOT_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 
 export const LIVE_STATE_ABI = GENERATED_LIVE_STATE_ABI;
-const [betPlacedSig] = encodeEventTopics({ abi: LIVE_STATE_EVENTS_ABI, eventName: "BetPlaced" });
+const [betPlacedSig] = encodeEventTopics({ abi: LIVE_STATE_EVENTS_ABI, eventName: "BatchBetPlaced" });
 
 export type LiveStatePayload = {
   currentEpoch: string;
@@ -99,8 +99,12 @@ function isTooManyResultsError(err: unknown): boolean {
   return (
     message.includes("more than 10000 results") ||
     message.includes("query returned more than 10000 results") ||
+    message.includes("block range") ||
+    message.includes("max block") ||
+    message.includes("too large") ||
     (message.includes("range") && message.includes("exceeds limit")) ||
-    message.includes("request exceeds defined limit")
+    message.includes("request exceeds defined limit") ||
+    message.includes("exceeds the max")
   );
 }
 
@@ -156,10 +160,18 @@ async function scanEpochTileUserCountsFromChain(
       data: log.data,
       topics: log.topics,
     });
-    if (decoded.eventName === "BetPlaced") {
-      const args = decoded.args as { user: string; tileId: bigint };
-      const tileId = parseLiveStateChainTileId(args.tileId, gridSize);
-      if (tileId !== null) appendUsers([args.user], [tileId]);
+    if (decoded.eventName === "BatchBetPlaced") {
+      const args = decoded.args as { user: string; tileMask: number | bigint };
+      const maskNum = typeof args.tileMask === "bigint" ? Number(args.tileMask) : Number(args.tileMask);
+      if (!Number.isSafeInteger(maskNum) || maskNum <= 0 || maskNum > 0x1ffffff) return;
+      const tileIds: number[] = [];
+      for (let i = 0; i < gridSize; i += 1) {
+        if ((maskNum & (1 << i)) !== 0) {
+          const tileId = parseLiveStateChainTileId(BigInt(i + 1), gridSize);
+          if (tileId !== null) tileIds.push(tileId);
+        }
+      }
+      if (tileIds.length > 0) appendUsers([args.user], tileIds);
       return;
     }
   };
@@ -190,7 +202,7 @@ async function scanEpochTileUserCountsFromChain(
       try {
         const logs = await publicClient.getLogs({
           address: CONTRACT_ADDRESS,
-          topics: [topic0, epochTopic],
+          topics: [topic0, null, epochTopic],
           fromBlock: cursor,
           toBlock: chunkTo,
         } as Parameters<typeof publicClient.getLogs>[0]);
@@ -215,7 +227,8 @@ async function scanEpochTileUserCountsFromChain(
         if (!isTooManyResultsError(err) || chunkSize <= LIVE_STATE_LOG_SCAN_MIN_CHUNK) {
           throw err;
         }
-        chunkSize = chunkSize / 2n;
+        const nextChunk = chunkSize / 2n;
+        chunkSize = nextChunk < LIVE_STATE_LOG_SCAN_MIN_CHUNK ? LIVE_STATE_LOG_SCAN_MIN_CHUNK : nextChunk;
       }
     }
   }

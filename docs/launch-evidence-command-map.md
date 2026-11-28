@@ -53,7 +53,7 @@ npm.cmd run proof:qa:summary
 npm.cmd run proof:qa:strict:summary
 npm.cmd run proof:canary:summary
 npm.cmd run proof:testnet:canary:strict:summary
-npm.cmd run proof:testnet:canary:v10:summary
+npm.cmd run proof:testnet:canary:matrix:summary
 npm.cmd run db:backup:summary
 npm.cmd run db:backup:strict:summary
 npm.cmd run proof:launch:summary
@@ -64,7 +64,7 @@ npm.cmd run proof:launch:strict:summary
 
 Each final proof file must contain concrete external evidence, not placeholders:
 
-- G1-G4 signoff: `contractEnv`, token, deploy block, finality, V10 protected bets flag, `ownership.directOwnerReadEvidence`, Safe/multisig governance evidence or proof tx, `randomness.decision`, operator/signer sign-off, `chainComparison` for jackpot, safetyPool, deposits, rewards, rebates, resolve, and existing saved artifacts for every local artifact reference.
+- G1-G4 signoff: `contractEnv`, token, deploy block, finality, epoch-bound bets flag, `ownership.directOwnerReadEvidence`, Safe/multisig governance evidence or proof tx, `randomness.decision`, operator/signer sign-off, `chainComparison` for jackpot, safetyPool, deposits, rewards, rebates, resolve, and existing saved artifacts for every local artifact reference.
 - G5-G8 host/indexer/restore: `docs/host-health-prod.log`, `docs/host-load-http.log`, externalRateLimit proof with `webReplicaCount`, `distinctReplicas`, `sharedBucketVerified`, and `failClosed`, fresh external DB, two-replica shared rate-limit proof, `docs/indexer-once.log`, `chainSnapshot` with `rpcChainId` and `contractAddress`, `finalityLagBlocks`, `$env:LORE_DB_PATH`, `$env:INDEXER_START_BLOCK`, `$env:NEXT_PUBLIC_CONTRACT_DEPLOY_BLOCK`, `$env:INDEXER_FINALITY_BLOCKS`, backup schedule with `retentionDays` and `lastSuccessfulBackupAt`, `docs/restore-drill.log`, `docs/restore-health-prod.log`, indexer preservation evidence, and existing saved artifacts for every local restore artifact reference.
 - G9 monitoring: health-prod, data-sync, stale-indexer-heartbeat, indexer-lag, bot-restart, indexer-restart, reverted-tx, fired alert, recovery alert, verified email alert target, and error event artifacts.
 - G10-G14 canary/QA: target-RPC JSONL, successful role coverage for `MANUAL`, `AUTOMINER_A`, and `AUTOMINER_B`, 50 successful auto-miner unique epochs, unique tx hashes, reload/reconnect/tab-close/pending tx/remount recovery, noDuplicateBets, noNonceLoops, noStuckPending, Privy allowed origins, redacted production Privy App ID configured proof, wrong network, mobile Web3 browser, clean-wallet first tx, failure-state UX, support/audit visibility, debug autominer smoke, mobile layout, overlays, chat geometry, mainnet wording, fresh Codex Security scan report or sealed scan artifact, and no open High/Medium local findings.
@@ -72,14 +72,14 @@ Each final proof file must contain concrete external evidence, not placeholders:
 ## Pre-Bet Dry-Run Preview
 
 Regenerate this immediately before requesting any fresh authorization for Linea
-Sepolia V10 claims, approvals, bets, resolver actions, nonce replacements, or a
+Sepolia V11.1 claims, approvals, bets, resolver actions, nonce replacements, or a
 managed soak. It writes a redacted local Preview only; it does not satisfy G10
 or G11 because dry-run logs have no successful live transactions.
 
 ```powershell
-npm.cmd run preview:canary:v10:dry-run
-npm.cmd run preview:canary:v10:dry-run:summary
-npm.cmd run preview:canary:v10:authorization-ready:summary
+npm.cmd run preview:canary:dry-run
+npm.cmd run preview:canary:dry-run:summary
+npm.cmd run preview:canary:authorization-ready:summary
 ```
 
 Expected output artifact:

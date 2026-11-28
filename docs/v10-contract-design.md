@@ -891,7 +891,7 @@ and economic review.
 Run the transaction-free planner before every remaining live tranche:
 
 ```powershell
-npm.cmd run plan:canary:v10:postdeploy:summary
+npm.cmd run proof:contract-deployed:v11:sepolia-manifest:summary
 ```
 
 It verifies V10 provenance first, keeps stdout bounded, and reads public role

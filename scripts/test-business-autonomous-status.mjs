@@ -25,19 +25,19 @@ export function runAutonomousStatusBehaviorTests() {
     ["security-followup", "security follow-up", "proof:security-followup:summary", [0]],
     ["collector-redaction", "proof collector redaction", "proof:collector-redaction:summary", [0]],
     ["wallet-runtime", "wallet runtime logic", "test:logic:summary", [0]],
-    ["v10-invariants", "V10 invariants", "test:contract:v10:summary", [0]],
+    ["v11-invariants", "V11 invariants", "test:contract:v11:summary", [0]],
     ["abi-indexer-storage", "ABI/indexer storage", "test:indexer-storage:summary", [0]],
-    ["v10-deployed", "V10 deployed identity", "proof:contract-deployed:v10:summary", [0, 1]],
+    ["v11-manifest", "V11 Sepolia manifest", "proof:contract-deployed:v11:sepolia-manifest:summary", [0, 1]],
     ["signoff", "contract / funds sign-off strict", "proof:signoff:strict:summary", [0, 1]],
     ["chain", "chain reconciliation strict", "proof:chain:strict:summary", [0, 1]],
     ["host", "production host strict", "proof:host:strict:summary", [0, 1]],
     ["soak", "testnet soak", "soak:testnet:status:compact", [0]],
     ["pending-nonce", "pending nonce dry-run", "soak:testnet:clear-pending:summary", [0]],
-    ["v10-preview", "V10 dry-run preview", "preview:canary:v10:dry-run:summary", [0, 1]],
-    ["v10-authorization-preview", "V10 authorization-ready preview", "preview:canary:v10:authorization-ready:summary", [0, 1]],
+    ["v10-preview", "Canary dry-run preview", "preview:canary:dry-run:summary", [0, 1]],
+    ["v10-authorization-preview", "Canary authorization-ready preview", "preview:canary:authorization-ready:summary", [0, 1]],
     ["cleanup", "workspace cleanup dry-run", "cleanup:workspace:dry-run:summary", [0]],
     ["qa", "wallet / UX QA strict", "proof:qa:strict:summary", [0, 1]],
-    ["v10-canary", "V10 canary matrix", "proof:testnet:canary:v10:summary", [0, 1]],
+    ["v10-canary", "V11 canary matrix", "proof:testnet:canary:matrix:summary", [0, 1]],
     ["launch", "full launch proof strict", "proof:launch:strict:summary", [0, 1]],
     ["runtime-monitor", "runtime monitor config", "monitor:runtime:summary", [0, 1]],
     ["indexer", "indexer strict", "proof:indexer:strict:summary", [0, 1]],
@@ -158,21 +158,15 @@ export function runAutonomousStatusBehaviorTests() {
   assert.match(stalePreview, /^status=fail, authFresh=true, ageMinutes=9, maxAgeMinutes=5, issue=/);
   assert.doesNotMatch(stalePreview, /transactionLimit|C:\\|preview\.json|0x[a-f0-9]{8,}/i);
 
-  const deployed = summarizeAutonomousStatusCheck(check("v10-deployed"), json({
+  const deployed = summarizeAutonomousStatusCheck(check("v11-manifest"), json({
     status: "blocked by 0x1111111111111111111111111111111111111111",
-    network: "linea-mainnet",
-    chainId: 59144,
-    manifestMatches: false,
-    runtimeBytes: 24_000,
-    expectedRuntimeBytes: 23_999,
-    runtimeBytecode: true,
-    runtimeExecutable: true,
-    metadataOnlyMismatch: true,
+    target: "v11",
+    chainId: 59141,
+    epochBoundBetsRequired: true,
     transactionSent: false,
-    assertionFailures: 0,
   }));
-  assert.match(deployed, /network=linea-mainnet.*chainId=59144/);
-  assert.match(deployed, /metadataOnlyMismatch=true.*transactionSent=false/);
+  assert.match(deployed, /target=v11.*chainId=59141/);
+  assert.match(deployed, /epochBound=true.*transactionSent=false/);
   assert.doesNotMatch(deployed, /0x1111/);
 
   const wallet = summarizeAutonomousStatusCheck(check("wallet-runtime"), json({
@@ -199,7 +193,6 @@ export function runAutonomousStatusBehaviorTests() {
     autoMinerNonceRecoverySafe: true,
     autoMinerRpcReconnectSafe: true,
     rewardClaimStateSafe: true,
-    safetyPoolClaimStateSafe: true,
     resolverClaimStateSafe: true,
     authTrustedOriginFailClosed: true,
     authReplayNonceBoundary: true,
@@ -223,22 +216,15 @@ export function runAutonomousStatusBehaviorTests() {
     "externalSharedLockCanonical=true", "expectedWarnings=26", "childExitCode=0",
   ]) assert.match(wallet, new RegExp(marker));
 
-  const invariant = summarizeAutonomousStatusCheck(check("v10-invariants"), json({
+  const invariant = summarizeAutonomousStatusCheck(check("v11-invariants"), json({
     status: "pass",
-    invariantSuite: ["v10"],
-    runtimeBytes: 1,
-    functionSelectors: 2,
-    guardedLocalMutationEntrypoints: 3,
-    fullRangeAccountingCases: 4,
-    fullRangeProportionalCases: 5,
+    contract: "LineaOreV11",
+    runtimeBytes: 14376,
+    eip170Limit: 24576,
+    extraInvariants: true,
     assertionFailures: 0,
-    protocolFeeFlushModelCases: 6,
-    protocolFeeFlushEntrypointCases: 7,
-    duplicateBatchModelCases: 8,
-    packedBoundaryCases: 9,
   }));
-  assert.match(invariant, /guarded=3.*accountingCases=4.*proportionalCases=5/);
-  assert.match(invariant, /protocolFeeFlushCases=6.*packedBoundaryCases=9/);
+  assert.match(invariant, /contract=LineaOreV11.*runtimeBytes=14376.*extraInvariants=true/);
 
   const abi = summarizeAutonomousStatusCheck(check("abi-indexer-storage"), json({
     status: "pass",
@@ -250,7 +236,6 @@ export function runAutonomousStatusBehaviorTests() {
     idempotentResolverRewardUpsert: true,
     dustSettlementScopeIsolation: true,
     idempotentDustSettlementUpsert: true,
-    singleRebateClaimParity: true,
     epochScopeIsolation: true,
     idempotentEpochUpsert: true,
     jackpotScopeIsolation: true,

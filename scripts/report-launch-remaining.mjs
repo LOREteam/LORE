@@ -18,10 +18,10 @@ const autonomousBoundary = "local-hardening-only";
 const autonomousNextCheck = "npm.cmd run proof:autonomous:summary";
 const transactionBoundary = "fresh-preview-plus-explicit-consent";
 const transactionPreviewChecks = [
-  "npm.cmd run plan:canary:v10:postdeploy:summary",
-  "npm.cmd run preview:canary:v10:dry-run",
-  "npm.cmd run preview:canary:v10:dry-run:summary",
-  "npm.cmd run preview:canary:v10:authorization-ready:summary",
+  "npm.cmd run proof:contract-deployed:v11:sepolia-manifest:summary",
+  "npm.cmd run preview:canary:dry-run",
+  "npm.cmd run preview:canary:dry-run:summary",
+  "npm.cmd run preview:canary:authorization-ready:summary",
 ];
 const transactionConsentRequirement = "No real bets, claims, resolver actions, approvals, nonce replacements, or soak starts without a fresh read-only Preview, a passing authorization-ready freshness check, and fresh exact bounded user consent.";
 const visibleMarkerTokenLimit = 8;

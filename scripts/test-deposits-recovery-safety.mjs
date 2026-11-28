@@ -11,7 +11,7 @@ assert.match(
 
 assert.match(
   depositsRouteSource,
-  /async function getLogsByTopicAndUser\([\s\S]*toBlock: bigint[\s\S]*if \(startBlock > toBlock\) return all[\s\S]*for \(let from = startBlock; from <= toBlock; from \+= LOG_CHUNK_BLOCKS\)[\s\S]*toBlock: to/,
+  /async function getLogsByTopicAndUser\([\s\S]*toBlock: bigint[\s\S]*if \(startBlock > toBlock\) return all[\s\S]*while \(from <= toBlock\)[\s\S]*toBlock: to/,
   "deposits recovery topic scans must share one explicit bounded target block",
 );
 

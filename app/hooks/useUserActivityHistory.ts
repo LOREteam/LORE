@@ -8,9 +8,7 @@ import { readJsonResponse } from "../lib/readJsonResponse";
 export type UserActivityType =
   | "bet"
   | "reward_claim"
-  | "reward_batch_claim"
-  | "rebate_claim"
-  | "rebate_batch_claim";
+  | "reward_batch_claim";
 
 export interface UserActivityEntry {
   eventId: string;
@@ -33,7 +31,7 @@ interface ActivityPayload {
 
 const ACTIVITY_LOAD_ERROR = "Indexed activity is temporarily unavailable. Refresh Analytics to retry.";
 const ACTIVITY_TYPES = new Set<UserActivityType>([
-  "bet", "reward_claim", "reward_batch_claim", "rebate_claim", "rebate_batch_claim",
+  "bet", "reward_claim", "reward_batch_claim",
 ]);
 
 function parseEntry(value: unknown): UserActivityEntry | null {

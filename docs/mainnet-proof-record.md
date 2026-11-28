@@ -4,7 +4,7 @@ This record is the launch gate ledger. Do not change a gate to Complete without 
 
 | ID | Gate | Status | Evidence |
 | --- | --- | --- | --- |
-| G1 | Final contract env and funds safety | Missing | TBD docs/signoff-proof.json with contractEnv, chain ID, deploy block, token, finality, V10 protected bets flag, mainnet env evidence, and existing saved artifacts |
+| G1 | Final contract env and funds safety | Missing | TBD docs/signoff-proof.json with contractEnv, chain ID, deploy block, token, finality, epoch-bound bets flag, mainnet env evidence, and existing saved artifacts |
 | G2 | Owner Safe or multisig | Missing | TBD docs/signoff-proof.json with ownership.directOwnerReadEvidence, Safe/multisig governance evidence or proof tx, and existing saved artifacts |
 | G3 | Randomness model sign-off | Missing | TBD docs/signoff-proof.json with randomness.decision, operator/signer sign-off evidence, and existing saved artifacts |
 | G4 | Chain reconciliation | Missing | TBD docs/signoff-proof.json with chainComparison evidence for jackpot, safetyPool, deposits, rewards, rebates, resolve, and existing saved artifacts |

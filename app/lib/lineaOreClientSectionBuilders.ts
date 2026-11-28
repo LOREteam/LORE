@@ -403,6 +403,8 @@ type BuildPageTabContentPropsOptions = {
   gridSelectedTiles: PageTabContentProps["hubProps"]["gridSelectedTiles"];
   handleAutoMineWithGuard: PageTabContentProps["hubProps"]["handleAutoMineWithGuard"];
   handleManualMineWithGuard: PageTabContentProps["hubProps"]["handleManualMineWithGuard"];
+  handleReinvestWithGuard?: PageTabContentProps["hubProps"]["handleReinvestWithGuard"];
+  isReinvesting?: PageTabContentProps["hubProps"]["isReinvesting"];
   isAnalyzing: PageTabContentProps["hubProps"]["isAnalyzing"];
   isAutoMining: PageTabContentProps["hubProps"]["isAutoMining"];
   isClaiming: PageTabContentProps["hubProps"]["isClaiming"];
@@ -433,18 +435,16 @@ type BuildPageTabContentPropsOptions = {
   unclaimedWins: PageTabContentProps["hubProps"]["unclaimedWins"];
   winningTileId: PageTabContentProps["hubProps"]["winningTileId"];
   hasMyWinningBet: PageTabContentProps["hubProps"]["hasMyWinningBet"];
+  alreadyBetInCurrentRound?: PageTabContentProps["hubProps"]["alreadyBetInCurrentRound"];
   rolloverAmount?: PageTabContentProps["hubProps"]["rolloverAmount"];
   leaderboardsData: PageTabContentProps["leaderboardsProps"]["data"];
   leaderboardsLoading: PageTabContentProps["leaderboardsProps"]["loading"];
   leaderboardsError: PageTabContentProps["leaderboardsProps"]["error"];
   leaderboardsRefetch: PageTabContentProps["leaderboardsProps"]["refetch"];
-  address?: PageTabContentProps["rebateProps"]["address"];
-  rebateInfo: PageTabContentProps["rebateProps"]["rebateInfo"];
-  isClaimingRebate: PageTabContentProps["rebateProps"]["isClaiming"];
-  claimRebates: PageTabContentProps["rebateProps"]["onClaimRebates"];
   lowTokenBalance: boolean;
   balanceWarningDismissed: boolean;
   dismissBalanceWarning: PageTabContentProps["onDismissBalanceWarning"];
+  rewardsProps?: PageTabContentProps["rewardsProps"];
 };
 
 export function buildPageTabContentProps({
@@ -487,6 +487,8 @@ export function buildPageTabContentProps({
   gridSelectedTiles,
   handleAutoMineWithGuard,
   handleManualMineWithGuard,
+  handleReinvestWithGuard,
+  isReinvesting,
   isAnalyzing,
   isAutoMining,
   isClaiming,
@@ -517,21 +519,20 @@ export function buildPageTabContentProps({
   unclaimedWins,
   winningTileId,
   hasMyWinningBet,
+  alreadyBetInCurrentRound = false,
   rolloverAmount,
   leaderboardsData,
   leaderboardsLoading,
   leaderboardsError,
   leaderboardsRefetch,
-  address,
-  rebateInfo,
-  isClaimingRebate,
-  claimRebates,
   lowTokenBalance,
   balanceWarningDismissed,
   dismissBalanceWarning,
+  rewardsProps,
 }: BuildPageTabContentPropsOptions): PageTabContentProps {
   return {
     activeTab,
+    rewardsProps,
     analyticsProps: {
       walletAddress: normalizedEmbeddedAddress,
       historyViewData,
@@ -559,6 +560,7 @@ export function buildPageTabContentProps({
       autoMinePhase,
       autoMineProgress,
       readOnlyReason,
+      alreadyBetInCurrentRound,
       chatOpen,
       formattedBalance: formattedLineaBalance,
       walletAuthenticated,
@@ -573,6 +575,8 @@ export function buildPageTabContentProps({
       gridSelectedTiles,
       handleAutoMineWithGuard,
       handleManualMineWithGuard,
+      handleReinvestWithGuard,
+      isReinvesting,
       isAnalyzing,
       isAutoMining,
       isClaiming,
@@ -611,12 +615,6 @@ export function buildPageTabContentProps({
       loading: leaderboardsLoading,
       error: leaderboardsError,
       refetch: leaderboardsRefetch,
-    },
-    rebateProps: {
-      address,
-      rebateInfo,
-      isClaiming: isClaimingRebate,
-      onClaimRebates: claimRebates,
     },
     lowEthBalance,
     lowTokenBalance,

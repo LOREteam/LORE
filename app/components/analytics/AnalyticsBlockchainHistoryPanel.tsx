@@ -148,15 +148,15 @@ export const AnalyticsBlockchainHistoryPanel = React.memo(function AnalyticsBloc
                     <td className="px-3 py-2">
                       {userWonDualJackpot ? (
                         <UiBadge tone="violet" size="xs" uppercase>
-                          Daily + Weekly
+                          S+G
                         </UiBadge>
                       ) : userWonDailyJackpot ? (
                         <UiBadge tone="amber" size="xs" uppercase>
-                          Daily
+                          Surge (2h)
                         </UiBadge>
                       ) : userWonWeeklyJackpot ? (
                         <UiBadge tone="sky" size="xs" uppercase>
-                          Weekly
+                          Grand (72h)
                         </UiBadge>
                       ) : (
                         <span className="text-gray-400">-</span>

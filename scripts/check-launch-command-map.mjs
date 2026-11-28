@@ -46,7 +46,7 @@ const requiredScripts = [
   "proof:remaining",
   "proof:local",
   "proof:launch",
-  "preview:canary:v10:dry-run",
+  "preview:canary:dry-run",
 ];
 
 const requiredProofFiles = [
@@ -62,7 +62,7 @@ const requiredProofFiles = [
 const commandMapEvidenceMarkers = [
   "## Required Evidence Markers",
   "contractEnv",
-  "V10 protected bets flag",
+  "epoch-bound bets flag",
   "ownership.directOwnerReadEvidence",
   "Safe/multisig governance evidence",
   "proof tx",
@@ -70,10 +70,8 @@ const commandMapEvidenceMarkers = [
   "operator/signer sign-off",
   "chainComparison",
   "jackpot",
-  "safetyPool",
   "deposits",
   "rewards",
-  "rebates",
   "resolve",
   "docs/host-health-prod.log",
   "docs/host-load-http.log",
@@ -321,7 +319,7 @@ for (const [doc, expectations] of artifactBackedDocExpectations) {
 }
 
 const productionRunbook = linkedDocTexts.get("docs/production-runbook.md") ?? "";
-for (const marker of ["docs/signoff-proof.json", "contractEnv", "V10 protected bets flag", "ownership.directOwnerReadEvidence", "Safe/multisig governance evidence", "proof tx", "randomness.decision", "operator/signer sign-off", "chainComparison", "jackpot", "safetyPool", "deposits", "rewards", "rebates", "resolve", "existing saved artifacts"]) {
+for (const marker of ["docs/signoff-proof.json", "contractEnv", "epoch-bound bets flag", "ownership.directOwnerReadEvidence", "Safe/multisig governance evidence", "proof tx", "randomness.decision", "operator/signer sign-off", "chainComparison", "jackpot", "deposits", "rewards", "resolve", "existing saved artifacts"]) {
   if (!productionRunbook.includes(marker)) {
     issues.push(`docs/production-runbook.md must show signoff evidence marker ${marker}`);
   }
@@ -336,9 +334,9 @@ for (const marker of ["target-RPC JSONL", "$env:LIVE_CANARY_RPC_LABEL", "<redact
     issues.push(`docs/production-runbook.md must show canary/QA evidence marker ${marker}`);
   }
 }
-for (const marker of ["npm.cmd run preview:canary:v10:dry-run", "docs/v10-canary-dry-run-preview.md", "fresh consent input", "leaves G10/G11 blocked"]) {
+for (const marker of ["npm.cmd run preview:canary:dry-run", "docs/v10-canary-dry-run-preview.md", "fresh consent input", "leaves G10/G11 blocked"]) {
   if (!productionRunbook.includes(marker)) {
-    issues.push(`docs/production-runbook.md must show V10 dry-run Preview marker ${marker}`);
+    issues.push(`docs/production-runbook.md must show dry-run Preview marker ${marker}`);
   }
 }
 for (const marker of ["health-prod", "data-sync", "stale-indexer-heartbeat", "indexer-lag", "bot-restart", "indexer-restart", "reverted-tx", "distinct fired alert", "recovery timestamp", "verified email alert target", "docs/monitoring-alert-export.log", "docs/monitoring-recovery-export.log", "docs/monitoring-alert-target-test.log", "docs/error-tracking-test-event.log"]) {
@@ -382,7 +380,7 @@ assertOrderedMarkers("docs/production-runbook.md", productionRunbook, [
   ["monitoring draft", "npm.cmd run proof:monitoring:draft"],
   ["strict monitoring", "npm.cmd run proof:monitoring -- --strict"],
   ["canary and final QA", "## 6. Canary and final QA"],
-  ["v10 dry-run preview", "npm.cmd run preview:canary:v10:dry-run"],
+  ["canary dry-run preview", "npm.cmd run preview:canary:dry-run"],
   ["canary qa invariants", "50 successful auto-miner unique epochs"],
   ["qa draft", "npm.cmd run proof:qa:draft"],
   ["strict qa", "npm.cmd run proof:qa -- --strict"],

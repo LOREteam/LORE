@@ -72,10 +72,12 @@ type BootstrapAgreementClients = ReturnType<
 >["clients"];
 type BootstrapPublicClient = BootstrapAgreementClients[number];
 type BootstrapResolveActionName =
+  | "resolveEpoch"
   | "commitResolve"
   | "revealResolve"
   | "recommitResolve";
 const VALID_BOOTSTRAP_RESOLVE_ACTIONS = new Set<BootstrapResolveActionName>([
+  "resolveEpoch",
   "commitResolve",
   "revealResolve",
   "recommitResolve",
@@ -230,6 +232,7 @@ async function readBootstrapResolveStep(
         boolean,
         boolean,
         `0x${string}`,
+        bigint | number,
       ]
     >,
     client.getBlockNumber(),
@@ -237,8 +240,18 @@ async function readBootstrapResolveStep(
   const revealBlock = BigInt(epochData[4]);
   const resolveCommitted = Boolean(epochData[6]);
   const resolved = Boolean(epochData[7]);
+  const lastBetBlock = BigInt(epochData[11] ?? 0);
   if (resolved) return { step: "already_resolved", revealBlock, headBlock };
-  if (!resolveCommitted) return { step: "commitResolve", revealBlock, headBlock };
+  if (!resolveCommitted) {
+    const fastTarget = lastBetBlock + 1n;
+    if (headBlock <= fastTarget) {
+      return { step: "wait_reveal", revealBlock: fastTarget, headBlock };
+    }
+    if (headBlock > fastTarget + 255n) {
+      return { step: "commitResolve", revealBlock: fastTarget, headBlock };
+    }
+    return { step: "resolveEpoch", revealBlock: fastTarget, headBlock };
+  }
   if (headBlock <= revealBlock) {
     return { step: "wait_reveal", revealBlock, headBlock };
   }
@@ -294,6 +307,7 @@ async function readBootstrapEligibility(
         boolean,
         boolean,
         `0x${string}`,
+        bigint,
       ]
     >,
   ]);
@@ -668,8 +682,7 @@ export async function POST(request: Request) {
       });
     }
 
-    // Skip empty epochs: V9 legacy bets and V10 observed-epoch bets advance
-    // one empty expired epoch on demand, without spending keeper gas while idle.
+    // Skip empty epochs: LineaOreV11 advances expired empty epochs in 1 tx on the next returning bet.
     if (totalPool === 0n) {
       return json({
         ok: true,
@@ -761,7 +774,7 @@ export async function POST(request: Request) {
       tag: "bootstrap-resolve",
     });
     const keeperBalance = await publicClient.getBalance({ address: account.address });
-    const feeBumpSteps = [{ maxFeeBumpPercent: 130n, priorityBumpPercent: 125n }] as const;
+    const feeBumpSteps = [{ maxFeeBumpPercent: 115n, priorityBumpPercent: 100n }] as const;
     for (const bumpStep of feeBumpSteps) {
       const fees = await publicClient.estimateFeesPerGas();
       const estimatedFeeOverrides = getKeeperFeeOverrides(

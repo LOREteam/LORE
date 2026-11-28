@@ -85,8 +85,8 @@ export function runPublicPresentationTests() {
 
   assert.match(
     readFileSync("app/hooks/useMiningStandardBetPath.ts", "utf8"),
-    /EPOCH_BOUND_BITMAP_SELECTOR[\s\S]*getBytecode\(\{ address: CONTRACT_ADDRESS \}\)[\s\S]*bytecode\.toLowerCase\(\)\.includes/,
-    "standard betting must detect the epoch-bound selector from deployed bytecode before choosing a V9 fallback",
+    /createMiningEpochWriteGuard[\s\S]*functionName:\s*"placeBatchBetsBitmapForEpoch"[\s\S]*args:\s*\[targetEpoch, tileMask, singleAmountRaw\]/,
+    "standard betting must use the epoch-bound V11 bitmap bet path",
   );
   assert.match(
     roundBettingSource,
@@ -107,7 +107,8 @@ export function runPublicPresentationTests() {
   assert.match(strategyFaqText, /on-chain entertainment game[\s\S]*not an investment product[\s\S]*comfortable risking/, "FAQ must include concise player-facing risk and terms copy without promising profit");
   assert.doesNotMatch(`${jackpotFaqText}\n${whitePaperText}`, /Once per calendar (?:day|week)[\s\S]{0,140}triggers the (?:daily|weekly) jackpot/, "jackpot copy must not promise a fixed daily or weekly jackpot trigger");
   assert.match(termsPageText, /on-chain entertainment game[\s\S]*not an investment product[\s\S]*comfortable risking/, "Terms of Play must frame game risk without profit promises");
-  assert.match(termsPageText, /one-year unclaimed[\s\S]*contract is the final source of truth/, "Terms of Play must describe contract-controlled unclaimed settlement paths");
+  assert.match(termsPageText, /Near-Miss payouts[\s\S]*contract is the final source of truth/, "Terms of Play must describe V11 contract-controlled settlement paths");
+  assert.doesNotMatch(`${termsPageText}\n${tutorialText}\n${whitePaperText}`, /Safety Pool/, "Public V11 copy must not reference removed Safety Pool mechanics");
   assert.match(termsPageText, /Keep a backup[\s\S]*cannot restore a wallet[\s\S]*reverse a confirmed transaction/, "Terms of Play must warn about wallet responsibility without exposing internals");
   for (const legalMarkup of [privacyPageMarkup, termsPageMarkup]) {
     const backLink = legalMarkup.match(/<a\b[^>]*href="\/"[^>]*>[\s\S]*?Back to LORE[\s\S]*?<\/a>/)?.[0];

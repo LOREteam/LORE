@@ -1,18 +1,16 @@
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { lstatSync } from "node:fs";
+import { lstatSync, openSync, readSync, closeSync } from "node:fs";
 
 import { getAddress, type Address, type Hex } from "viem";
 
-import { MAX_V10_COMPILATION_MANIFEST_BYTES, readBoundedV10Utf8File } from "./v10DeployedInputPolicy";
-
-const COMPILATION_MANIFEST_PATH = "contracts/LineaOreV10.compilation.json";
-const V11_COMPILATION_MANIFEST_PATH = "contracts/LineaOreV11.compilation.json";
+const COMPILATION_MANIFEST_PATH = "contracts/LineaOreV11.compilation.json";
+const MAX_COMPILATION_MANIFEST_BYTES = 512 * 1024;
 const SHA256_RE = /^[0-9a-f]{64}$/;
 
-export type RuntimeIdentityTarget = "v10" | "v11";
+export type RuntimeIdentityTarget = "v11";
 
-export type V10RuntimeIdentityManifest = {
+export type V11RuntimeIdentityManifest = {
   compilerVersion: string;
   executableRuntimeBytes: number;
   normalizedExecutableRuntimeSha256: string;
@@ -22,13 +20,13 @@ export type V10RuntimeIdentityManifest = {
   sourceSha256: string;
 };
 
-export type V10RuntimeIdentityReader = {
+export type V11RuntimeIdentityReader = {
   getBlock: (parameters: { blockNumber: bigint }) => Promise<{ hash: Hex | null; number: bigint | null }>;
   getBytecode: (parameters: { address: Address; blockNumber?: bigint }) => Promise<Hex | undefined>;
   getChainId: () => Promise<number>;
 };
 
-export type V10RuntimeIdentity = {
+export type V11RuntimeIdentity = {
   canonicalProvenanceVerified: true;
   chainId: number;
   contractAddress: Address;
@@ -43,34 +41,54 @@ export type V10RuntimeIdentity = {
   observedBlockHash: Hex;
 };
 
-export type V10CanonicalProvenanceVerifier = (
-  snapshot: V10RuntimeIdentityManifestSnapshot,
+export type V11CanonicalProvenanceVerifier = (
+  snapshot: V11RuntimeIdentityManifestSnapshot,
 ) => Promise<void>;
 
-export type V10RuntimeIdentityManifestSnapshot = {
-  manifest: V10RuntimeIdentityManifest;
+export type V11RuntimeIdentityManifestSnapshot = {
+  manifest: V11RuntimeIdentityManifest;
   manifestDigest: string;
   manifestFileIdentity?: string;
 };
 
 function fail(message: string): never {
-  throw new Error(`V10 runtime identity preflight: ${message}`);
+  throw new Error(`V11 runtime identity preflight: ${message}`);
 }
 
 function sha256(value: string) {
   return createHash("sha256").update(value).digest("hex");
 }
 
-function canonicalManifestDigest(manifest: V10RuntimeIdentityManifest) {
-  return sha256(JSON.stringify({
-    compilerVersion: manifest.compilerVersion,
-    executableRuntimeBytes: manifest.executableRuntimeBytes,
-    normalizedExecutableRuntimeSha256: manifest.normalizedExecutableRuntimeSha256,
-    runtimeBytecodeSha256: manifest.runtimeBytecodeSha256,
-    runtimeBytecodeBytes: manifest.runtimeBytecodeBytes,
-    runtimeImmutableReferences: manifest.runtimeImmutableReferences,
-    sourceSha256: manifest.sourceSha256,
-  }));
+function readBoundedUtf8File(filePath: string, maxBytes: number, label: string) {
+  const pathStat = lstatSync(filePath);
+  if (!pathStat.isFile() || pathStat.isSymbolicLink() || pathStat.size > maxBytes) {
+    throw new Error(`${label} must be an ordinary bounded file`);
+  }
+  const fd = openSync(filePath, "r");
+  try {
+    const buf = Buffer.alloc(pathStat.size);
+    const bytesRead = readSync(fd, buf, 0, pathStat.size, 0);
+    if (bytesRead !== pathStat.size) {
+      throw new Error(`${label} size changed during read`);
+    }
+    return buf.toString("utf8");
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function canonicalManifestDigest(manifest: V11RuntimeIdentityManifest) {
+  return sha256(
+    JSON.stringify({
+      compilerVersion: manifest.compilerVersion,
+      executableRuntimeBytes: manifest.executableRuntimeBytes,
+      normalizedExecutableRuntimeSha256: manifest.normalizedExecutableRuntimeSha256,
+      runtimeBytecodeSha256: manifest.runtimeBytecodeSha256,
+      runtimeBytecodeBytes: manifest.runtimeBytecodeBytes,
+      runtimeImmutableReferences: manifest.runtimeImmutableReferences,
+      sourceSha256: manifest.sourceSha256,
+    }),
+  );
 }
 
 function parseLastJsonObject(output: string) {
@@ -86,14 +104,15 @@ function parseLastJsonObject(output: string) {
 
 const CANONICAL_PROVENANCE_CHILD_ENV_NAMES = ["ComSpec", "SystemRoot", "TEMP", "TMP", "WINDIR"] as const;
 
-export function createCanonicalV10ProvenanceChildEnv(
+export function createCanonicalV11ProvenanceChildEnv(
   source: NodeJS.ProcessEnv = process.env,
 ): NodeJS.ProcessEnv {
   const nodeEnvironment = source.NODE_ENV;
   const child: NodeJS.ProcessEnv = {
-    NODE_ENV: nodeEnvironment === "development" || nodeEnvironment === "test" || nodeEnvironment === "production"
-      ? nodeEnvironment
-      : "production",
+    NODE_ENV:
+      nodeEnvironment === "development" || nodeEnvironment === "test" || nodeEnvironment === "production"
+        ? nodeEnvironment
+        : "production",
     NO_UPDATE_NOTIFIER: "1",
     npm_config_fund: "false",
     npm_config_update_notifier: "false",
@@ -105,18 +124,17 @@ export function createCanonicalV10ProvenanceChildEnv(
   return child;
 }
 
-export async function verifyCanonicalCompilationProvenanceForTarget(
-  target: RuntimeIdentityTarget,
-  snapshot: V10RuntimeIdentityManifestSnapshot,
+export async function verifyCanonicalV11CompilationProvenance(
+  snapshot: V11RuntimeIdentityManifestSnapshot,
 ) {
   const { manifest, manifestDigest } = snapshot;
   const result = spawnSync(
     process.execPath,
-    ["scripts/check-contract-compilation-provenance.mjs", `--target=${target}`, "--summary-only"],
+    ["scripts/check-contract-compilation-provenance.mjs", "--target=v11", "--summary-only"],
     {
       cwd: process.cwd(),
       encoding: "utf8",
-      env: createCanonicalV10ProvenanceChildEnv(),
+      env: createCanonicalV11ProvenanceChildEnv(),
       maxBuffer: 1024 * 1024,
       timeout: 120_000,
     },
@@ -126,7 +144,7 @@ export async function verifyCanonicalCompilationProvenanceForTarget(
     result.status !== 0 ||
     result.error ||
     summary?.status !== "pass" ||
-    summary.target !== target ||
+    summary.target !== "v11" ||
     summary.manifestMatches !== true ||
     summary.compilationManifestSha256 !== manifestDigest ||
     summary.compilerVersion !== manifest.compilerVersion ||
@@ -136,16 +154,12 @@ export async function verifyCanonicalCompilationProvenanceForTarget(
     summary.runtimeBytecodeSha256 !== manifest.runtimeBytecodeSha256 ||
     summary.sourceSha256 !== manifest.sourceSha256
   ) {
-    fail(`canonical ${target.toUpperCase()} compilation provenance did not pass`);
+    fail("canonical V11 compilation provenance did not pass");
   }
 }
 
-export const verifyCanonicalV10CompilationProvenance: V10CanonicalProvenanceVerifier = async (snapshot) => {
-  return verifyCanonicalCompilationProvenanceForTarget("v10", snapshot);
-};
-
-export function parseV10RuntimeIdentityManifest(raw: string): V10RuntimeIdentityManifest {
-  let manifest: Partial<V10RuntimeIdentityManifest>;
+export function parseV11RuntimeIdentityManifest(raw: string): V11RuntimeIdentityManifest {
+  let manifest: Partial<V11RuntimeIdentityManifest>;
   try {
     manifest = JSON.parse(raw);
   } catch {
@@ -165,7 +179,7 @@ export function parseV10RuntimeIdentityManifest(raw: string): V10RuntimeIdentity
     !Array.isArray(references) ||
     references.length === 0
   ) {
-    fail("canonical V10 runtime provenance is incomplete");
+    fail("canonical V11 runtime provenance is incomplete");
   }
   let previousEnd = 0;
   for (const reference of references) {
@@ -176,45 +190,45 @@ export function parseV10RuntimeIdentityManifest(raw: string): V10RuntimeIdentity
       reference.start < previousEnd ||
       reference.start + reference.length > Number(manifest.executableRuntimeBytes)
     ) {
-      fail("canonical V10 immutable reference layout is invalid");
+      fail("canonical V11 immutable reference layout is invalid");
     }
     previousEnd = reference.start + reference.length;
   }
-  return manifest as V10RuntimeIdentityManifest;
-}
-
-export function readV10RuntimeIdentityManifest(
-  manifestPath = COMPILATION_MANIFEST_PATH,
-): V10RuntimeIdentityManifest {
-  return readV10RuntimeIdentityManifestSnapshot(manifestPath).manifest;
-}
-
-export function readV10RuntimeIdentityManifestSnapshot(
-  manifestPath = COMPILATION_MANIFEST_PATH,
-): V10RuntimeIdentityManifestSnapshot {
-  try {
-    const before = manifestFileIdentity(manifestPath);
-    const raw = readBoundedV10Utf8File(
-      manifestPath,
-      MAX_V10_COMPILATION_MANIFEST_BYTES,
-      "Canonical V10 compilation manifest",
-    );
-    const after = manifestFileIdentity(manifestPath);
-    if (before !== after) fail("canonical V10 compilation manifest changed while it was being read");
-    return {
-      manifest: parseV10RuntimeIdentityManifest(raw),
-      manifestDigest: sha256(raw),
-      manifestFileIdentity: before,
-    };
-  } catch (error) {
-    if (error instanceof Error && error.message.startsWith("V10 runtime identity preflight:")) throw error;
-    fail("canonical V10 compilation manifest is unavailable");
-  }
+  return manifest as V11RuntimeIdentityManifest;
 }
 
 function manifestFileIdentity(manifestPath: string) {
   const stat = lstatSync(manifestPath);
   return `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}`;
+}
+
+export function readV11RuntimeIdentityManifest(
+  manifestPath = COMPILATION_MANIFEST_PATH,
+): V11RuntimeIdentityManifest {
+  return readV11RuntimeIdentityManifestSnapshot(manifestPath).manifest;
+}
+
+export function readV11RuntimeIdentityManifestSnapshot(
+  manifestPath = COMPILATION_MANIFEST_PATH,
+): V11RuntimeIdentityManifestSnapshot {
+  try {
+    const before = manifestFileIdentity(manifestPath);
+    const raw = readBoundedUtf8File(
+      manifestPath,
+      MAX_COMPILATION_MANIFEST_BYTES,
+      "Canonical V11 compilation manifest",
+    );
+    const after = manifestFileIdentity(manifestPath);
+    if (before !== after) fail("canonical V11 compilation manifest changed while it was being read");
+    return {
+      manifest: parseV11RuntimeIdentityManifest(raw),
+      manifestDigest: sha256(raw),
+      manifestFileIdentity: before,
+    };
+  } catch (error) {
+    if (error instanceof Error && error.message.startsWith("V11 runtime identity preflight:")) throw error;
+    fail("canonical V11 compilation manifest is unavailable");
+  }
 }
 
 function stripSolidityMetadata(bytecode: string) {
@@ -227,16 +241,16 @@ function stripSolidityMetadata(bytecode: string) {
   return bytecode.slice(0, -metadataHexLength);
 }
 
-export function normalizeV10ExecutableRuntime(
+export function normalizeV11ExecutableRuntime(
   bytecode: Hex | undefined,
-  manifest: V10RuntimeIdentityManifest,
+  manifest: V11RuntimeIdentityManifest,
 ) {
   if (typeof bytecode !== "string" || !/^0x(?:[0-9a-f]{2})+$/i.test(bytecode)) {
     fail("configured contract has no valid deployed bytecode");
   }
   const executable = stripSolidityMetadata(bytecode.slice(2).toLowerCase());
   if (executable.length / 2 !== manifest.executableRuntimeBytes) {
-    fail("deployed V10 executable runtime size does not match canonical provenance");
+    fail("deployed V11 executable runtime size does not match canonical provenance");
   }
   let normalized = executable;
   for (const reference of manifest.runtimeImmutableReferences) {
@@ -245,26 +259,25 @@ export function normalizeV10ExecutableRuntime(
   }
   const normalizedRuntimeSha256 = sha256(normalized);
   if (normalizedRuntimeSha256 !== manifest.normalizedExecutableRuntimeSha256) {
-    fail("deployed V10 executable runtime does not match canonical provenance");
+    fail("deployed V11 executable runtime does not match canonical provenance");
   }
   return normalizedRuntimeSha256;
 }
 
-export async function assertV10RuntimeIdentity(params: {
+export async function assertV11RuntimeIdentity(params: {
   contractAddress: string;
   deployBlock: bigint;
   expectedChainId: number;
-  manifest?: V10RuntimeIdentityManifest;
+  manifest?: V11RuntimeIdentityManifest;
   manifestPath?: string;
-  reader: V10RuntimeIdentityReader;
+  reader: V11RuntimeIdentityReader;
   snapshotBlock: bigint;
   snapshotBlockHash: Hex;
   target?: RuntimeIdentityTarget;
-  verifyCanonicalProvenance?: V10CanonicalProvenanceVerifier;
-}): Promise<V10RuntimeIdentity> {
+  verifyCanonicalProvenance?: V11CanonicalProvenanceVerifier;
+}): Promise<V11RuntimeIdentity> {
   const { deployBlock, expectedChainId, reader, snapshotBlock, snapshotBlockHash } = params;
-  const target: RuntimeIdentityTarget = params.target ?? "v10";
-  const resolvedManifestPath = params.manifestPath ?? (target === "v11" ? V11_COMPILATION_MANIFEST_PATH : COMPILATION_MANIFEST_PATH);
+  const resolvedManifestPath = params.manifestPath ?? COMPILATION_MANIFEST_PATH;
   if (!Number.isSafeInteger(expectedChainId) || expectedChainId <= 0) {
     fail("expected chain ID is invalid");
   }
@@ -280,30 +293,29 @@ export async function assertV10RuntimeIdentity(params: {
   const suppliedManifest = params.manifest;
   const manifestSnapshot = suppliedManifest
     ? { manifest: suppliedManifest, manifestDigest: canonicalManifestDigest(suppliedManifest) }
-    : readV10RuntimeIdentityManifestSnapshot(resolvedManifestPath);
+    : readV11RuntimeIdentityManifestSnapshot(resolvedManifestPath);
   const manifest = manifestSnapshot.manifest;
-  const verifier: V10CanonicalProvenanceVerifier = params.verifyCanonicalProvenance
-    ?? (target === "v10"
-      ? verifyCanonicalV10CompilationProvenance
-      : (snapshot) => verifyCanonicalCompilationProvenanceForTarget(target, snapshot));
+  const verifier: V11CanonicalProvenanceVerifier =
+    params.verifyCanonicalProvenance ?? verifyCanonicalV11CompilationProvenance;
   await verifier(manifestSnapshot);
   if (!suppliedManifest) {
-    const afterVerifier = readV10RuntimeIdentityManifestSnapshot(resolvedManifestPath);
+    const afterVerifier = readV11RuntimeIdentityManifestSnapshot(resolvedManifestPath);
     if (
       afterVerifier.manifestDigest !== manifestSnapshot.manifestDigest ||
       afterVerifier.manifestFileIdentity !== manifestSnapshot.manifestFileIdentity
     ) {
-      fail(`canonical ${target.toUpperCase()} compilation manifest changed during provenance verification`);
+      fail("canonical V11 compilation manifest changed during provenance verification");
     }
   }
-  const [chainId, deploymentBlock, observedBlock, runtimeBeforeDeployBlock, runtimeAtDeployBlock, currentRuntime] = await Promise.all([
-    reader.getChainId(),
-    reader.getBlock({ blockNumber: deployBlock }),
-    reader.getBlock({ blockNumber: snapshotBlock }),
-    reader.getBytecode({ address: contractAddress, blockNumber: deployBlock - 1n }),
-    reader.getBytecode({ address: contractAddress, blockNumber: deployBlock }),
-    reader.getBytecode({ address: contractAddress, blockNumber: snapshotBlock }),
-  ]);
+  const [chainId, deploymentBlock, observedBlock, runtimeBeforeDeployBlock, runtimeAtDeployBlock, currentRuntime] =
+    await Promise.all([
+      reader.getChainId(),
+      reader.getBlock({ blockNumber: deployBlock }),
+      reader.getBlock({ blockNumber: snapshotBlock }),
+      reader.getBytecode({ address: contractAddress, blockNumber: deployBlock - 1n }),
+      reader.getBytecode({ address: contractAddress, blockNumber: deployBlock }),
+      reader.getBytecode({ address: contractAddress, blockNumber: snapshotBlock }),
+    ]);
   if (chainId !== expectedChainId) fail("RPC chain ID does not match configured chain ID");
   if (deploymentBlock.number !== deployBlock) fail("configured deploy block is unavailable or inconsistent");
   if (observedBlock.number !== snapshotBlock) fail("observed block is unavailable or inconsistent");
@@ -314,8 +326,8 @@ export async function assertV10RuntimeIdentity(params: {
   if (runtimeBeforeDeployBlock && runtimeBeforeDeployBlock !== "0x") {
     fail("configured contract code predates configured deploy block");
   }
-  const deployedDigest = normalizeV10ExecutableRuntime(runtimeAtDeployBlock, manifest);
-  const currentDigest = normalizeV10ExecutableRuntime(currentRuntime, manifest);
+  const deployedDigest = normalizeV11ExecutableRuntime(runtimeAtDeployBlock, manifest);
+  const currentDigest = normalizeV11ExecutableRuntime(currentRuntime, manifest);
   if (deployedDigest !== currentDigest) fail("current runtime does not match runtime at configured deploy block");
   return {
     canonicalProvenanceVerified: true,

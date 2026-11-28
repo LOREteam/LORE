@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import {
   describeAdvisoryError,
+  evaluateKnownAdvisoriesNonApplicable,
   fetchOfficialBugDatabase,
+  loadLineaOreV11AdvisoryArtifacts,
   parseContentLengthHeader,
   readBoundedJsonResponse,
   runCompilerAdvisoryCli,
@@ -171,4 +173,108 @@ export async function runCompilerAdvisoryBehaviorTests() {
   assert.equal(selfTestProbe.status, 0);
   assert.equal(selfTestProbe.stderr, "");
   assert.deepEqual(JSON.parse(selfTestProbe.stdout), { status: "pass", mode: "self-test" });
+
+  const known0836Bugs = [
+    "ABIDecodeStaticArrayMemoryAliasing",
+    "OverlappingRecursiveStorageStructCopyCorruption",
+    "OverlappingRecursiveStorageStructCopyCorruptionViaIR",
+    "YulOptimizerKnowledgeBaseStaleBookkeeping",
+    "MisorderedNamedParametersInRequireWithCustomErrors",
+    "MemoryByteArrayElementDeleteClearsWholeWord",
+    "SpillSlotCollisionAcrossMutualRecursion",
+  ];
+  const realArtifacts = loadLineaOreV11AdvisoryArtifacts();
+  const safeGeneratedSources = [{ language: "Yul", name: "#utility.yul", contents: "{ function abi_encode_u(p,v) -> t { t := add(p,32) mstore(p,v) } }" }];
+  assert.deepEqual(
+    evaluateKnownAdvisoriesNonApplicable(known0836Bugs, {
+      artifacts: realArtifacts,
+      generatedSources: safeGeneratedSources,
+    }),
+    { unresolved: [], verifiedNonApplicable: known0836Bugs },
+  );
+
+  const nonApplicableCliLines = [];
+  const nonApplicableCliExit = await runCompilerAdvisoryCli({
+    argv: ["--summary-only"],
+    fetchImpl: async () => new Response(JSON.stringify({
+      "0.8.36": { bugs: known0836Bugs, released: "2026-07-09" },
+    }), { status: 200 }),
+    timeoutSignal: () => ({ kind: "test-signal" }),
+    writeLine: (line) => nonApplicableCliLines.push(line),
+  });
+  assert.equal(nonApplicableCliExit, 0);
+  const nonApplicableSummary = JSON.parse(nonApplicableCliLines[0]);
+  assert.equal(nonApplicableSummary.status, "pass");
+  assert.equal(nonApplicableSummary.knownBugCount, 7);
+  assert.equal(nonApplicableSummary.applicableBugCount, 0);
+  assert.deepEqual(nonApplicableSummary.verifiedNonApplicableBugs, known0836Bugs);
+
+  const mixedBugExit = await runCompilerAdvisoryCli({
+    argv: ["--summary-only"],
+    fetchImpl: async () => new Response(JSON.stringify({
+      "0.8.36": { bugs: [...known0836Bugs, "SOL-2099-1"], released: "2026-07-09" },
+    }), { status: 200 }),
+    timeoutSignal: () => ({ kind: "test-signal" }),
+    writeLine: () => {},
+  });
+  assert.equal(mixedBugExit, 1);
+
+  const cloneArtifacts = (mutate) => {
+    const cloned = {
+      compilerConfig: structuredClone(realArtifacts.compilerConfig),
+      compilationManifest: structuredClone(realArtifacts.compilationManifest),
+      sourceUnits: new Map(
+        [...realArtifacts.sourceUnits.entries()].map(([k, v]) => [k, { ...v }]),
+      ),
+    };
+    mutate(cloned);
+    return cloned;
+  };
+
+  const viaIrTampered = cloneArtifacts((a) => { a.compilerConfig.settings.viaIR = true; });
+  assert.deepEqual(
+    evaluateKnownAdvisoriesNonApplicable(
+      ["OverlappingRecursiveStorageStructCopyCorruptionViaIR", "SpillSlotCollisionAcrossMutualRecursion"],
+      { artifacts: viaIrTampered, generatedSources: safeGeneratedSources },
+    ).unresolved,
+    ["OverlappingRecursiveStorageStructCopyCorruptionViaIR", "SpillSlotCollisionAcrossMutualRecursion"],
+  );
+
+  const abiV1Tampered = cloneArtifacts((a) => {
+    a.sourceUnits.set("contracts/LineaOreV11.sol", { raw: "", clean: "pragma abicoder v1;" });
+  });
+  assert.deepEqual(
+    evaluateKnownAdvisoriesNonApplicable(["ABIDecodeStaticArrayMemoryAliasing"], { artifacts: abiV1Tampered }).unresolved,
+    ["ABIDecodeStaticArrayMemoryAliasing"],
+  );
+
+  const recursiveStructTampered = cloneArtifacts((a) => {
+    a.sourceUnits.set("contracts/LineaOreV11.sol", { raw: "", clean: "struct Node { Node[] children; }" });
+  });
+  assert.deepEqual(
+    evaluateKnownAdvisoriesNonApplicable(["OverlappingRecursiveStorageStructCopyCorruption"], { artifacts: recursiveStructTampered }).unresolved,
+    ["OverlappingRecursiveStorageStructCopyCorruption"],
+  );
+
+  const deleteElementTampered = cloneArtifacts((a) => {
+    a.sourceUnits.set("contracts/LineaOreV11.sol", { raw: "", clean: "delete buf[0];" });
+  });
+  assert.deepEqual(
+    evaluateKnownAdvisoriesNonApplicable(["MemoryByteArrayElementDeleteClearsWholeWord"], { artifacts: deleteElementTampered }).unresolved,
+    ["MemoryByteArrayElementDeleteClearsWholeWord"],
+  );
+
+  const requireTampered = cloneArtifacts((a) => {
+    a.sourceUnits.set("contracts/LineaOreV11.sol", { raw: "", clean: "require(ok, Err());" });
+  });
+  assert.deepEqual(
+    evaluateKnownAdvisoriesNonApplicable(["MisorderedNamedParametersInRequireWithCustomErrors"], { artifacts: requireTampered }).unresolved,
+    ["MisorderedNamedParametersInRequireWithCustomErrors"],
+  );
+
+  const unsafeYulTampered = evaluateKnownAdvisoriesNonApplicable(["YulOptimizerKnowledgeBaseStaleBookkeeping"], {
+    artifacts: realArtifacts,
+    generatedSources: [{ language: "Yul", name: "#utility.yul", contents: "{ function f() { sstore(0, 1) } }" }],
+  });
+  assert.deepEqual(unsafeYulTampered.unresolved, ["YulOptimizerKnowledgeBaseStaleBookkeeping"]);
 }

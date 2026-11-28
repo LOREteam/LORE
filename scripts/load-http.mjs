@@ -25,7 +25,6 @@ export const LOAD_HTTP_ENDPOINTS = Object.freeze([
   { name: "chat-messages", path: "/api/chat/messages", weight: 9 },
   { name: "deposits", path: `/api/deposits?user=${ZERO_ADDRESS}`, weight: 6 },
   { name: "deposits-rewards", path: `/api/deposits?user=${ZERO_ADDRESS}&includeRewards=1`, weight: 3 },
-  { name: "rebates", path: `/api/rebates?user=${ZERO_ADDRESS}`, weight: 3 },
 ].map((endpoint) => Object.freeze(endpoint)));
 
 export function resolveLoadHttpConfig(env = process.env) {

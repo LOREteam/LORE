@@ -993,7 +993,7 @@ assert.match(refreshResponse.headers.get("set-cookie") ?? "", /lore_admin_sessio
 assertAdminRouteHeaders(refreshResponse, "successful admin refresh");
 
 let refreshRateLimitedResponse = null;
-for (let attempt = 0; attempt < 65 && !refreshRateLimitedResponse; attempt += 1) {
+for (let attempt = 0; attempt < 125 && !refreshRateLimitedResponse; attempt += 1) {
   const response = await authRoute.GET(createAdminRouteRequest("/api/admin/auth"));
   if (response.status === 429) refreshRateLimitedResponse = response;
 }

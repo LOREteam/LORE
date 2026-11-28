@@ -100,11 +100,11 @@ export const AnalyticsJackpotHistoryPanel = React.memo(function AnalyticsJackpot
                   <td className="px-3 py-2">
                     {entry.kind === "daily" ? (
                       <UiBadge tone="amber" size="xs" uppercase>
-                        Daily
+                        Surge (2h)
                       </UiBadge>
                     ) : (
                       <UiBadge tone="fuchsia" size="xs" uppercase>
-                        Weekly
+                        Grand (72h)
                       </UiBadge>
                     )}
                   </td>

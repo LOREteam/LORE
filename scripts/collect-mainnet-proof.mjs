@@ -322,7 +322,7 @@ checks.push(
         env("RATE_LIMIT_EXTERNAL_FAIL_CLOSED") === "1"),
   },
   {
-    gate: "V10 protected bets required",
+    gate: "epoch-bound bets required",
     status: isTruthyEnvValue(contractRequiresEpochBoundBets) ? "pass" : "fail",
     value: contractRequiresEpochBoundBets || "missing",
     ok: isTruthyEnvValue(contractRequiresEpochBoundBets),

@@ -182,8 +182,8 @@ export function assessCiSecuritySource(source, initialIssues = []) {
     "test:logic:summary",
     "test:p1-hardening:summary",
     "perf:p1:self-test",
-    "test:contract:v10:summary",
-    "proof:contract-compile:v10:summary",
+    "test:contract:v11:summary",
+    "proof:contract-compile:v11:summary",
     "test:indexer-storage:summary",
     "test:db-operations:summary",
     "test:monitoring:summary",
@@ -229,7 +229,7 @@ export function assessCiSecuritySource(source, initialIssues = []) {
   }
 
   const provenancePaths = [
-    ".tmp/contract-compilation-provenance-v10.json",
+    ".tmp/contract-compilation-provenance-v11.json",
   ];
   const dependencyAuditPaths = [
     ".tmp/dependency-audit-production.json",

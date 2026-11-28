@@ -2,7 +2,7 @@ import { readFileSync, statSync } from "node:fs";
 import { isAbsolute, relative, resolve } from "node:path";
 import { argValue, baseCollectorMeta, hasFlag, isPositiveInteger, normalizeProofOrigin, printPlan, requireCondition, writeJson, refuseFinalProofOutput } from "./collect-proof-common.mjs";
 
-const COMPARISON_KEYS = ["jackpot", "deposits", "rewards", "rebates", "latestEpochs"];
+const COMPARISON_KEYS = ["jackpot", "deposits", "rewards", "latestEpochs"];
 const CANONICAL_NON_NEGATIVE_INTEGER_RE = /^(?:0|[1-9]\d{0,15})$/;
 const CANONICAL_POSITIVE_INTEGER_RE = /^[1-9]\d{0,15}$/;
 const MAX_SAFE_INTEGER_BIGINT = BigInt(Number.MAX_SAFE_INTEGER);
@@ -341,7 +341,7 @@ const manifest = {
     "run npm.cmd run indexer:once against a fresh DB from the final deploy block and pass --indexer-log=<redacted-indexer-once-log>",
     "record INDEXER_FINALITY_BLOCKS and pass --health-log=<redacted-health-prod-log> with finalityLagBlocks evidence",
     "collect direct-chain snapshot on Linea mainnet chainId=59144 and pass --chain-snapshot=docs/chain-proof-snapshot.json",
-    "compare jackpot, deposits, rewards, rebates, and latest epochs against indexer data",
+    "compare jackpot, deposits, rewards, and latest epochs against indexer data",
   ],
 };
 

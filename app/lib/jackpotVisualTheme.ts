@@ -56,11 +56,11 @@ export interface JackpotVisualTheme {
 export const JACKPOT_VISUAL_THEMES: Record<JackpotVisualKind, JackpotVisualTheme> = {
   daily: {
     kind: "daily",
-    label: "Daily Jackpot",
-    winTitle: "Daily Jackpot Win",
+    label: "Surge (2h)",
+    winTitle: "Surge (2h) Jackpot Win",
     cardTitle: "Forge Core",
-    cardCaption: "Daily Jackpot",
-    payoutName: "Sunforge payout",
+    cardCaption: "Surge (2h) Jackpot",
+    payoutName: "Surge payout",
     ogArt: "/jackpot-og-daily-painted.png",
     colors: {
       title: "#fff0a8",
@@ -108,11 +108,11 @@ export const JACKPOT_VISUAL_THEMES: Record<JackpotVisualKind, JackpotVisualTheme
   },
   weekly: {
     kind: "weekly",
-    label: "Weekly Jackpot",
-    winTitle: "Weekly Jackpot Win",
+    label: "Grand (72h)",
+    winTitle: "Grand (72h) Jackpot Win",
     cardTitle: "Moon Vault",
-    cardCaption: "Weekly Jackpot",
-    payoutName: "Moonvault payout",
+    cardCaption: "Grand (72h) Jackpot",
+    payoutName: "Grand payout",
     ogArt: "/jackpot-og-weekly-painted.png",
     colors: {
       title: "#f0e6ff",
@@ -160,10 +160,10 @@ export const JACKPOT_VISUAL_THEMES: Record<JackpotVisualKind, JackpotVisualTheme
   },
   dual: {
     kind: "dual",
-    label: "Double Jackpot",
-    winTitle: "Double Jackpot Win",
+    label: "S+G",
+    winTitle: "S+G Jackpot Win",
     cardTitle: "Twin Vault",
-    cardCaption: "Double Jackpot",
+    cardCaption: "Surge (2h) + Grand (72h)",
     payoutName: "Twin pool payout",
     ogArt: "/jackpot-og-weekly-painted.png",
     colors: {

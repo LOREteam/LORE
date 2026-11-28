@@ -40,7 +40,6 @@ export const INDEXER_STORAGE_REQUIRED_PROOF_FIELDS = Object.freeze([
   ["idempotentProtocolFeeUpsert", "idempotentProtocolFeeUpsert"],
   ["normalizedEventIdRequiresTxLog", "normalizedEventIdRequiresTxLog"],
   ["batchClaimKindParity", "batchClaimKindParity"],
-  ["singleRebateClaimParity", "singleRebateClaimParity"],
   ["dustSettlementKindParity", "dustSettlementKindParity"],
   ["partialRpcLogFallback", "partialRpcLogFallback"],
   ["malformedPayloadFallback", "malformedPayloadFallback"],
@@ -123,6 +122,7 @@ export function runIndexerStorageSummary({
   trustedNpmEnvironmentFn = trustedNpmEnvironment,
   writeLine = (line) => console.log(line),
 } = {}) {
+  const timeoutMs = parseSummaryTimeoutEnv("INDEXER_STORAGE_SUMMARY_TIMEOUT_MS", 120_000);
   const npmExecPath = env.npm_execpath;
   let command;
   let args;
@@ -156,7 +156,7 @@ export function runIndexerStorageSummary({
     cwd,
     encoding: "utf8",
     maxBuffer: 1024 * 1024,
-    timeout: parseSummaryTimeoutEnv("INDEXER_STORAGE_SUMMARY_TIMEOUT_MS", 120_000),
+    timeout: timeoutMs,
     env: childEnv,
   });
   const summary = summarizeIndexerStorageResult(result);

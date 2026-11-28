@@ -4,12 +4,13 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import * as routeErrorModule from "../app/api/_lib/routeError.ts";
-
-const routeError = routeErrorModule.default ?? routeErrorModule;
 const LOGGER_STORAGE_KEY = "lineaore:logs";
 const ERROR_BOUNDARY_TEST_MODE = process.env.ERROR_BOUNDARY_TEST_MODE;
 const LOGGER_SANITIZER_FAULT_PROBE = ERROR_BOUNDARY_TEST_MODE === "logger-sanitizer-fault-probe";
+const routeErrorModule = ERROR_BOUNDARY_TEST_MODE
+  ? null
+  : await import("../app/api/_lib/routeError.ts");
+const routeError = routeErrorModule ? (routeErrorModule.default ?? routeErrorModule) : null;
 
 function createMemoryStorage() {
   const values = new Map();
@@ -68,7 +69,8 @@ async function runLoggerSanitizerFaultProbe() {
   const logged = [];
   console.warn = (...args) => logged.push(args);
   try {
-    const loggerModule = await import("../app/lib/logger.ts?logger-sanitizer-fault-probe");
+    const importedLoggerModule = await import(`../app/lib/logger.ts?logger-sanitizer-fault-probe=${process.pid}`);
+    const loggerModule = importedLoggerModule.log ? importedLoggerModule : (importedLoggerModule.default ?? importedLoggerModule);
     loggerModule.log.error("FaultProbe", "Bearer logger-sanitizer-mutant-secret");
     assert.doesNotMatch(
       JSON.stringify(logged),
@@ -107,8 +109,8 @@ async function runSoundStorageProbe() {
   storage.values.set("lore:sound-settings", "{not-json");
   const restoreStorage = installTemporaryGlobal("localStorage", storage);
   try {
-    const imported = await import("../app/hooks/useSound.ts?sound-storage-probe");
-    const soundModule = imported.default ?? imported;
+    const imported = await import(`../app/hooks/useSound.ts?sound-storage-probe=${process.pid}`);
+    const soundModule = typeof imported.useSound === "function" ? imported : (imported.default ?? imported);
     soundModule.useSound();
     process.stdout.write(`${JSON.stringify({ removals: storage.removals, stateCount: stateIndex })}\n`);
   } finally {
@@ -156,8 +158,8 @@ async function runErrorCatcherConsoleProbe() {
 
   let payload;
   try {
-    const imported = await import("../app/components/ErrorCatcher.tsx?error-catcher-console-probe");
-    const errorCatcherModule = imported.default ?? imported;
+    const imported = await import(`../app/components/ErrorCatcher.tsx?error-catcher-console-probe=${process.pid}`);
+    const errorCatcherModule = typeof imported.ErrorCatcher === "function" ? imported : (imported.default ?? imported);
     errorCatcherModule.ErrorCatcher();
     const error = new Error(
       `Bearer catcher-secret https://rpc.catcher.invalid/private wallet=0x${"12".repeat(20)}`,
@@ -221,8 +223,10 @@ async function runGlobalErrorConsoleProbe() {
 
   let payload;
   try {
-    const imported = await import("../app/global-error.tsx?global-error-console-probe");
-    const globalErrorModule = imported.default ?? imported;
+    const imported = await import(`../app/global-error.tsx?global-error-console-probe=${process.pid}`);
+    const globalErrorModule = typeof imported.default === "function"
+      ? imported.default
+      : (typeof imported.default?.default === "function" ? imported.default.default : imported);
     const GlobalError = typeof globalErrorModule === "function" ? globalErrorModule : globalErrorModule.default;
     const error = Object.assign(
       new Error(
@@ -487,7 +491,10 @@ async function runSupportLoggerBehaviorTests() {
       updatedAt: 1_700_000_000_000,
     }));
 
-    loggerModule = await import("../app/lib/logger.ts?business-error-boundaries");
+    const importedLoggerModule = await import(`../app/lib/logger.ts?business-error-boundaries=${process.pid}`);
+    loggerModule = typeof importedLoggerModule.getLogCount === "function"
+      ? importedLoggerModule
+      : (importedLoggerModule.default ?? importedLoggerModule);
     storage.setItem(LOGGER_STORAGE_KEY, "{not-json");
     assert.equal(loggerModule.getLogCount(), 0);
     assert.equal(storage.values.has(LOGGER_STORAGE_KEY), false);

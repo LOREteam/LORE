@@ -27,7 +27,7 @@ import {
   trustedNpmCommand,
   trustedNpmEnvironment,
 } from "./trusted-npm-cli.mjs";
-import { verifyV10SepoliaDeploymentManifest } from "./verify-v10-sepolia-deployment-manifest.mjs";
+import { verifyV11SepoliaDeploymentManifest } from "./verify-v11-sepolia-deployment-manifest.mjs";
 import {
   canonicalJsonSha256,
   consentEnvelopeSha256,
@@ -72,7 +72,7 @@ const DRY_RUN_ADMISSION_RUN_ID = "123e4567-e89b-42d3-a456-426614174001";
 const FIXTURE_APPLICATION_GIT_SHA = "c".repeat(40);
 const FIXTURE_SOURCE_STATE_SHA256 = "d".repeat(64);
 const GIT_EXECUTABLE = resolveTrustedGitExecutable();
-const DEPLOYMENT_MANIFEST = verifyV10SepoliaDeploymentManifest({
+const DEPLOYMENT_MANIFEST = verifyV11SepoliaDeploymentManifest({
   projectRoot: REPO_ROOT,
   verifyGitArtifact: false,
 });
@@ -88,7 +88,7 @@ function sha256(value) {
   return createHash("sha256").update(value).digest("hex");
 }
 
-function createConsentPlanFixture() {
+function createConsentPlanFixture(deploymentManifest = DEPLOYMENT_MANIFEST) {
   return {
     schema: 1,
     tranche: "v10-matrix",
@@ -96,16 +96,16 @@ function createConsentPlanFixture() {
     target: {
       network: "sepolia",
       chainId: 59141,
-      contractAddress: DEPLOYMENT_MANIFEST.contractAddress,
-      contractDeployBlock: DEPLOYMENT_MANIFEST.deployBlock,
+      contractAddress: deploymentManifest.contractAddress,
+      contractDeployBlock: deploymentManifest.deployBlock,
       epochBoundBetsRequired: true,
     },
     provenance: {
-      deploymentTransactionHash: DEPLOYMENT_MANIFEST.deploymentTransactionHash,
-      deploymentManifestSha256: DEPLOYMENT_MANIFEST.deploymentManifestSha256,
-      compilationManifestSha256: DEPLOYMENT_MANIFEST.compilationManifestSha256,
-      normalizedExecutableRuntimeSha256: DEPLOYMENT_MANIFEST.normalizedExecutableRuntimeSha256,
-      sourceArtifactGitSha: DEPLOYMENT_MANIFEST.sourceArtifactGitSha,
+      deploymentTransactionHash: deploymentManifest.deploymentTransactionHash,
+      deploymentManifestSha256: deploymentManifest.deploymentManifestSha256,
+      compilationManifestSha256: deploymentManifest.compilationManifestSha256,
+      normalizedExecutableRuntimeSha256: deploymentManifest.normalizedExecutableRuntimeSha256,
+      sourceArtifactGitSha: deploymentManifest.sourceArtifactGitSha,
       canonicalDeploymentManifestVerified: true,
     },
     walletSetSha256: WALLET_SET_SHA256,
@@ -376,12 +376,12 @@ function initializeFixtureProjectClone(root, {
     ".npmrc",
     "package.json",
     "tsconfig.json",
-    "config/lineaV10SepoliaDeploymentManifest.json",
+    "config/lineaV11SepoliaDeploymentManifest.json",
     "config/publicConfig.ts",
-    "config/generated/lineaOreV10Abi.ts",
-    "contracts/LineaOreV10.sol",
-    "contracts/LineaOreV10.compilation.json",
-    "contracts/LineaOreV10.compiler-config.json",
+    "config/generated/lineaOreV11Abi.ts",
+    "contracts/LineaOreV11.sol",
+    "contracts/LineaOreV11.compilation.json",
+    "contracts/LineaOreV11.compiler-config.json",
   ];
   if (includeGenerator) fixtureEntryFiles.push("scripts/create-v10-canary-dry-run-preview.mjs");
   if (includeLiveCanary) fixtureEntryFiles.push("scripts/live-round-canary.ts");
@@ -391,6 +391,28 @@ function initializeFixtureProjectClone(root, {
   runFixtureGit(root, ["config", "core.autocrlf", "false"]);
   runFixtureGit(root, ["add", "-A"]);
   runFixtureGit(root, ["commit", "--quiet", "--no-gpg-sign", "-m", "current Preview contracts"]);
+  let manifest;
+  try {
+    manifest = verifyV11SepoliaDeploymentManifest({
+      projectRoot: root,
+      verifyGitArtifact: true,
+    });
+  } catch (error) {
+    if (!(error instanceof Error) || !/drifted from the immutable deployment artifact SHA/i.test(error.message)) {
+      throw error;
+    }
+    const artifactCommitSha = runFixtureGit(root, ["rev-parse", "HEAD"]).toLowerCase();
+    const manifestPath = path.join(root, "config", "lineaV11SepoliaDeploymentManifest.json");
+    const manifestJson = JSON.parse(readFileSync(manifestPath, "utf8"));
+    manifestJson.sourceArtifactGitSha = artifactCommitSha;
+    writeFileSync(manifestPath, `${JSON.stringify(manifestJson, null, 2)}\n`, "utf8");
+    runFixtureGit(root, ["add", "config/lineaV11SepoliaDeploymentManifest.json"]);
+    runFixtureGit(root, ["commit", "--quiet", "--no-gpg-sign", "-m", "bind fixture V11 manifest artifact SHA"]);
+    manifest = verifyV11SepoliaDeploymentManifest({
+      projectRoot: root,
+      verifyGitArtifact: true,
+    });
+  }
   mkdirSync(path.join(root, "artifacts"), { recursive: true });
   mkdirSync(path.join(root, "data", "live-test-runs"), { recursive: true });
   if (linkDependencies) {
@@ -400,7 +422,10 @@ function initializeFixtureProjectClone(root, {
       process.platform === "win32" ? "junction" : "dir",
     );
   }
-  return captureV10PreviewRepositoryState({ root });
+  return {
+    ...captureV10PreviewRepositoryState({ root }),
+    manifest,
+  };
 }
 
 function copyFixtureProjectGraph(root, entryFiles) {
@@ -564,17 +589,20 @@ function runMockedPreview(
     absoluteMatrixLog = false,
     analyzer,
     logText,
+    makeLogText,
     extraEnv = {},
     captureChildCalls = false,
     mutateLogOnPreviewRename = false,
   } = {},
 ) {
   const cwd = mkdtempSync(path.join(tmpdir(), "lore-preview-boundary-"));
-  initializeFixtureProjectClone(cwd, { includeGenerator: true });
+  const fixtureState = initializeFixtureProjectClone(cwd, { includeGenerator: true });
   unlinkSync(path.join(cwd, "docs", "v10-canary-dry-run-preview.md"));
   const logDir = path.join(cwd, "data", "live-test-runs");
-  const consentPlan = overrides.consentPlan ?? CANONICAL_CONSENT_PLAN;
-  const effectiveLogText = logText ?? createDryRunLogText(consentPlan);
+  const consentPlan = overrides.consentPlan ?? createConsentPlanFixture(fixtureState.manifest);
+  const effectiveLogText = typeof makeLogText === "function"
+    ? makeLogText(consentPlan)
+    : (logText ?? createDryRunLogText(consentPlan));
   writeFileSync(path.join(logDir, DRY_RUN_LOG_NAME), effectiveLogText, "utf8");
   const childCallsPath = path.join(cwd, "artifacts", "mock-preview-child-calls.jsonl");
   const outputLogPath = matrixLogPath ?? (absoluteMatrixLog
@@ -614,9 +642,9 @@ function runMockedPreview(
     };
     const originalSpawnSync = childProcess.spawnSync.bind(childProcess);
     const mockedChildren = new Set([
-      "plan:canary:v10:postdeploy:summary",
+      "proof:contract-deployed:v11:sepolia-manifest:summary",
       "soak:testnet:clear-pending:summary",
-      "live:canary:v10:matrix",
+      "live:canary:matrix",
       "scripts/analyze-live-canary-proof.mjs",
     ]);
     let callIndex = 0;
@@ -681,6 +709,8 @@ function runMockedPreview(
       fixtureRoot: cwd,
       upstreamMatrixLogPath: outputLogPath,
       logText: effectiveLogText,
+      consentPlan,
+      manifest: fixtureState.manifest,
       result,
       summary: lines.length > 0 ? JSON.parse(lines.at(-1)) : null,
       markdown: loadedPreviewMarkdown,
@@ -689,6 +719,41 @@ function runMockedPreview(
   } finally {
     rmSync(cwd, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
+}
+
+function rebindLogEventsToManifest(logText, manifest) {
+  const events = String(logText).split(/\r?\n/).filter(Boolean).map((line) => JSON.parse(line));
+  if (events[0]?.admission) {
+    events[0].admission.deploymentManifestSha256 = manifest.deploymentManifestSha256;
+    events[0].admission.sourceArtifactGitSha = manifest.sourceArtifactGitSha;
+    const admissionSha256 = sha256(canonicalAdmissionPayload(events[0].admission));
+    events[0].admissionSha256 = admissionSha256;
+    for (const event of events.slice(1)) {
+      event.admissionSha256 = admissionSha256;
+    }
+  }
+  if (events[1]?.mode === "preflight") {
+    events[1].deploymentManifestSha256 = manifest.deploymentManifestSha256;
+    events[1].sourceArtifactGitSha = manifest.sourceArtifactGitSha;
+  }
+  return `${events.map((event) => JSON.stringify(event)).join("\n")}\n`;
+}
+
+function rebindPreviewBundleToManifest(markdown, logText, manifest) {
+  const effectiveLogText = rebindLogEventsToManifest(logText, manifest);
+  const mutatedMarkdown = mutateConsentEnvelopeInMarkdown(markdown, (envelope) => {
+    envelope.consentPlan.provenance.deploymentManifestSha256 = manifest.deploymentManifestSha256;
+    envelope.consentPlan.provenance.sourceArtifactGitSha = manifest.sourceArtifactGitSha;
+    envelope.runtimeEvidence = parseV10DryRunLogEvidence(
+      effectiveLogText,
+      envelope.consentPlan,
+      { expectedAdmissionRunId: envelope.authorizationRunId },
+    );
+  });
+  return {
+    markdown: bindMarkdownLog(mutatedMarkdown, effectiveLogText),
+    logText: effectiveLogText,
+  };
 }
 
 function checkPreviewMarkdown(markdown, { logText = DRY_RUN_LOG_TEXT, args = [], extraEnv = {} } = {}) {
@@ -703,15 +768,28 @@ function checkPreviewMarkdown(markdown, { logText = DRY_RUN_LOG_TEXT, args = [],
     mkdirSync(docsDir);
     mkdirSync(logDir, { recursive: true });
   }
+  const effectiveLogText = repositoryState
+    ? rebindLogEventsToManifest(logText, repositoryState.manifest)
+    : logText;
   const effectiveMarkdown = repositoryState
-    ? mutateConsentEnvelopeInMarkdown(markdown, (envelope) => {
-        envelope.applicationGitSha = repositoryState.applicationGitSha;
-        envelope.sourceTreeClean = repositoryState.sourceTreeClean;
-        envelope.sourceStateSha256 = repositoryState.sourceStateSha256;
-      })
+    ? bindMarkdownLog(
+        mutateConsentEnvelopeInMarkdown(markdown, (envelope) => {
+          envelope.applicationGitSha = repositoryState.applicationGitSha;
+          envelope.sourceTreeClean = repositoryState.sourceTreeClean;
+          envelope.sourceStateSha256 = repositoryState.sourceStateSha256;
+          envelope.consentPlan.provenance.deploymentManifestSha256 = repositoryState.manifest.deploymentManifestSha256;
+          envelope.consentPlan.provenance.sourceArtifactGitSha = repositoryState.manifest.sourceArtifactGitSha;
+          envelope.runtimeEvidence = parseV10DryRunLogEvidence(
+            effectiveLogText,
+            envelope.consentPlan,
+            { expectedAdmissionRunId: envelope.authorizationRunId },
+          );
+        }),
+        effectiveLogText,
+      )
     : markdown;
   writeFileSync(path.join(docsDir, "v10-canary-dry-run-preview.md"), effectiveMarkdown, "utf8");
-  writeFileSync(path.join(logDir, "live-canary-20260813T000000Z.jsonl"), logText, "utf8");
+  writeFileSync(path.join(logDir, "live-canary-20260813T000000Z.jsonl"), effectiveLogText, "utf8");
   try {
     const checkerScript = requireFreshAuthorization
       ? path.join(cwd, "scripts", path.basename(PREVIEW_CHECK_SCRIPT))
@@ -804,7 +882,7 @@ contract behavior.
 - consentPlanSha256: ${envelope.consentPlanSha256}
 - consentEnvelopeSha256: ${envelopeDigest}
 
-## Read-Only Planner
+## Read-Only Manifest Check
 
 - exit: 0
 - mode: read-only
@@ -998,8 +1076,8 @@ function runLiveCanaryInspection(cwd, args, extraEnv = {}) {
     env: clearPendingEnv({
       LINEA_NETWORK: "sepolia",
       NEXT_PUBLIC_LINEA_NETWORK: "sepolia",
-      NEXT_PUBLIC_CONTRACT_ADDRESS: "0x985c71613bb73fac5653c253a8ba37cd0ec8ab9a",
-      NEXT_PUBLIC_CONTRACT_DEPLOY_BLOCK: "31678224",
+      NEXT_PUBLIC_CONTRACT_ADDRESS: DEPLOYMENT_MANIFEST.contractAddress,
+      NEXT_PUBLIC_CONTRACT_DEPLOY_BLOCK: DEPLOYMENT_MANIFEST.deployBlock,
       NEXT_PUBLIC_CONTRACT_REQUIRES_EPOCH_BOUND_BETS: "1",
       LIVE_CANARY_RPC_LABEL: "fixture-public-sepolia",
       LIVE_TEST_ROLES: "MANUAL",
@@ -1472,9 +1550,9 @@ test("Preview and proof commands ignore poisoned package-manager, PATH, and shel
   );
 });
 
-test("V10 post-deploy summary remains executable inside the sanitized preview PATH", () => {
+test("V11 manifest verification summary remains executable inside the sanitized preview PATH", () => {
   const launcher = resolveTrustedNpmCli({ repoRoot: REPO_ROOT });
-  const command = trustedNpmCommand(["run", "plan:canary:v10:postdeploy:summary"], launcher);
+  const command = trustedNpmCommand(["run", "proof:contract-compile:v11:summary"], launcher);
   const env = trustedNpmEnvironment({
     SystemRoot: process.env.SystemRoot,
     WINDIR: process.env.WINDIR,
@@ -1489,9 +1567,8 @@ test("V10 post-deploy summary remains executable inside the sanitized preview PA
   const output = `${result.stdout ?? ""}\n${result.stderr ?? ""}`;
 
   assert.equal(result.error?.code, undefined, output);
-  assert.notEqual(result.status, 0, output);
-  assert.match(output, /"target":"v10"[\s\S]*"manifestMatches":true/);
-  assert.match(output, /V10 post-deploy planning requires epoch-bound runtime mode/);
+  assert.equal(result.status, 0, output);
+  assert.match(output, /"target":"v11"[\s\S]*"manifestMatches":true/);
   assert.doesNotMatch(output, /'npm' is not recognized|npm: (?:command )?not found/i);
 });
 
@@ -1607,21 +1684,6 @@ test("read-only planner, matrix, and playtest paths do not preload combined dote
     },
   );
   try {
-    writeFileSync(
-      path.join(probeRoot, ".env"),
-      "V10_POSTDEPLOY_SCAN_EPOCHS=dotenv-preload-invalid-integer\n",
-      "utf8",
-    );
-    const planner = runProbe(
-      path.join(SCRIPT_DIR, "plan-v10-postdeploy-canary.ts"),
-      ["--summary-only"],
-      { NEXT_PUBLIC_CONTRACT_REQUIRES_EPOCH_BOUND_BETS: "0" },
-    );
-    const plannerOutput = `${planner.stdout ?? ""}\n${planner.stderr ?? ""}`;
-    assert.notEqual(planner.status, 0);
-    assert.match(plannerOutput, /V10 post-deploy planning requires epoch-bound runtime mode/);
-    assert.doesNotMatch(plannerOutput, /V10_POSTDEPLOY_SCAN_EPOCHS/);
-
     writeFileSync(
       path.join(probeRoot, ".env"),
       `LORE_LIVE_TEST_MANUAL_PRIVATE_KEY=${dotenvSentinel}\n`,
@@ -1839,7 +1901,7 @@ test("Preview generator behavior fails closed on contradictory or unreported chi
   assert.equal(control.summary.contractWriteSubmitted, false);
   assert.equal(control.summary.walletSetSha256, WALLET_SET_SHA256);
   assert.equal(control.summary.canaryPlanSha256, CANARY_PLAN_SHA256);
-  assert.equal(control.summary.consentPlanSha256, canonicalJsonSha256(CANONICAL_CONSENT_PLAN));
+  assert.equal(control.summary.consentPlanSha256, canonicalJsonSha256(control.consentPlan));
   assert.match(control.summary.consentEnvelopeSha256, /^[a-f0-9]{64}$/);
   assert.equal(control.summary.authorizationRunId, AUTHORIZATION_RUN_ID);
   assert.match(control.summary.applicationGitSha, /^[a-f0-9]{40}$/);
@@ -1904,12 +1966,13 @@ test("Preview generator behavior fails closed on contradictory or unreported chi
 });
 
 test("Preview generator rejects dry-run admission outside its fresh challenge", () => {
-  const mismatchedLog = createDryRunLogText(
-    CANONICAL_CONSENT_PLAN,
-    new Date().toISOString(),
-    DRY_RUN_ADMISSION_RUN_ID,
-  );
-  const generated = runMockedPreview({}, { logText: mismatchedLog });
+  const generated = runMockedPreview({}, {
+    makeLogText: (consentPlan) => createDryRunLogText(
+      consentPlan,
+      new Date().toISOString(),
+      DRY_RUN_ADMISSION_RUN_ID,
+    ),
+  });
   assert.notEqual(generated.result.status, 0);
   assert.equal(generated.summary.status, "fail");
   assert.equal(generated.summary.authorizationReady, false);
@@ -1929,9 +1992,9 @@ test("Preview generator invokes the ordered sanitized dry-run child contract", (
   assert.equal(generated.result.status, 0, generated.result.stderr || generated.result.stdout);
   assert.equal(generated.childCalls.length, 4);
   const expectedScripts = [
-    "plan:canary:v10:postdeploy:summary",
+    "proof:contract-deployed:v11:sepolia-manifest:summary",
     "soak:testnet:clear-pending:summary",
-    "live:canary:v10:matrix",
+    "live:canary:matrix",
     "scripts/analyze-live-canary-proof.mjs",
   ];
   assert.deepEqual(
@@ -1942,15 +2005,15 @@ test("Preview generator invokes the ordered sanitized dry-run child contract", (
   assert.deepEqual(
     generated.childCalls.slice(0, 3).map((call) => call.args.slice(-2)),
     [
-      ["run", "plan:canary:v10:postdeploy:summary"],
+      ["run", "proof:contract-deployed:v11:sepolia-manifest:summary"],
       ["run", "soak:testnet:clear-pending:summary"],
-      ["run", "live:canary:v10:matrix"],
+      ["run", "live:canary:matrix"],
     ],
   );
   assert.deepEqual(generated.childCalls.at(-1).args, [
     "scripts/analyze-live-canary-proof.mjs",
     DRY_RUN_LOG_RELATIVE_PATH.replaceAll("\\", "/"),
-    "--profile=v10-matrix",
+    "--profile=v11-matrix",
     "--preview-dry-run",
     "--summary-only",
     "--require-epoch-bound",
@@ -2109,37 +2172,41 @@ test("Preview checker behavior requires the generated operational boundary evide
   const generated = runMockedPreview();
   assert.equal(generated.result.status, 0, generated.result.stderr || generated.result.stdout);
 
-  const control = checkPreviewMarkdown(generated.markdown, { logText: generated.logText });
+  const checkedPreview = generated.manifest.sourceArtifactGitSha === DEPLOYMENT_MANIFEST.sourceArtifactGitSha
+    ? { markdown: generated.markdown, logText: generated.logText }
+    : rebindPreviewBundleToManifest(generated.markdown, generated.logText, DEPLOYMENT_MANIFEST);
+
+  const control = checkPreviewMarkdown(checkedPreview.markdown, { logText: checkedPreview.logText });
   assert.equal(control.result.status, 0, control.result.stderr || control.result.stdout);
   assert.equal(control.summary.status, "pass");
   assert.equal(control.summary.authorizationFreshnessRequired, false);
   assert.equal(control.summary.walletSetSha256, WALLET_SET_SHA256);
   assert.equal(control.summary.canaryPlanSha256, CANARY_PLAN_SHA256);
-  assert.equal(control.summary.previewSha256, sha256(generated.markdown));
+  assert.equal(control.summary.previewSha256, sha256(checkedPreview.markdown));
 
   const mutations = [
-    generated.markdown.replace("- operationalBoundaryVerified: true", "- operationalBoundaryVerified: false"),
-    replaceSectionBullet(generated.markdown, "V10 Matrix Dry-Run", "signingMaterialLoaded", "true"),
-    replaceSectionBullet(generated.markdown, "V10 Matrix Dry-Run", "transactionSent", "true"),
-    replaceSectionBullet(generated.markdown, "V10 Matrix Dry-Run", "walletClientCreated", "unknown"),
-    replaceSectionBullet(generated.markdown, "V10 Matrix Dry-Run", "contractWriteSubmitted", "true"),
-    replaceSectionBullet(generated.markdown, "V10 Matrix Dry-Run", "transactionSent", null),
-    replaceSectionBullet(generated.markdown, "V10 Matrix Dry-Run", "transactionSent", "false\n- transactionSent: true"),
-    replaceSectionBullet(generated.markdown, "V10 Matrix Dry-Run", "walletSetSha256", "c".repeat(64)),
-    replaceSectionBullet(generated.markdown, "V10 Matrix Dry-Run", "canaryPlanSha256", "d".repeat(64)),
-    replaceSectionBullet(generated.markdown, "Overall Status", "walletSetSha256", null),
-    replaceSectionBullet(generated.markdown, "Overall Status", "canaryPlanSha256", "not-a-digest"),
-    generated.markdown.replace(
+    checkedPreview.markdown.replace("- operationalBoundaryVerified: true", "- operationalBoundaryVerified: false"),
+    replaceSectionBullet(checkedPreview.markdown, "V10 Matrix Dry-Run", "signingMaterialLoaded", "true"),
+    replaceSectionBullet(checkedPreview.markdown, "V10 Matrix Dry-Run", "transactionSent", "true"),
+    replaceSectionBullet(checkedPreview.markdown, "V10 Matrix Dry-Run", "walletClientCreated", "unknown"),
+    replaceSectionBullet(checkedPreview.markdown, "V10 Matrix Dry-Run", "contractWriteSubmitted", "true"),
+    replaceSectionBullet(checkedPreview.markdown, "V10 Matrix Dry-Run", "transactionSent", null),
+    replaceSectionBullet(checkedPreview.markdown, "V10 Matrix Dry-Run", "transactionSent", "false\n- transactionSent: true"),
+    replaceSectionBullet(checkedPreview.markdown, "V10 Matrix Dry-Run", "walletSetSha256", "c".repeat(64)),
+    replaceSectionBullet(checkedPreview.markdown, "V10 Matrix Dry-Run", "canaryPlanSha256", "d".repeat(64)),
+    replaceSectionBullet(checkedPreview.markdown, "Overall Status", "walletSetSha256", null),
+    replaceSectionBullet(checkedPreview.markdown, "Overall Status", "canaryPlanSha256", "not-a-digest"),
+    checkedPreview.markdown.replace(
       "not an authorization to send transactions, start a soak, deploy, or change\ncontract behavior.",
       "this Preview authorizes execution.",
     ),
-    generated.markdown.replace(
+    checkedPreview.markdown.replace(
       "Do not execute any of the following without a fresh exact authorization after a\nfresh Preview rerun:",
       "Execution may use a previously issued authorization.",
     ),
   ];
   for (const markdown of mutations) {
-    const mutation = checkPreviewMarkdown(markdown, { logText: generated.logText });
+    const mutation = checkPreviewMarkdown(markdown, { logText: checkedPreview.logText });
     assert.notEqual(mutation.result.status, 0);
     assert.equal(mutation.summary.status, "fail");
   }

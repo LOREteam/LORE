@@ -8,6 +8,7 @@ import type { SoundName } from "./useSound";
 import { useMining } from "./useMining";
 import { useAutoMineDebugOverride } from "./useAutoMineDebugOverride";
 import { useMiningGuards } from "./useMiningGuards";
+import { useMiningReinvest } from "./useMiningReinvest";
 import { usePageEpochPresentation } from "./usePageEpochPresentation";
 import { usePageMiningOptions } from "./usePageMiningOptions";
 import { usePageRuntimeEffects } from "./usePageRuntimeEffects";
@@ -35,8 +36,10 @@ interface UseLineaOreHubRuntimeOptions {
   refetchTileData: () => void;
   refetchUserBets: () => void;
   sendTransactionSilent?: SilentSendFn;
+  writeContractAsync?: (args: unknown) => Promise<`0x${string}`>;
   actualCurrentEpoch: bigint | null | undefined;
   gridDisplayEpoch: string | null;
+  alreadyBetInCurrentRound?: boolean;
   isRevealing: boolean;
   liveStateReady: boolean;
   timeLeft: number;
@@ -70,8 +73,10 @@ export function useLineaOreHubRuntime({
   refetchTileData,
   refetchUserBets,
   sendTransactionSilent,
+  writeContractAsync,
   actualCurrentEpoch,
   gridDisplayEpoch,
+  alreadyBetInCurrentRound = false,
   isRevealing,
   liveStateReady,
   timeLeft,
@@ -158,12 +163,51 @@ export function useLineaOreHubRuntime({
     readOnlyReason,
     selectedTiles: mining.selectedTiles,
     minEthForGas,
-    onManualMine: (amount) => mining.handleManualMine(amount, actualCurrentEpoch),
-    onDirectMine: (tiles, amount) => mining.handleDirectMine(tiles, amount, actualCurrentEpoch),
+    onManualMine: (amount) =>
+      mining.handleManualMine(
+        amount,
+        timeLeft === 0 && actualCurrentEpoch != null ? actualCurrentEpoch + 1n : actualCurrentEpoch,
+      ),
+    onDirectMine: (tiles, amount) =>
+      mining.handleDirectMine(
+        tiles,
+        amount,
+        timeLeft === 0 && actualCurrentEpoch != null ? actualCurrentEpoch + 1n : actualCurrentEpoch,
+      ),
     onAutoMineToggle: mining.handleAutoMineToggle,
     notify,
     onOpenWalletSettings: openWalletSettings,
     onBetConfirmed: () => playSound("bet"),
+  });
+
+  const miningReinvest = useMiningReinvest({
+    address,
+    embeddedWalletAddress,
+    embeddedWalletReady,
+    publicClient,
+    sendTransactionSilent: miningSendTransactionSilent,
+    writeContractAsync,
+    actualCurrentEpoch,
+    timeLeft,
+    alreadyBetThisEpoch: alreadyBetInCurrentRound,
+    selectedTiles: mining.selectedTiles,
+    unclaimedWins: rewardScanner.unclaimedWins,
+    isPending: mining.isPending,
+    isAutoMining: effectiveIsAutoMining,
+    liveStateReady,
+    readOnlyReason,
+    onOpenWalletSettings: openWalletSettings,
+    notify,
+    onReinvestSuccess: () => {
+      refetchAllowance();
+      refetchEpoch();
+      refetchGridEpochData();
+      refetchTileData();
+      refetchUserBets();
+      setTiles([]);
+      playSound("bet");
+      void rewardScanner.scanRewards();
+    },
   });
 
   const runtimeEffects = usePageRuntimeEffects({
@@ -192,6 +236,7 @@ export function useLineaOreHubRuntime({
       ...epochPresentation,
       ...rewardScanner,
       ...miningGuards,
+      ...miningReinvest,
       ...runtimeEffects,
       autoMinePhase: effectiveAutoMinePhase,
       autoMineProgress: effectiveAutoMineProgress,
@@ -207,6 +252,7 @@ export function useLineaOreHubRuntime({
       epochPresentation,
       mining,
       miningGuards,
+      miningReinvest,
       readOnlyReason,
       rewardScanner,
       runtimeEffects,

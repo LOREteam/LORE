@@ -7,8 +7,12 @@ import { logRouteError } from "../_lib/routeError";
 import { enforceSharedRateLimit } from "../_lib/sharedRateLimit";
 import {
   getMiningHourStatus,
+  MINING_HOUR_EPOCHS_META_KEY,
   MINING_HOUR_META_KEY,
+  MINING_HOUR_WINDOWS_META_KEY,
   normalizeMiningHourConfig,
+  normalizeMiningHourEpochIds,
+  upsertMiningHourWindow,
   type MiningHourConfig,
 } from "../../lib/miningHour";
 import { getMetaJson, setMetaJson } from "../../../server/storage";
@@ -24,6 +28,7 @@ interface MiningHourUpdateBody {
   startsAtIso?: string;
   durationMinutes?: number;
   bonusNote?: string;
+  epochIds?: Array<number | string>;
 }
 
 function readStoredMiningHourConfig(): MiningHourConfig {
@@ -122,6 +127,23 @@ export async function POST(request: NextRequest) {
 
     const nextConfig = normalizeMiningHourConfig(nextInput, now);
     setMetaJson(MINING_HOUR_META_KEY, nextConfig);
+    if (nextConfig.enabled) {
+      const status = getMiningHourStatus(nextConfig, now);
+      if (status.startsAtMs && status.endsAtMs) {
+        const nextWindows = upsertMiningHourWindow(
+          getMetaJson(MINING_HOUR_WINDOWS_META_KEY),
+          { startsAtMs: status.startsAtMs, endsAtMs: status.endsAtMs },
+        );
+        setMetaJson(MINING_HOUR_WINDOWS_META_KEY, nextWindows);
+      }
+    }
+    if (Array.isArray(body.epochIds) && body.epochIds.length > 0) {
+      const mergedEpochs = normalizeMiningHourEpochIds([
+        ...normalizeMiningHourEpochIds(getMetaJson(MINING_HOUR_EPOCHS_META_KEY)),
+        ...normalizeMiningHourEpochIds(body.epochIds),
+      ]);
+      setMetaJson(MINING_HOUR_EPOCHS_META_KEY, mergedEpochs);
+    }
     miningHourCache.set(MINING_HOUR_CACHE_KEY, nextConfig, MINING_HOUR_CACHE_TTL_MS);
 
     return applyNoStoreHeaders(

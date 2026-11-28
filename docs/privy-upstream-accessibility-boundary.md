@@ -4,9 +4,11 @@ Status: accepted upstream limitation; external QA remains required.
 
 ## Pinned dependency and observed boundary
 
-The application pins `@privy-io/react-auth` through the repository lockfile at
-`3.27.2`. Its hosted embedded authentication surface is third-party DOM, not a
-LORE-owned component. The known upstream accessibility limitations are:
+The application updates `@privy-io/react-auth` through the repository lockfile
+to `3.52.1` (re-opening verification against the prior `3.27.2` upstream
+exception). Its hosted embedded authentication surface is third-party DOM, not a
+LORE-owned component. The previously observed upstream accessibility limitations
+under `3.27.2` were:
 
 - the email continuation control exposes the accessible name `Submit` rather
   than task-specific copy;

@@ -33,21 +33,20 @@ Important for future contract deployments:
 - Do not copy a contract address or deploy block from this README. Treat the
   active environment and `docs/current_state.md` as the deployment source of
   truth, and keep every address/block pair internally consistent.
-- V10 must be compiled from `contracts/LineaOreV10.sol` with
-  `contracts/LineaOreV10.compiler-config.json` and verified against
-  `contracts/LineaOreV10.compilation.json` before application cutover.
+- V11 (`contracts/LineaOreV11.sol`) must be compiled with
+  `contracts/LineaOreV11.compiler-config.json` and verified against
+  `contracts/LineaOreV11.compilation.json` via
+  `npm run proof:contract-compile:v11:summary` before deployment or cutover.
 - Set `LINEA_NETWORK` / `NEXT_PUBLIC_LINEA_NETWORK` to `mainnet` and
   `LINEA_CHAIN_ID` / `NEXT_PUBLIC_LINEA_CHAIN_ID` to `59144` for production.
 - Set `KEEPER_CONTRACT_ADDRESS` for server routes and keeper bot.
 - Set `NEXT_PUBLIC_CONTRACT_ADDRESS` for the frontend.
-- Set `NEXT_PUBLIC_LINEA_TOKEN_ADDRESS` if the token address changes.
+- Set `NEXT_PUBLIC_LINEA_TOKEN_ADDRESS` (`0x1789e0043623282D5DCc7F213d703C6D8BAfBB04` on Linea Mainnet).
 - Set `INDEXER_START_BLOCK` and `NEXT_PUBLIC_CONTRACT_DEPLOY_BLOCK` to the new deployment block.
 - Set `NEXT_PUBLIC_LINEA_RPCS` if you need to pin reliable production RPCs for wallet broadcast.
 - Keep `NEXT_PUBLIC_CONTRACT_HAS_TOKEN_GETTER=1` and
-  `NEXT_PUBLIC_CONTRACT_HAS_REBATE_API=1` for V9 and V10 deployments.
-- Set `NEXT_PUBLIC_CONTRACT_REQUIRES_EPOCH_BOUND_BETS=1` for V10. This makes a
-  missing V10 protected-bet selector fail before signing instead of falling
-  back to a legacy epoch-unbound bet.
+  `NEXT_PUBLIC_CONTRACT_REQUIRES_EPOCH_BOUND_BETS=1` enabled for V11. This makes a
+  missing epoch-bound bitmap bet selector fail before signing instead of falling back.
 
 ## Scripts
 
@@ -63,14 +62,16 @@ Important for future contract deployments:
   for saved launch evidence
 - `npm run typecheck` - TypeScript checks
 - `npm run lint` - ESLint checks
-- `npm run gate:contract:v10:local` - complete no-RPC V10 contract gate
-- `npm run gate:contract:v10:predeploy` - local gate plus compiler advisory and
-  explicitly approved read-only Linea state-override evidence
+- `npm run test:contract:v11:summary` - run local V11 EVM invariants
+- `npm run proof:contract-compile:v11:summary` - verify reproducible V11 Solidity compilation provenance
+- `npm run proof:contract-compiler-advisories:v11:summary` - verify compiler advisory coverage for `solc 0.8.36`
+- `npm run proof:contract-deployed:v11:mainnet-manifest:summary` - verify Linea Mainnet pre-deploy / deployed manifest parity
+- `npm run deploy:v11:mainnet` - dry-run (default) or confirmed Linea Mainnet V11 deployment
 - `npm run smoke:http` - smoke-check the local app/API on `http://localhost:3000` (override with `SMOKE_BASE_URL`); validates homepage markers plus core JSON routes
-- `npm run smoke:browser` - click through the main UI in a real browser (Hub, Chat, Analytics, Rebate, Leaderboards, White Paper, FAQ) using local Chrome/Edge
+- `npm run smoke:browser` - click through the main UI in a real browser (Hub, Chat, Analytics, Leaderboards, White Paper, FAQ) using local Chrome/Edge
 - `npm run check` - run the normal local gate: lint, business logic tests,
-  fetch-timeout and stored-number parsing tests, V9 compatibility invariants,
-  active V10 invariants, indexer storage, SQLite operations, runtime monitoring
+  fetch-timeout and stored-number parsing tests, P1 hardening suites, V11
+  contract invariants, indexer storage, SQLite operations, runtime monitoring
   drill, build, typecheck, HTTP smoke, and browser smoke with Auto-Miner
   failure/recovery scenarios enabled
 

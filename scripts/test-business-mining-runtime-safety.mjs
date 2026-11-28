@@ -5,7 +5,6 @@ import * as autoMineRunSetupModule from "../app/lib/mining/autoMineRunSetup.ts";
 import * as autoMineRuntimeControllerModule from "../app/lib/mining/autoMineRuntimeController.ts";
 import * as miningSharedModule from "../app/hooks/useMining.shared.ts";
 import * as miningTabLockModule from "../app/hooks/useMiningTabLock.ts";
-import * as safetyPoolClaimThresholdModule from "../app/lib/safetyPoolClaimThreshold.ts";
 
 export async function runMiningRuntimeSafetyTests() {
   const autoMineRunSetup = autoMineRunSetupModule.default ?? autoMineRunSetupModule;
@@ -13,11 +12,7 @@ export async function runMiningRuntimeSafetyTests() {
   const autoMineRuntimeController = autoMineRuntimeControllerModule.default ?? autoMineRuntimeControllerModule;
   const miningShared = miningSharedModule.default ?? miningSharedModule;
   const miningTabLock = miningTabLockModule.default ?? miningTabLockModule;
-  const safetyPoolClaimThreshold = safetyPoolClaimThresholdModule.default ?? safetyPoolClaimThresholdModule;
 
-assert.equal(safetyPoolClaimThreshold.parseMinSafetyPoolClaimWei("100"), 100_000_000_000_000_000_000n);
-assert.equal(safetyPoolClaimThreshold.parseMinSafetyPoolClaimWei("bad"), 100_000_000_000_000_000_000n);
-assert.equal(safetyPoolClaimThreshold.isSafetyPoolClaimBelowMinimum(1n, 2n), true);
 assert.deepEqual(
   miningShared.sanitizePersistedAutoMinerSession({
     active: true,

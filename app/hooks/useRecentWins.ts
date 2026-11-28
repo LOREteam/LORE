@@ -154,6 +154,7 @@ export function useRecentWins(initialWins: RecentWin[] = []) {
   const cacheSavedAtRef = useRef<number | null>(initialCacheRef.current?.savedAt ?? null);
   const cachedWinsCountRef = useRef(initialCacheRef.current?.wins.length ?? 0);
   const winsRef = useRef<RecentWin[]>(initialWins);
+  const abortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -187,8 +188,6 @@ export function useRecentWins(initialWins: RecentWin[] = []) {
   useEffect(() => {
     winsRef.current = wins;
   }, [wins]);
-
-  const abortRef = useRef<AbortController | null>(null);
 
   const fetchWins = useCallback(async () => {
     if (runningRef.current) return;

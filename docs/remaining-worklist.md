@@ -1,6 +1,6 @@
 # Remaining Worklist
 
-Last updated: 2026-11-26. This is the active queue. Historical detail belongs
+Last updated: 2026-11-28. This is the active queue. Historical detail belongs
 under [`docs/archive/`](archive/).
 
 ## P0: trustworthy local release candidate
@@ -23,20 +23,39 @@ under [`docs/archive/`](archive/).
       historical artifacts, and unchanged protected SQLite base were retained.
 - [x] Preserve a quiescent no-overwrite external backup of `data/lore-v10.sqlite`
       (`C:\Users\bogda\lore-db-backups\lore-v10-20261125-319488.sqlite`, SHA-256
-      `4EA3ECB92D5EFD081030F1C10E84C444E75460E628BB216FD063E72941BF38F7`) and verify
-      clone-only `PRAGMA integrity_check` (`ok`, `25` tables). Protected
-      files and `.tmp/protected-db-recovery-exact-20260823/` remain untouched;
-      SQLite work stays on isolated OS-temp clones. Any future in-place restore or
-      migration still requires separate explicit approval.
-- [ ] Capture a new immutable SHA and use a detached clean checkout with fresh
-      `npm ci`; run dependency gates, full local/prelaunch gates, hermetic
-      build, typecheck, supported browser/HTTP smoke, V11/V10 properties, and DB
-      invariants when disk permits.
-- [x] Complete V11 compilation provenance (`contracts/LineaOreV11.compilation.json`
-      via `check-contract-compilation-provenance.mjs --target=v11`, `14167`
-      runtime bytes, `normalizedExecutableRuntimeSha256` verified matching live
-      Linea Sepolia `0xf38f9bfafbf03eb6ae9ba35e905d6d947de98fba` @ block `33814197`),
-      while keeping archived V10 files untouched in `contracts/` and `config/`.
+      `4EA3ECB92D5EFD081030F1C10E84C444E75460E628BB216FD063E72941BF38F7`), and
+      with explicit owner authorization (`2026-11-27`) retire/remove obsolete
+      `data/lore-v10.sqlite` and repo-local recovery directories
+      (`.tmp/protected-db-recovery-exact-20260823/`, `.tmp/shm-reconstruct-main-20260823/`)
+      while keeping SQLite work isolated on task-owned OS-temp paths.
+- [x] Safely upgrade dependencies to eliminate all critical advisories (`next 16.4.6`,
+      `@sentry/nextjs 10.78.0`, `@privy-io/react-auth 3.52.1`, `@privy-io/wagmi 4.0.20`,
+      `wagmi 3.7.11`, `viem 2.57.17`, `react`/`react-dom 19.3.1`, `tailwindcss 4.3.5`,
+      `playwright-core 1.65.1`, `tsx 4.23.15`, `@ethereumjs/* 10.1.3`, and overrides
+      for `axios 1.21.1`, `sharp 0.35.5`, `shell-quote 1.12.0`, `follow-redirects 1.16.3`,
+      `source-map-js 1.2.4`, `browserslist 4.29.6`, `postcss 8.5.33`), fix
+      `app/hooks/useRecentWins.ts` `react-hooks/immutability`, update `next.config.mjs`
+      (`@sentry/nextjs/config` + `@coinbase/wallet-sdk` / `mppx/client` / `@stripe/stripe-js` /
+      `@x402/svm/exact/client` aliases), and keep `audit-p1-behavior.mjs` compatible with
+      Node `24.14.0` `assert.Assert`.
+- [x] Eliminate **12 `high` production dependency advisories** (`proof:deps` & `proof:deps:all`
+      now pass with `0` high and `0` critical advisories via `js-yaml 4.3.2` and `zod 4.6.7`).
+- [x] Formally verify all `7` `solc 0.8.36` compiler advisories against SHA-256-checked
+      `contracts/LineaOreV11.sol`, compiled OpenZeppelin imports, and generated `#utility.yul`
+      (`proof:contract-compiler-advisories:v11:summary` passes fail-closed with `0` applicable bugs).
+- [x] Upgrade and verify **LineaOreV11 (V11.1)** provenance (`contracts/LineaOreV11.compilation.json`
+      via `check-contract-compilation-provenance.mjs --target=v11`, `15623` runtime bytes,
+      `15570` executable bytes, live Linea Sepolia `0x04Ea2A646699Ca02dfc87bF3aEcE1900687B0EE0`
+      @ block `33890447`), retiring V9/V10 contracts and archiving historical Sepolia targets
+      (including prior V11.0 `0xf38f9bfafbf03eb6ae9ba35e905d6d947de98fba`).
+- [x] Prepare Mainnet deploy script & manifest (`scripts/deploy-v11-mainnet.ts`,
+      `config/lineaV11MainnetDeploymentManifest.json`, `scripts/verify-v11-mainnet-deployment-manifest.mjs`,
+      and `scripts/test-v11-mainnet-deployment-manifest.mjs`).
+- [x] Consolidate branch `codex/repo-cleanup`, bind `sourceArtifactGitSha` in V11 Sepolia/Mainnet
+      manifests on clean commits, and seal production build provenance (`npm run build:sealed`).
+- [ ] On the final immutable SHA, run a detached clean checkout with fresh `npm ci`, hosted
+      Linux/Windows CI, HTTP/browser smoke, 50-epoch Sepolia soak on `0x04Ea2A64...`, and the
+      supported final security scan when disk and entitlement permit.
 - [x] Fix local `next.config.mjs` Sentry plugin behavior so `sentry-cli` release
       calls only run in `CI`/`VERCEL`/`SENTRY_UPLOAD_SOURCEMAPS=1`, and pass
       isolated `build:isolated` (`39` routes, `35/35` static pages, TypeScript
@@ -56,20 +75,16 @@ under [`docs/archive/`](archive/).
       `run-p1-hardening-tests.mjs --include-evm` (`42/42`), `run-business-logic-summary.mjs`
       (`0` assertion failures), `audit-p1-behavior.mjs` (`5876/6412`, `91.64%`), and
       `smoke:browser` before local commit on `codex/repo-cleanup` (no `git push`/PR/deploy).
-- [x] Bind `scripts/live-round-canary.ts`, `v10-runtime-identity.ts` (`--target=v11`),
-      `verify-v10-sepolia-deployment-manifest.mjs`, and `analyze-live-canary-proof.mjs`
+- [x] Bind `scripts/live-round-canary.ts`, `v11-runtime-identity.ts`,
+      `verify-v11-sepolia-deployment-manifest.mjs`, and `analyze-live-canary-proof.mjs`
       to [`config/lineaV11SepoliaDeploymentManifest.json`](../config/lineaV11SepoliaDeploymentManifest.json)
-      (`0xf38f9bfafbf03eb6ae9ba35e905d6d947de98fba`, `33814197`), pass V11 live Sepolia
-      dry-run (`ready=3/3` on `MANUAL,AUTOMINER_B,AUTOMINER_C`), fix `smoke-live-state-recovery.mjs`
-      (`8/8` PASS), harden `indexer.ts` for `100`-block dRPC slicing & common head agreement,
-      pass `30s` `measure-browser-baseline.mjs` & `3m` `load:http` (`64795 reqs`, `0.00%` fail),
-      and re-pass `tsc`, `eslint` (`670` files), `run-p1-hardening-tests --include-evm` (`42/42`),
-      `run-business-logic-summary` (`0` assertion failures), and `audit-p1-behavior` (`5884/6420`, `91.65%`).
-- [ ] Run and seal the supported final security scan of that exact immutable
-      SHA. Existing scans are historical patch evidence, not final-SHA proof.
+      (`0x04Ea2A646699Ca02dfc87bF3aEcE1900687B0EE0`, `33890447`), migrate V10 script/gate/doc
+      references to V11, fix `smoke-live-state-recovery.mjs` (`8/8` PASS), harden `indexer.ts`
+      for `100`-block dRPC slicing & common head agreement, and re-pass `typecheck`, `eslint`,
+      `test:p1-hardening:all`, `test:logic`, and `test:contract:v11`.
+- [ ] Run and seal the supported final security scan of the exact immutable
+      launch SHA. Existing scans are historical patch evidence, not final-SHA proof.
 - [ ] Obtain green hosted Linux/Windows CI for the exact final commit.
-- [x] Refresh the current pre-permission path manifest before any staging.
-- [ ] Recompute it after any further path-set change and bind final commits/SHA.
 
 ## P1: local engineering
 
@@ -176,11 +191,11 @@ under [`docs/archive/`](archive/).
 
 ### Privy embedded-modal boundary
 
-- [x] Formally accept only the pinned Privy `3.27.2` upstream exception for the
-      provider-owned `Submit` accessible name and 24x24 close target, as recorded
-      in [`privy-upstream-accessibility-boundary.md`](privy-upstream-accessibility-boundary.md).
-      The app-owned boundary test passes `17` cases and confirms no internal
-      DOM/CSS or `node_modules` override.
+- [x] Upgraded `@privy-io/react-auth` from `3.27.2` to `3.52.1` (re-opening verification
+      of the provider-owned `Submit` accessible name and 24x24 close target
+      previously recorded under `3.27.2` in
+      [`privy-upstream-accessibility-boundary.md`](privy-upstream-accessibility-boundary.md)).
+      The app-owned boundary checks remain free of internal DOM/CSS or `node_modules` overrides.
 - [ ] After public HTTPS is valid, run the real embedded-modal keyboard, focus,
       dismissal, mobile Web3 provider, safe-area, connect/reconnect,
       clean-wallet, rejection/pending/revert, and recovery matrix. The accepted
@@ -271,21 +286,16 @@ Detailed criteria are in [`testnet-hardening-plan.md`](testnet-hardening-plan.md
 - [ ] Physical mobile/Privy HTTPS wallet matrix.
 - [ ] 7-day staging observation with restore/reconciliation and alerts.
 
-## V10/V9 and protocol policy
+## V11 protocol policy
 
-- [x] Routine local/prelaunch gates stay V10-oriented.
-- [ ] Retain standalone V9 source/manifests/compatibility commands until
-      independently evidenced canonical V10 cutover.
-- [ ] Keep the known block-context randomness risk open; redesign is explicitly
-      deferred.
-- [ ] Require epoch-bound V10 mode in managed frontend/canary; legacy selectors
-      remain compatibility-only.
-- [ ] Bind the next testnet verification to canonical target
-      `0x985c71613bb73fac5653c253a8ba37cd0ec8ab9a` at block `31678224`, with
-      `NEXT_PUBLIC_CONTRACT_REQUIRES_EPOCH_BOUND_BETS=1` and the epoch-bound
-      selector required. The offline verifier passed at local `HEAD`
-      `13522de026b1d73bdd0cb0ded7c1348f2e6ff7a2`; it used no network or wallet
-      and does not close a live gate.
+- [x] Routine local/prelaunch gates and active runtime paths are **V11.1**-oriented.
+- [ ] Keep the known block-context randomness risk open (`lastBetBlock + 1` blockhash
+      with emergency commit-reveal fallback); external VRF redesign remains deferred.
+- [x] Require epoch-bound V11 bitmap mode in managed frontend, canary, and sign-off gates
+      (`NEXT_PUBLIC_CONTRACT_REQUIRES_EPOCH_BOUND_BETS=1`, selector `0xd2815478`).
+- [x] Bind active Sepolia verification to `0x04Ea2A646699Ca02dfc87bF3aEcE1900687B0EE0`
+      at block `33890447` (`15623` B runtime), and maintain Mainnet pre-deploy readiness in
+      `config/lineaV11MainnetDeploymentManifest.json` (`chainId: 59144`).
 
 ## External and live blockers
 

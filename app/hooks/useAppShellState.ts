@@ -6,7 +6,7 @@ import type { NoticeItem, NoticeTone } from "../components/NoticeStack";
 import { GRID_SIZE } from "../lib/constants";
 import { log } from "../lib/logger";
 
-const VALID_TABS: TabId[] = ["hub", "analytics", "rebate", "rewards", "leaderboards", "whitepaper", "faq"];
+const VALID_TABS: TabId[] = ["hub", "analytics", "rewards", "leaderboards", "whitepaper", "faq"];
 const DIRECT_TAB_PATHS: Partial<Record<TabId, string>> = {
   faq: "/faq",
   whitepaper: "/whitepaper",

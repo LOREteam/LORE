@@ -76,11 +76,11 @@ export function runLaunchRemainingBehaviorTests() {
   assert.match(summary.stdout, /Complete gates: 0\/14/);
   assert.match(summary.stdout, /Remaining gate groups: canary=2, chain=1, env=1, host=2, indexer=1, monitoring=1, qa=3, restore=1, signoff=2/);
   assert.match(summary.stdout, /Next gate: G1 Final contract env and funds safety/);
-  assert.match(summary.stdout, /Next marker tokens: contractenv, chain-id, deploy-block, token, finality, v10-protected-bets/);
+  assert.match(summary.stdout, /Next marker tokens: contractenv, chain-id, deploy-block, token, finality, epoch-bound-bets/);
   assert.match(summary.stdout, /G14 group=qa[\s\S]*final-security-scan,no-open-high-medium-local-findings/);
   assert.match(summary.stdout, /Autonomous boundary: local-hardening-only/);
   assert.match(summary.stdout, /Transaction boundary: fresh-preview-plus-explicit-consent/);
-  assert.match(summary.stdout, /preview:canary:v10:authorization-ready:summary/);
+  assert.match(summary.stdout, /preview:canary:authorization-ready:summary/);
   assert.match(summary.stdout, /No real bets, claims, resolver actions, approvals, nonce replacements, or soak starts without a fresh read-only Preview/);
 
   const jsonResult = runReporter(["--json"]);

@@ -52,7 +52,7 @@ async function main() {
       id: `${TX_B}:5`, epoch: "10", user: USER, reward: "3", rewardNum: 3, txHash: TX_B, blockNumber: "101",
     }]);
     storage.upsertUserActivity([{
-      eventId: `${TX_C}:6`, user: USER, activityType: "rebate_batch_claim", amount: "4", amountNum: 4, txHash: TX_C, blockNumber: "102",
+      eventId: `${TX_C}:6`, user: USER, activityType: "reward_claim", amount: "4", amountNum: 4, txHash: TX_C, blockNumber: "102",
     }, {
       eventId: "not-a-canonical-event", user: OTHER_USER, activityType: "bet", epoch: "1", amount: "99", amountNum: 99, txHash: TX_C, blockNumber: "103",
     }]);

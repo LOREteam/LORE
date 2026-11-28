@@ -433,7 +433,7 @@ export function getBetErrorMessage(err: unknown): string {
     return "Betting is unavailable: the game contract token could not be verified.";
   }
   if (lower.includes("missing required epoch-bound betting support")) {
-    return "Betting is unavailable: configured contract does not support protected V10 bets.";
+    return "Betting is unavailable: configured contract does not support epoch-bound V11 bets.";
   }
   if (lower.includes("erc20insufficientallowance") || lower.includes("0xfb8f41b2")) {
     return "Bet failed: token approve is still pending or too low. Wait for approve confirmation, then retry.";
@@ -443,6 +443,12 @@ export function getBetErrorMessage(err: unknown): string {
   }
   if (lower.includes("transfer amount exceeds balance") || lower.includes("amount exceeds balance")) {
     return "Bet failed: not enough LINEA token balance.";
+  }
+  if (lower.includes("alreadybetinepoch")) {
+    return "You already placed a bet in this round. Wait for the next round to start.";
+  }
+  if (lower.includes("revealblocknotreached")) {
+    return "Previous round is finalizing (~2s block delay). Retry in a moment.";
   }
   if (lower.includes("epoch ended") || lower.includes("epochclosing") || lower.includes("unexpectedepoch")) {
     return "Bet failed: epoch already ended. Try again.";
@@ -475,6 +481,7 @@ export function isDeterministicBetExecutionError(err: unknown): boolean {
     msg.includes("epochclosing") ||
     msg.includes("epochended") ||
     msg.includes("unexpectedepoch") ||
+    msg.includes("alreadybetinepoch") ||
     msg.includes("missing required epoch-bound betting support") ||
     msg.includes("erc20insufficientallowance") ||
     msg.includes("insufficient allowance") ||

@@ -37,7 +37,7 @@ Repository operating contract for coding agents. Keep it model-agnostic, concise
 - Never print or summarize secrets from `.env*`, private keys, mnemonics, API tokens, wallet files, cookies, Privy sessions, webhook URLs, Sentry DSNs, database URLs, or keyed RPC URLs. Report only present/missing/redacted.
 - Treat smart contracts, Web3 transactions, wallets, indexers, persistence, auth, and operator scripts as high risk. Prefer explicit validation and narrow diffs.
 - Do not change security-sensitive behavior, protocol assumptions, funds movement, or experimental flows without explicit approval.
-- Preserve `data/lore-v10.sqlite` and its `-wal`/`-shm` sidecars. Never open, checkpoint, restore, overwrite, delete, or mutate the configured database for diagnostics; use an isolated clone or task-owned `LORE_DB_PATH` and verify protected files before and after DB-adjacent work.
+- Never open, checkpoint, restore, overwrite, delete, or mutate a configured persistent/external database (`LORE_DB_PATH`) for diagnostics; use an isolated clone or task-owned OS-temp `LORE_DB_PATH`.
 - Cleanup must be measured and exact-path. Preserve active runtimes, current sessions, browser profiles, recovery evidence, retained artifacts, databases, and dependencies unless their exact removal is authorized.
 - Do not optimize away intentionally frequent user-visible refreshes. Live game state and important real-time UI freshness are product behavior.
 - Do not claim real-world behavior from simulations alone; use real runtime evidence when the task requires it.

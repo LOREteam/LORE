@@ -1,6 +1,13 @@
 export const MINING_HOUR_META_KEY = "admin:mining-hour:v1";
+export const MINING_HOUR_EPOCHS_META_KEY = "admin:mining-hour:epochs:v1";
+export const MINING_HOUR_WINDOWS_META_KEY = "admin:mining-hour:windows:v1";
 export const MINING_HOUR_MIN_DURATION_MIN = 5;
 export const MINING_HOUR_MAX_DURATION_MIN = 720;
+
+export interface MiningHourWindow {
+  startsAtMs: number;
+  endsAtMs: number;
+}
 
 export interface MiningHourConfig {
   enabled: boolean;
@@ -185,4 +192,70 @@ export function toLocalDatetimeInputValue(isoString: string): string {
   const date = Number.isFinite(ms) ? new Date(ms) : new Date();
   const pad = (n: number) => String(n).padStart(2, "0");
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+export function normalizeMiningHourEpochIds(input: unknown): string[] {
+  if (!Array.isArray(input)) return [];
+  const valid = new Set<number>();
+  for (const item of input) {
+    const parsed = typeof item === "number" ? item : Number.parseInt(String(item ?? "").trim(), 10);
+    if (Number.isSafeInteger(parsed) && parsed > 0) {
+      valid.add(parsed);
+    }
+  }
+  return Array.from(valid).sort((a, b) => a - b).map(String);
+}
+
+export function normalizeMiningHourWindows(input: unknown): MiningHourWindow[] {
+  if (!Array.isArray(input)) return [];
+  const windows: MiningHourWindow[] = [];
+  for (const entry of input) {
+    if (!entry || typeof entry !== "object") continue;
+    const candidate = entry as Partial<MiningHourWindow>;
+    if (
+      typeof candidate.startsAtMs === "number" &&
+      Number.isFinite(candidate.startsAtMs) &&
+      candidate.startsAtMs > 0 &&
+      typeof candidate.endsAtMs === "number" &&
+      Number.isFinite(candidate.endsAtMs) &&
+      candidate.endsAtMs > candidate.startsAtMs
+    ) {
+      windows.push({
+        startsAtMs: Math.floor(candidate.startsAtMs),
+        endsAtMs: Math.floor(candidate.endsAtMs),
+      });
+    }
+  }
+  return windows.sort((a, b) => a.startsAtMs - b.startsAtMs).slice(-200);
+}
+
+export function upsertMiningHourWindow(
+  existing: unknown,
+  nextWindow: MiningHourWindow,
+): MiningHourWindow[] {
+  const normalized = normalizeMiningHourWindows(existing);
+  if (
+    !Number.isFinite(nextWindow.startsAtMs) ||
+    !Number.isFinite(nextWindow.endsAtMs) ||
+    nextWindow.endsAtMs <= nextWindow.startsAtMs
+  ) {
+    return normalized;
+  }
+  const cleanNext = {
+    startsAtMs: Math.floor(nextWindow.startsAtMs),
+    endsAtMs: Math.floor(nextWindow.endsAtMs),
+  };
+  const deduped = normalized.filter(
+    (entry) => !(entry.startsAtMs === cleanNext.startsAtMs && entry.endsAtMs === cleanNext.endsAtMs),
+  );
+  deduped.push(cleanNext);
+  return deduped.sort((a, b) => a.startsAtMs - b.startsAtMs).slice(-200);
+}
+
+export function isTimestampInMiningHourWindows(
+  timestampMs: number,
+  windows: readonly MiningHourWindow[],
+): boolean {
+  if (!Number.isFinite(timestampMs) || timestampMs <= 0) return false;
+  return windows.some((window) => timestampMs >= window.startsAtMs && timestampMs <= window.endsAtMs);
 }

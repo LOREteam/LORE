@@ -4,7 +4,7 @@ import { basename, resolve } from "node:path";
 import { resolveCanaryProofProfile } from "./canary-proof-profile.mjs";
 import { hasPublicProofHttpsUrl as hasPublicHttpsUrl } from "./collect-proof-common.mjs";
 import { requireV10RedactedRpcLabel } from "./v10-preview-consent-envelope.mjs";
-import { verifyActiveSepoliaDeploymentManifest } from "./verify-v10-sepolia-deployment-manifest.mjs";
+import { verifyActiveSepoliaDeploymentManifest } from "./verify-v11-sepolia-deployment-manifest.mjs";
 
 const JSONL_READ_CHUNK_BYTES = 64 * 1024;
 const MAX_CANARY_ARTIFACT_TEXT_BYTES = 256 * 1024;
@@ -27,9 +27,17 @@ const summaryOnly = process.argv.includes("--summary-only");
 const canaryLaunchGates = ["G10", "G11"];
 const canaryLaunchGateGroups = "canary=2";
 const requireEpochBound = process.argv.includes("--require-epoch-bound") || process.env.CANARY_REQUIRE_EPOCH_BOUND === "1";
-const requireV10GasMatrix = process.argv.includes("--require-v10-gas-matrix") || process.env.CANARY_REQUIRE_V10_GAS_MATRIX === "1";
+const requireV10GasMatrix =
+  process.argv.includes("--require-gas-matrix") ||
+  process.argv.includes("--require-v10-gas-matrix") ||
+  process.env.CANARY_REQUIRE_GAS_MATRIX === "1" ||
+  process.env.CANARY_REQUIRE_V10_GAS_MATRIX === "1";
 const requireCanaryAdmission = process.argv.includes("--require-canary-admission") || process.env.CANARY_REQUIRE_ADMISSION === "1";
-const requireV10DeploymentManifest = process.argv.includes("--require-v10-deployment-manifest") || process.env.CANARY_REQUIRE_V10_DEPLOYMENT_MANIFEST === "1";
+const requireV10DeploymentManifest =
+  process.argv.includes("--require-deployment-manifest") ||
+  process.argv.includes("--require-v10-deployment-manifest") ||
+  process.env.CANARY_REQUIRE_DEPLOYMENT_MANIFEST === "1" ||
+  process.env.CANARY_REQUIRE_V10_DEPLOYMENT_MANIFEST === "1";
 const expectedAdmissionRunId = optionArgs.get("expected-run-id")?.trim() || "";
 const CANONICAL_POSITIVE_INTEGER_RE = /^[1-9]\d{0,15}$/;
 const CANONICAL_NON_NEGATIVE_INTEGER_RE = /^(?:0|[1-9]\d{0,15})$/;
@@ -174,7 +182,7 @@ if (!logPath) {
   if (summaryOnly || previewDryRun) {
     printMissingLogSummary("live canary log path is missing");
   } else {
-    console.error("Usage: node scripts/analyze-live-canary-proof.mjs <live-canary.jsonl> [--profile=launch|testnet|v10-matrix] [--strict] [--preview-dry-run] [--summary-only] [--require-epoch-bound] [--require-v10-gas-matrix] [--require-canary-admission] [--require-v10-deployment-manifest] [--manifest=<path>]");
+    console.error("Usage: node scripts/analyze-live-canary-proof.mjs <live-canary.jsonl> [--profile=launch|testnet|v11-matrix] [--strict] [--preview-dry-run] [--summary-only] [--require-epoch-bound] [--require-gas-matrix] [--require-canary-admission] [--require-deployment-manifest] [--manifest=<path>]");
     process.exitCode = 1;
   }
 } else if (!isExistingFile(resolve(process.cwd(), logPath))) {
@@ -282,7 +290,7 @@ if (!logPath) {
   // for the V10 matrix profile (and whenever a log claims to contain one).
   const admissionRequired = previewDryRun || (strict && (
     requireCanaryAdmission ||
-    profile.key === "v10-matrix" ||
+    profile.key === "v11-matrix" ||
     events.some((event) => event.mode === "admission")
   ));
   const admissionEvaluation = evaluateCanaryAdmission({
@@ -328,7 +336,7 @@ if (!logPath) {
 
   const previewDryRunFailures = [];
   if (previewDryRun) {
-    if (profile.key !== "v10-matrix") previewDryRunFailures.push("Preview dry-run analyzer requires the v10-matrix profile");
+    if (profile.key !== "v11-matrix") previewDryRunFailures.push("Preview dry-run analyzer requires the v11-matrix profile");
     if (admissionEvaluation.status !== "checked") previewDryRunFailures.push(...admissionEvaluation.failures);
     if (failedPreflight.length > 0) previewDryRunFailures.push(`failed preflight checks ${failedPreflight.length}`);
     if (previewRuntimePreflights.length !== 1) previewDryRunFailures.push(`runtime identity preflight count ${previewRuntimePreflights.length} != 1`);
@@ -345,7 +353,7 @@ if (!logPath) {
     if (liveLogSecretFindings.length > 0) previewDryRunFailures.push(`live canary log contains secret-like values at ${liveLogSecretFindings.slice(0, 5).join(", ")}`);
     if (liveLogUnsafeErrorFindings.length > 0) previewDryRunFailures.push(`live canary log contains unsafe error text at ${liveLogUnsafeErrorFindings.slice(0, 5).join(", ")}`);
     if (requireV10DeploymentManifest && admissionEvaluation.status !== "checked") {
-      previewDryRunFailures.push("canonical V10 deployment manifest admission is invalid");
+      previewDryRunFailures.push("canonical V11 deployment manifest admission is invalid");
     }
     previewDryRunFailures.push(...manifestIssues);
   }
@@ -361,10 +369,10 @@ if (!logPath) {
   if (failedBets.length > 0) strictFailures.push(`failed bets ${failedBets.length}`);
   if (requireEpochBound && unboundBets.length > 0) strictFailures.push(`successful epoch-unbound bets ${unboundBets.length}`);
   if (requireV10GasMatrix && malformedV10GasMatrixEvidence.length > 0) {
-    strictFailures.push(`malformed V10 gas matrix evidence ${malformedV10GasMatrixEvidence.length}`);
+    strictFailures.push(`malformed V11 gas matrix evidence ${malformedV10GasMatrixEvidence.length}`);
   }
   if (requireV10GasMatrix && missingV10GasCases.length > 0) {
-    strictFailures.push(`missing V10 gas cases ${missingV10GasCases.join(",")}`);
+    strictFailures.push(`missing V11 gas cases ${missingV10GasCases.join(",")}`);
   }
   if (autoMinerBets.length === 0) strictFailures.push("successful auto-miner canary bets are missing");
   if (missingRequiredCanaryRoles.length > 0) {
@@ -431,7 +439,7 @@ if (!logPath) {
   console.log(`Timestamp: ${new Date().toISOString()}`);
   console.log(`Strict: ${strict ? "yes" : "no"}`);
   console.log(`Require epoch-bound bets: ${requireEpochBound ? "yes" : "no"}`);
-  console.log(`Require V10 gas matrix: ${requireV10GasMatrix ? "yes" : "no"}`);
+  console.log(`Require V11 gas matrix: ${requireV10GasMatrix ? "yes" : "no"}`);
   console.log(`Profile: ${profile.key} (${profile.label})`);
   console.log(`Minimum epochs: ${minEpochs}`);
   console.log(`Minimum auto-miner epochs: ${minAutoMinerEpochs}`);
@@ -477,7 +485,7 @@ if (!logPath) {
   console.log(`| duplicate role/epoch/tile keys | ${duplicateKeys.length} |`);
   console.log(`| duration ms p50 / p95 / max | ${durationStats.p50} / ${durationStats.p95} / ${durationStats.max} |`);
   console.log(`| gas p50 / p95 / max | ${gasStats.p50} / ${gasStats.p95} / ${gasStats.max} |`);
-  console.log(`| malformed V10 gas matrix evidence | ${malformedV10GasMatrixEvidence.length} |`);
+  console.log(`| malformed V11 gas matrix evidence | ${malformedV10GasMatrixEvidence.length} |`);
   console.log(`| health samples / failures | ${healthSamples.length} / ${healthFailures.length} |`);
   console.log(`| RSS bytes first / max / delta | ${formatTrend(rssTrend)} |`);
   console.log(`| heap bytes first / max / delta | ${formatTrend(heapTrend)} |`);
@@ -490,7 +498,7 @@ if (!logPath) {
   console.log("");
 
   if (gasMatrix.size > 0 && !summaryOnly) {
-    console.log("## V10 Mined Gas Matrix");
+    console.log("## V11 Mined Gas Matrix");
     console.log("| Case | Transactions | Gas p50 | Gas p95 | Gas max |");
     console.log("| --- | ---: | ---: | ---: | ---: |");
     for (const key of V10_GAS_CASES) {
@@ -1713,7 +1721,7 @@ function evaluateCanaryAdmission({
     failures.push("canonical canary admission has an unexpected schema");
   }
   if (admission.schema !== 1 && admission.schema !== 2) failures.push("canonical canary admission schema must be 1 or 2");
-  if (requireV10DeploymentManifest && admission.schema !== 2) failures.push("V10 deployment manifest requires canonical admission schema 2");
+  if (requireV10DeploymentManifest && admission.schema !== 2) failures.push("V11 deployment manifest requires canonical admission schema 2");
   if (typeof admission.runId !== "string" || !ADMISSION_RUN_ID_RE.test(admission.runId)) {
     failures.push("canonical canary admission runId is invalid");
   }
@@ -1732,11 +1740,11 @@ function evaluateCanaryAdmission({
         : "canonical canary admission execution must be live for strict proof",
     );
   }
-  if (admission.profile !== "v10-matrix" && admission.profile !== "managed-soak") {
+  if (!["v10-matrix", "v11-matrix", "managed-soak"].includes(admission.profile)) {
     failures.push("canonical canary admission profile is invalid");
   }
-  if (profileKey === "v10-matrix" && admission.profile !== "v10-matrix") {
-    failures.push("canonical canary admission profile must be v10-matrix");
+  if (profileKey === "v11-matrix" && !["v10-matrix", "v11-matrix"].includes(admission.profile)) {
+    failures.push("canonical canary admission profile must be v11-matrix");
   }
   if (normalizeNetwork(admission.network) !== normalizeNetwork(targetNetwork)) {
     failures.push("canonical canary admission network does not match target");
@@ -1777,7 +1785,7 @@ function evaluateCanaryAdmission({
         verifyGitArtifact: false,
       });
     } catch (error) {
-      failures.push(`canonical V10 deployment manifest is unavailable: ${error instanceof Error ? error.message : String(error)}`);
+      failures.push(`canonical V11 deployment manifest is unavailable: ${error instanceof Error ? error.message : String(error)}`);
     }
     if (deploymentManifest) {
       if (admission.deploymentManifestSha256 !== deploymentManifest.deploymentManifestSha256) failures.push("canonical canary admission deployment manifest SHA-256 does not match current V10 manifest");
@@ -2053,7 +2061,7 @@ function evaluateCanaryAdmission({
     walletPreflightsByRole,
   });
   if (expectedExecution === "live") validateCanarySummaryLifecycle({ events, relevantEvents, failures });
-  if (profileKey === "v10-matrix") validateV10MatrixRepeatPairs(relevantEvents, failures);
+  if (profileKey === "v11-matrix") validateV10MatrixRepeatPairs(relevantEvents, failures);
 
   return { status: failures.length === 0 ? "checked" : "invalid", failures: [...new Set(failures)].sort() };
 }
@@ -2075,7 +2083,7 @@ function validateV10MatrixRepeatPairs(relevantEvents, failures) {
       || repeat.length !== 1
       || repeatBetSignature(primary[0]) !== repeatBetSignature(repeat[0])
     ) {
-      failures.push(`canonical V10 matrix requires one exact primary/repeat pair for round ${round}`);
+      failures.push(`canonical V11 matrix requires one exact primary/repeat pair for round ${round}`);
     }
   }
 }

@@ -24,9 +24,7 @@ const GLOBAL_STATS_REQUEST_TIMEOUT_MS = 12_000;
 
 export interface GlobalStats {
   totalVolume: string;
-  totalBurn: string;
   totalVolumeRaw: bigint;
-  totalBurnRaw: bigint;
   resolvedEpochs: number;
 }
 
@@ -62,9 +60,7 @@ function fmt(v: bigint): string {
 function toStats(acc: GlobalStatsAccumulator): GlobalStats {
   return {
     totalVolume: fmt(acc.volumeRaw),
-    totalBurn: fmt(acc.burnRaw),
     totalVolumeRaw: acc.volumeRaw,
-    totalBurnRaw: acc.burnRaw,
     resolvedEpochs: acc.resolvedEpochs,
   };
 }

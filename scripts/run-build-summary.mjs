@@ -71,7 +71,13 @@ export function runBuildSummary({
   const result = spawn(command, args, {
     cwd, encoding: "utf8", maxBuffer: 4 * 1024 * 1024,
     timeout: parseSummaryTimeoutEnv("BUILD_SUMMARY_TIMEOUT_MS", 600_000, { max: 1_800_000 }),
-    env: { ...env, NO_UPDATE_NOTIFIER: "1", npm_config_update_notifier: "false", npm_config_fund: "false" },
+    env: {
+      ...env,
+      NEXT_TELEMETRY_DISABLED: "1",
+      NO_UPDATE_NOTIFIER: "1",
+      npm_config_update_notifier: "false",
+      npm_config_fund: "false",
+    },
   });
   const summary = summarizeBuildResult(result);
   writeLine(JSON.stringify(summary));

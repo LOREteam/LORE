@@ -2,16 +2,16 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { usePrivy } from "@privy-io/react-auth";
-import { parseUnits } from "viem";
+import { encodeFunctionData, parseUnits } from "viem";
 import { useWriteContract } from "wagmi";
 import { getConfiguredReadOnlyMode } from "../../config/publicConfig";
+import { APP_CHAIN_ID, CONTRACT_ADDRESS, GAME_ABI, TX_RECEIPT_TIMEOUT_MS } from "../lib/constants";
 import { buildLineaOreClientRuntimeViewProps } from "../lib/buildLineaOreClientRuntimeViewProps";
 import { type LiveStateApiResponse } from "./useGameLiveStateSnapshot";
 import { useLineaOreClientBaseState } from "./useLineaOreClientBaseState";
 import { useLineaOreHubRuntime } from "./useLineaOreHubRuntime";
 import { useLineaOreWalletRuntime } from "./useLineaOreWalletRuntime";
 import { usePageAncillaryData } from "./usePageAncillaryData";
-import { useRebate } from "./useRebate";
 import { createWalletSetupGuard, WALLET_SETUP_ERROR, type WalletSetupState } from "../lib/walletSetup";
 import type { RecentWin } from "./useRecentWins";
 import type { TabId } from "../lib/types";
@@ -69,14 +69,6 @@ export function useLineaOreClientRuntime({
     walletSetupIdentityRef.current = walletSetupIdentity;
   }, [normalizedEmbeddedAddress, wallet.authenticated, wallet.embeddedWalletSyncing, walletSetupIdentity]);
 
-  const { rebateInfo, isClaiming: isClaimingRebate, claimRebates } = useRebate({
-    enabled: Boolean(normalizedEmbeddedAddress),
-    active: shell.activeTab === "rebate",
-    isPageVisible: shell.isPageVisible,
-    preferredAddress: normalizedEmbeddedAddress,
-    sendTransactionSilent: wallet.sendTransactionSilent,
-    onNotify: shell.notify,
-  });
 
   const ancillaryState = usePageAncillaryData({
     activeTab: shell.activeTab,
@@ -111,6 +103,18 @@ export function useLineaOreClientRuntime({
     minEthWithdrawReserveWei: MIN_ETH_WITHDRAW_RESERVE_WEI,
   });
 
+  const alreadyBetInCurrentRound = useMemo(() => {
+    if (gameData.isRevealing || gameData.timeLeft <= 0) return false;
+    if (
+      gameData.actualCurrentEpoch !== undefined &&
+      gameData.gridDisplayEpoch !== null &&
+      gameData.gridDisplayEpoch !== gameData.actualCurrentEpoch.toString()
+    ) {
+      return false;
+    }
+    return gameData.tileViewData.some((tile) => tile.hasMyBet);
+  }, [gameData.actualCurrentEpoch, gameData.gridDisplayEpoch, gameData.isRevealing, gameData.tileViewData, gameData.timeLeft]);
+
   const hubRuntime = useLineaOreHubRuntime({
     activeTab: shell.activeTab,
     isPageVisible: shell.isPageVisible,
@@ -126,8 +130,10 @@ export function useLineaOreClientRuntime({
     refetchTileData: gameData.refetchTileData,
     refetchUserBets: gameData.refetchUserBets,
     sendTransactionSilent: wallet.sendTransactionSilent,
+    writeContractAsync: (args: unknown) => writeContractAsync(args as never),
     actualCurrentEpoch: gameData.actualCurrentEpoch,
     gridDisplayEpoch: gameData.gridDisplayEpoch,
+    alreadyBetInCurrentRound,
     isRevealing: gameData.isRevealing,
     liveStateReady: gameData.liveStateReady,
     timeLeft: gameData.timeLeft,
@@ -146,13 +152,75 @@ export function useLineaOreClientRuntime({
     readOnlyReason,
   });
 
-  const rebateState = useMemo(
-    () => ({
-      rebateInfo,
-      isClaiming: isClaimingRebate,
-      claimRebates,
-    }),
-    [claimRebates, isClaimingRebate, rebateInfo],
+
+  const claimSeasonReward = useCallback(
+    async (claim: { week: number; amountWei: string; proof: `0x${string}`[] }) => {
+      const actor = gameData.address ?? normalizedEmbeddedAddress;
+      if (!actor) {
+        throw new Error("Connect or initialize a wallet before claiming Season XP rewards.");
+      }
+      if (!publicClient) {
+        throw new Error("Blockchain RPC client is not ready yet.");
+      }
+      const weekArg = BigInt(claim.week);
+      const amountArg = BigInt(claim.amountWei);
+      const data = encodeFunctionData({
+        abi: GAME_ABI,
+        functionName: "claimSeasonReward",
+        args: [weekArg, amountArg, claim.proof],
+      });
+      await publicClient.simulateContract({
+        address: CONTRACT_ADDRESS,
+        abi: GAME_ABI,
+        functionName: "claimSeasonReward",
+        args: [weekArg, amountArg, claim.proof],
+        account: actor,
+      });
+      let gas = 180_000n;
+      try {
+        const estimated = await publicClient.estimateGas({
+          account: actor,
+          to: CONTRACT_ADDRESS,
+          data,
+        });
+        gas = estimated + 25_000n;
+      } catch {
+        // Keep conservative fallback gas limit after simulation succeeds
+      }
+      let hash: `0x${string}`;
+      if (wallet.embeddedWalletReady && wallet.sendTransactionSilent) {
+        hash = await wallet.sendTransactionSilent({
+          to: CONTRACT_ADDRESS,
+          data,
+          gas,
+        });
+      } else {
+        hash = await writeContractAsync({
+          address: CONTRACT_ADDRESS,
+          abi: GAME_ABI,
+          functionName: "claimSeasonReward",
+          args: [weekArg, amountArg, claim.proof],
+          chainId: APP_CHAIN_ID,
+          gas,
+        });
+      }
+      await publicClient.waitForTransactionReceipt({
+        hash,
+        timeout: TX_RECEIPT_TIMEOUT_MS,
+      });
+      void gameData.refetchTokenBalance();
+      shell.notify(`Week #${claim.week} Season XP reward claimed!`, "success");
+      return hash;
+    },
+    [
+      gameData,
+      normalizedEmbeddedAddress,
+      publicClient,
+      shell,
+      wallet.embeddedWalletReady,
+      wallet.sendTransactionSilent,
+      writeContractAsync,
+    ],
   );
 
   const viewProps = useMemo(
@@ -162,13 +230,14 @@ export function useLineaOreClientRuntime({
         ancillaryState,
         walletRuntime,
         hubRuntime,
-        rebateState,
         readOnlyReason,
+        alreadyBetInCurrentRound,
         onCreateEmbeddedWallet,
         walletSetupCreating,
         walletSetupError,
+        onClaimSeasonReward: claimSeasonReward,
       }),
-    [ancillaryState, baseState, hubRuntime, onCreateEmbeddedWallet, readOnlyReason, rebateState, walletRuntime, walletSetupCreating, walletSetupError],
+    [alreadyBetInCurrentRound, ancillaryState, baseState, claimSeasonReward, hubRuntime, onCreateEmbeddedWallet, readOnlyReason, walletRuntime, walletSetupCreating, walletSetupError],
   );
 
   return useMemo(

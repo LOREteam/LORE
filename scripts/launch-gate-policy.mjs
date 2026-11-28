@@ -50,8 +50,8 @@ const LAUNCH_GATE_POLICY = [
     id: "G1", group: "env", proofFiles: ["docs/signoff-proof.json"],
     firstCheck: ["proof:mainnet", "--strict", "--out=docs/mainnet-env-proof.log"],
     compactStatusCheck: "npm.cmd run proof:mainnet:strict:compact",
-    markers: ["contractEnv", "chain ID", "deploy block", "token", "finality", "V10 protected bets"],
-    verifierMarkers: ["contractEnv", "chain ID", "deploy block", "token", "finality", "V10 protected bets flag"],
+    markers: ["contractEnv", "chain ID", "deploy block", "token", "finality", "epoch-bound bets"],
+    verifierMarkers: ["contractEnv", "chain ID", "deploy block", "token", "finality", "epoch-bound bets flag"],
   },
   {
     id: "G2", group: "signoff", proofFiles: ["docs/signoff-proof.json"],
@@ -67,7 +67,7 @@ const LAUNCH_GATE_POLICY = [
     id: "G4", group: "chain", proofFiles: ["docs/signoff-proof.json"],
     firstCheck: ["proof:chain", "--strict", "--out=docs/chain-proof-snapshot.json"],
     compactStatusCheck: "npm.cmd run proof:chain:strict:summary",
-    markers: ["chainComparison", "jackpot", "safetyPool", "deposits", "rewards", "rebates", "resolve"],
+    markers: ["chainComparison", "jackpot", "deposits", "rewards", "resolve"],
   },
   {
     id: "G5", group: "host", proofFiles: ["docs/host-proof.json"],

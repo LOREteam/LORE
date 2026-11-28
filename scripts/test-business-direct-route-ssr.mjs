@@ -15,7 +15,6 @@ function renderPublicPanel(activeTab) {
     analyticsProps: {},
     hubProps: {},
     leaderboardsProps: { data: null, loading: false, error: null, refetch: () => {} },
-    rebateProps: {},
   }));
 }
 
@@ -70,15 +69,18 @@ function readDirectRouteEntrypointBehavior() {
     "  mock.module(url, { namedExports: { [name]: () => null } });",
     "}",
     'mock.module("next/dynamic", { defaultExport: () => () => null });',
-    'const clientModule = await import(`${lineaOreClientUrl}?direct-route-runtime-probe`);',
-    "const LineaOreClient = clientModule.default?.default ?? clientModule.default ?? clientModule;",
+    'const clientModule = await import(`${lineaOreClientUrl}?direct-route-runtime-probe=1`);',
+    "const LineaOreClient = typeof clientModule.default === 'function' ? clientModule.default : (typeof clientModule.default?.default === 'function' ? clientModule.default.default : clientModule);",
     'const clientMarkups = [renderToStaticMarkup(React.createElement(LineaOreClient)), renderToStaticMarkup(React.createElement(LineaOreClient, { initialTab: "whitepaper" }))];',
     'mock.module(lineaOreClientUrl, { defaultExport: ({ initialLiveState, initialRecentWins, initialTab }) => React.createElement("main", { "data-tab": initialTab, "data-live": String(initialLiveState), "data-wins": initialRecentWins.length }, initialTab) });',
-    `mock.module(${JSON.stringify(liveStateSharedUrl)}, { namedExports: { buildStoredLiveStateBootstrap: () => null, getLiveStatePayloadWithSnapshotFallback: async () => null, loadLiveStateSnapshot: () => null } });`,
-    `mock.module(${JSON.stringify(recentWinsDataUrl)}, { namedExports: { getRecentWinsPayloadForRender: async () => ({ wins: [] }), loadRecentWinsSnapshot: () => null, saveRecentWinsSnapshot() {} } });`,
-    'const loreModule = await import(`${lorePageUrl}?direct-route-lore-probe`);',
-    "const normalizedLoreModule = loreModule.default ?? loreModule;",
+    "let failColdStartRpc = false;",
+    `mock.module(${JSON.stringify(liveStateSharedUrl)}, { namedExports: { buildStoredLiveStateBootstrap: () => null, getLiveStatePayloadWithSnapshotFallback: async () => { if (failColdStartRpc) throw new Error("offline live-state probe"); return null; }, loadLiveStateSnapshot: () => null } });`,
+    `mock.module(${JSON.stringify(recentWinsDataUrl)}, { namedExports: { getRecentWinsPayloadForRender: async () => { if (failColdStartRpc) throw new Error("offline recent-wins probe"); return { wins: [] }; }, loadRecentWinsSnapshot: () => null, saveRecentWinsSnapshot() {} } });`,
+    'const loreModule = await import(`${lorePageUrl}?direct-route-lore-probe=1`);',
+    "const normalizedLoreModule = typeof loreModule.LorePage === 'function' ? loreModule : (loreModule.default ?? loreModule);",
     'const loreMarkups = [renderToStaticMarkup(await normalizedLoreModule.LorePage()), renderToStaticMarkup(await normalizedLoreModule.LorePage({ initialTab: "faq" }))];',
+    "failColdStartRpc = true;",
+    'const loreFailureMarkup = renderToStaticMarkup(await normalizedLoreModule.LorePage());',
     'mock.module(lorePageUrl, { namedExports: { LorePage: ({ initialTab = "hub" } = {}) => React.createElement("main", { "data-initial-tab": initialTab }, initialTab) } });',
     `const pageUrls = ${JSON.stringify(pageUrls)};`,
     "const pages = {};",
@@ -90,7 +92,7 @@ function readDirectRouteEntrypointBehavior() {
     "  if (typeof page !== 'function') throw new Error(`missing default page export for ${route}`);",
     "  pages[route] = renderToStaticMarkup(page());",
     "}",
-    "console.log(JSON.stringify({ pages, networkCalls, loreMarkups, clientMarkups, runtimeInputs }));",
+    "console.log(JSON.stringify({ pages, networkCalls, loreMarkups, loreFailureMarkup, clientMarkups, runtimeInputs }));",
   ].join("\n");
   const result = spawnSync(
     process.execPath,
@@ -151,6 +153,11 @@ export function runDirectRouteSsrTests() {
       '<main data-tab="faq" data-live="null" data-wins="0">faq</main>',
     ],
     "server LorePage must default to hub and pass an explicit initial tab into the client shell",
+  );
+  assert.equal(
+    directRouteBehavior.loreFailureMarkup,
+    '<main data-tab="hub" data-live="null" data-wins="0">hub</main>',
+    "server LorePage must fall back cleanly when cold-start live-state or recent-wins RPC calls reject",
   );
   assert.deepEqual(
     directRouteBehavior.clientMarkups.map((markup) => /<main aria-label="Analytics"/.test(markup)),

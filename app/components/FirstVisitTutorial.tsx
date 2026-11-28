@@ -54,10 +54,10 @@ export const TUTORIAL_STEPS: TutorialStep[] = [
   },
   {
     eyebrow: "Step 3 · Rewards & Meta",
-    title: "Claim winning rounds, Safety Pool, and Achievements",
-    body: "When a round resolves on a winning tile, results appear in the live ticker, Recent Wins, Analytics, and Rewards for one-click claiming.",
+    title: "Claim winning, Near-Miss, and Season XP rewards",
+    body: "When a round resolves on a winning tile, results appear in the live ticker, Recent Wins, Analytics, and Rewards for one-click claiming or compounding.",
     bullets: [
-      "The Rewards panel tracks claimable epoch payouts plus Safety Pool rebates for rounds where you missed the winning tile.",
+      "The Rewards panel tracks claimable epoch payouts plus Near-Miss shares for orthogonally adjacent tiles and Weekly Season XP Merkle drops.",
       "Analytics records your deposit history and unlocks achievement badges you can show in chat.",
       "White Paper and FAQ in the sidebar document payout splits, Jackpots, gas, approvals, and wallet recovery.",
     ],

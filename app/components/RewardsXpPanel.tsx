@@ -1,11 +1,22 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
-import { formatUnits } from "viem";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
+import { createPublicClient, formatUnits, http, type PublicClient } from "viem";
+import { getStableLineaReadRpcs } from "../../config/publicConfig";
+import { APP_CHAIN, APP_NETWORK, CONTRACT_ADDRESS, GAME_ABI } from "../lib/constants";
 import type { SeasonXpMinerSummary, SeasonXpUserSummary } from "../lib/seasonXp";
 import { shortenAddress } from "../lib/utils";
 import { UiButton } from "./ui/UiButton";
 import { UiPanel } from "./ui/UiPanel";
+
+export interface SeasonXpClaimItem {
+  week: number;
+  merkleRoot: string;
+  totalBudgetWei?: string;
+  generatedAt?: number;
+  amountWei: string;
+  proof: `0x${string}`[];
+}
 
 interface SeasonXpApiResponse {
   status: string;
@@ -19,25 +30,47 @@ interface SeasonXpApiResponse {
     totalBudgetWei: string;
     generatedAt: number;
   } | null;
-  userClaim: {
-    week: number;
-    merkleRoot: string;
-    amountWei: string;
-    proof: string[];
-  } | null;
+  retainedMerkleWeeks?: number[];
+  userClaim: SeasonXpClaimItem | null;
+  userClaims?: SeasonXpClaimItem[];
 }
 
-interface RewardsXpPanelProps {
+export interface RewardsXpPanelProps {
   walletAddress?: string | null;
+  onClaimSeasonReward?: (claim: SeasonXpClaimItem) => Promise<`0x${string}` | void>;
+}
+
+function createSeasonReadClient(): PublicClient | null {
+  try {
+    const configured =
+      APP_NETWORK === "mainnet"
+        ? process.env.NEXT_PUBLIC_LINEA_RPCS
+        : process.env.NEXT_PUBLIC_LINEA_SEPOLIA_RPCS;
+    const urls = getStableLineaReadRpcs(configured, APP_NETWORK);
+    if (!urls[0]) return null;
+    return createPublicClient({
+      chain: APP_CHAIN,
+      transport: http(urls[0]),
+    });
+  } catch {
+    return null;
+  }
 }
 
 export const RewardsXpPanel = React.memo(function RewardsXpPanel({
   walletAddress,
+  onClaimSeasonReward,
 }: RewardsXpPanelProps) {
   const [data, setData] = useState<SeasonXpApiResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [refreshTick, setRefreshTick] = useState(0);
+  const [claimedWeeks, setClaimedWeeks] = useState<Record<number, boolean>>({});
+  const [claimingWeek, setClaimingWeek] = useState<number | null>(null);
+  const [claimFeedback, setClaimFeedback] = useState<{
+    tone: "success" | "danger";
+    message: string;
+  } | null>(null);
 
   const handleRefresh = useCallback(() => {
     setRefreshTick((prev) => prev + 1);
@@ -65,6 +98,73 @@ export const RewardsXpPanel = React.memo(function RewardsXpPanel({
       active = false;
     };
   }, [walletAddress, refreshTick]);
+
+  const claimableDrops = useMemo(() => {
+    if (data?.userClaims && data.userClaims.length > 0) return data.userClaims;
+    return data?.userClaim ? [data.userClaim] : [];
+  }, [data]);
+
+  useEffect(() => {
+    if (!walletAddress || claimableDrops.length === 0) {
+      setClaimedWeeks({});
+      return;
+    }
+    const client = createSeasonReadClient();
+    if (!client) return;
+    let active = true;
+    const checkOnChainClaims = async () => {
+      try {
+        const results = await Promise.all(
+          claimableDrops.map(async (drop) => {
+            const isClaimed = await client.readContract({
+              address: CONTRACT_ADDRESS,
+              abi: GAME_ABI,
+              functionName: "seasonWeekClaimed",
+              args: [BigInt(drop.week), walletAddress as `0x${string}`],
+            });
+            return [drop.week, Boolean(isClaimed)] as const;
+          }),
+        );
+        if (!active) return;
+        const map: Record<number, boolean> = {};
+        for (const [week, claimed] of results) {
+          map[week] = claimed;
+        }
+        setClaimedWeeks(map);
+      } catch {
+        // Ignore transient RPC read failures; claim simulation will still validate on click.
+      }
+    };
+    void checkOnChainClaims();
+    return () => {
+      active = false;
+    };
+  }, [claimableDrops, walletAddress, refreshTick]);
+
+  const handleClaimWeek = useCallback(
+    async (drop: SeasonXpClaimItem) => {
+      if (!onClaimSeasonReward || claimingWeek !== null) return;
+      setClaimingWeek(drop.week);
+      setClaimFeedback(null);
+      try {
+        await onClaimSeasonReward(drop);
+        setClaimedWeeks((prev) => ({ ...prev, [drop.week]: true }));
+        setClaimFeedback({
+          tone: "success",
+          message: `Week #${drop.week} Season XP reward claimed on-chain.`,
+        });
+        setRefreshTick((prev) => prev + 1);
+      } catch (err) {
+        setClaimFeedback({
+          tone: "danger",
+          message: err instanceof Error ? err.message : "Season reward claim failed.",
+        });
+      } finally {
+        setClaimingWeek(null);
+      }
+    },
+    [claimingWeek, onClaimSeasonReward],
+  );
 
   const user = data?.userSummary;
   const userClaimDisplay = data?.userClaim
@@ -150,6 +250,82 @@ export const RewardsXpPanel = React.memo(function RewardsXpPanel({
           </div>
         </UiPanel>
       </div>
+
+      {claimableDrops.length > 0 && (
+        <UiPanel data-testid="season-xp-claim-panel" tone="default" padding="md">
+          <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <div className="text-xs font-bold uppercase tracking-wider text-emerald-300">
+                On-Chain Weekly Rewards (30-Day Merkle History)
+              </div>
+              <p className="text-[11px] text-slate-400">
+                Claim your verified weekly Season XP allocation directly via <span className="font-mono text-emerald-200">claimSeasonReward()</span>.
+              </p>
+            </div>
+          </div>
+
+          {claimFeedback && (
+            <div
+              role="status"
+              className={`mb-2 rounded-lg border px-3 py-2 text-xs ${
+                claimFeedback.tone === "success"
+                  ? "border-emerald-400/30 bg-emerald-500/12 text-emerald-200"
+                  : "border-red-400/30 bg-red-500/12 text-red-200"
+              }`}
+            >
+              {claimFeedback.message}
+            </div>
+          )}
+
+          <div className="space-y-2">
+            {claimableDrops.map((drop) => {
+              const amountDisplay = Number(formatUnits(BigInt(drop.amountWei), 18)).toFixed(4);
+              const isClaimedOnChain = claimedWeeks[drop.week] === true;
+              const isThisClaiming = claimingWeek === drop.week;
+              return (
+                <div
+                  key={drop.week}
+                  className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-400/20 bg-emerald-500/8 px-3 py-2.5"
+                >
+                  <div>
+                    <div className="font-mono text-xs font-bold text-white">
+                      Week #{drop.week} · <span className="text-emerald-300">{amountDisplay} LINEA</span>
+                    </div>
+                    <div className="text-[10px] text-slate-400">
+                      Merkle proof: {drop.proof.length} node(s)
+                    </div>
+                  </div>
+
+                  {isClaimedOnChain ? (
+                    <span
+                      data-testid={`season-claim-done-week-${drop.week}`}
+                      className="rounded-full border border-emerald-400/35 bg-emerald-500/20 px-3 py-1 text-[11px] font-bold uppercase tracking-wider text-emerald-200"
+                    >
+                      Claimed on-chain
+                    </span>
+                  ) : (
+                    <UiButton
+                      data-testid={`claim-season-reward-week-${drop.week}`}
+                      onClick={() => handleClaimWeek(drop)}
+                      disabled={!walletAddress || !onClaimSeasonReward || claimingWeek !== null}
+                      loading={isThisClaiming}
+                      variant="primary"
+                      size="xs"
+                      className="h-9 px-3.5"
+                    >
+                      {!walletAddress
+                        ? "Connect wallet"
+                        : isThisClaiming
+                          ? "Claiming..."
+                          : "Claim Season Reward"}
+                    </UiButton>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </UiPanel>
+      )}
 
       <UiPanel tone="subtle" padding="md">
         <div className="mb-2 text-xs font-bold uppercase tracking-wider text-slate-300">

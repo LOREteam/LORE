@@ -110,22 +110,22 @@ export function runMainnetProofPolicyTests() {
 
   const failedChecks = [
     { gate: "network is mainnet", ok: false },
-    { gate: "V10 protected bets required", ok: false },
+    { gate: "epoch-bound bets required", ok: false },
     { gate: "deploy block shape", ok: false },
     { gate: "external rate limit for multi-replica web", ok: false },
     { gate: "backup directories outside repo", ok: false },
   ];
   assert.equal(gateGroup("network is mainnet"), "network");
-  assert.equal(gateGroup("V10 protected bets required"), "contract");
+  assert.equal(gateGroup("epoch-bound bets required"), "contract");
   assert.equal(gateGroup("deploy block shape"), "indexer");
   assert.equal(gateGroup("external rate limit for multi-replica web"), "rate-limit");
   assert.equal(gateGroup("backup directories outside repo"), "backup");
   assert.equal(failingGateGroups(failedChecks), "backup=1, contract=1, indexer=1, network=1, rate-limit=1");
-  assert.equal(gateToken("  V10 Protected Bets / Required!  "), "v10-protected-bets-required");
+  assert.equal(gateToken("  Epoch-Bound Bets / Required!  "), "epoch-bound-bets-required");
   assert.equal(gateToken("!"), "unknown");
   assert.equal(gateToken("x".repeat(100)).length, 64);
-  assert.equal(failingGateTokens(failedChecks), "network-is-mainnet, v10-protected-bets-required, deploy-block-shape, external-rate-limit-for-multi-replica-web, backup-directories-outside-repo");
-  assert.equal(compactFailingGateTokens(failedChecks, 2), "network-is-mainnet, v10-protected-bets-required, ... (+3 more)");
+  assert.equal(failingGateTokens(failedChecks), "network-is-mainnet, epoch-bound-bets-required, deploy-block-shape, external-rate-limit-for-multi-replica-web, backup-directories-outside-repo");
+  assert.equal(compactFailingGateTokens(failedChecks, 2), "network-is-mainnet, epoch-bound-bets-required, ... (+3 more)");
 
   const summaryLines = buildMainnetProofOutputLines({
     checks: failedChecks.map((check) => ({ ...check, status: "fail", value: "mainnet-proof-secret" })),
@@ -145,7 +145,7 @@ export function runMainnetProofPolicyTests() {
     const summaryResult = runCollector(root, "--summary-only", outPath);
     assert.equal(summaryResult.status, 1, `${summaryResult.stdout}\n${summaryResult.stderr}`);
     assert.equal(summaryResult.stderr, "");
-    assert.match(summaryResult.stdout, /Failing gate names:[^\r\n]*V10 protected bets required/);
+    assert.match(summaryResult.stdout, /Failing gate names:[^\r\n]*epoch-bound bets required/);
     assert.match(summaryResult.stdout, /Failing gate names:[^\r\n]*deploy block shape/);
     assert.match(summaryResult.stdout, /Failing gate names:[^\r\n]*web replica count/);
     assert.doesNotMatch(summaryResult.stdout, /required mainnet security gate coverage/);

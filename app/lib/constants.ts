@@ -8,7 +8,6 @@ import {
   getConfiguredDeployBlock,
   getConfiguredLineaNetwork,
   getConfiguredLineaTokenAddress,
-  getContractHasRebateApi,
   getContractHasTokenGetter,
   getContractRequiresEpochBoundBets,
   getLineaChain,
@@ -31,10 +30,6 @@ export const LINEA_TOKEN_ADDRESS = getAddress(
 export const CONTRACT_HAS_TOKEN_GETTER = getContractHasTokenGetter(
   CONTRACT_ADDRESS,
   process.env.NEXT_PUBLIC_CONTRACT_HAS_TOKEN_GETTER,
-);
-export const CONTRACT_HAS_REBATE_API = getContractHasRebateApi(
-  CONTRACT_ADDRESS,
-  process.env.NEXT_PUBLIC_CONTRACT_HAS_REBATE_API,
 );
 export const CONTRACT_REQUIRES_EPOCH_BOUND_BETS = getContractRequiresEpochBoundBets(
   process.env.NEXT_PUBLIC_CONTRACT_REQUIRES_EPOCH_BOUND_BETS,

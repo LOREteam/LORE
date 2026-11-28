@@ -3,7 +3,7 @@
 import React from "react";
 import type { TabId } from "../lib/types";
 
-const MOBILE_TABS: readonly TabId[] = ["hub", "analytics", "rebate", "rewards", "leaderboards", "whitepaper", "faq"];
+const MOBILE_TABS: readonly TabId[] = ["hub", "analytics", "rewards", "leaderboards", "whitepaper", "faq"];
 
 interface MobileTabNavProps {
   activeTab: TabId;
@@ -54,24 +54,6 @@ function getTabMeta(tab: TabId) {
           strokeLinecap="round"
           strokeLinejoin="round"
         />
-      ),
-    };
-  }
-
-  if (tab === "rebate") {
-    return {
-      label: "Safety",
-      title: "Safety Pool",
-      icon: (
-        <>
-          <path
-            d="M12 3.75c2.25 1.65 4.75 2.45 7.5 2.45v5.35c0 4.35-2.9 8-7.5 9.2-4.6-1.2-7.5-4.85-7.5-9.2V6.2c2.75 0 5.25-.8 7.5-2.45Z"
-            stroke="currentColor"
-            strokeWidth="1.75"
-            strokeLinejoin="round"
-          />
-          <path d="M9.25 12.35l1.85 1.85 3.9-4.45" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" />
-        </>
       ),
     };
   }

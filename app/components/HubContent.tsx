@@ -62,6 +62,8 @@ interface HubContentProps {
   gridSelectedTiles: number[];
   handleAutoMineWithGuard: (betStr: string, blocks: number, rounds: number) => Promise<void>;
   handleManualMineWithGuard: (betAmountStr: string) => Promise<void>;
+  handleReinvestWithGuard?: (betAmountStr: string) => Promise<void>;
+  isReinvesting?: boolean;
   isAnalyzing: boolean;
   isAutoMining: boolean;
   isClaiming: boolean;
@@ -93,6 +95,7 @@ interface HubContentProps {
   walletAddress?: string | null;
   winningTileId: number | null;
   hasMyWinningBet: boolean;
+  alreadyBetInCurrentRound?: boolean;
   rolloverAmount?: number;
 }
 
@@ -114,6 +117,8 @@ export const HubContent = React.memo(function HubContent({
   gridSelectedTiles,
   handleAutoMineWithGuard,
   handleManualMineWithGuard,
+  handleReinvestWithGuard,
+  isReinvesting = false,
   isAnalyzing,
   isAutoMining,
   isClaiming,
@@ -145,6 +150,7 @@ export const HubContent = React.memo(function HubContent({
   walletAddress,
   winningTileId,
   hasMyWinningBet,
+  alreadyBetInCurrentRound = false,
   rolloverAmount = 0,
 }: HubContentProps) {
   const publicClient = usePublicClient({ chainId: APP_CHAIN_ID });
@@ -173,6 +179,7 @@ export const HubContent = React.memo(function HubContent({
     selectedTilesCount: effectiveSelectedTilesCount,
     isPending: effectiveIsPending,
     isRevealing: effectiveIsRevealing,
+    alreadyBetInCurrentRound: isDemoActive ? false : alreadyBetInCurrentRound,
     isAutoMining: effectiveIsAutoMining,
   });
   const [feeEstimate, setFeeEstimate] = React.useState<string | null>(null);
@@ -459,6 +466,9 @@ export const HubContent = React.memo(function HubContent({
             isAutoMining={effectiveIsAutoMining}
             manualBetForm={manualBetForm}
             handleManualMineWithGuard={effectiveHandleManualMine}
+            handleReinvestWithGuard={isDemoActive ? undefined : handleReinvestWithGuard}
+            isReinvesting={isDemoActive ? false : isReinvesting}
+            unclaimedRewardCount={isDemoActive ? 0 : unclaimedWins.length}
             onQuickPickTiles={effectiveOnQuickPickTiles}
             autoMinePhase={autoMinePhase}
             autoMineProgress={autoMineProgress}

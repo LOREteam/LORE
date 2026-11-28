@@ -74,8 +74,8 @@ const PENDING_RESOLVE_REVERT_RETRY_MS = (() => {
     console.warn(`[keeper] Invalid PENDING_RESOLVE_REVERT_RETRY_MS="${process.env.PENDING_RESOLVE_REVERT_RETRY_MS}", defaulting to 300000`);
   return 300_000;
 })();
-const NORMAL_MAX_FEE_BUMP_PERCENT = 130n;
-const NORMAL_PRIORITY_BUMP_PERCENT = 125n;
+const NORMAL_MAX_FEE_BUMP_PERCENT = 115n;
+const NORMAL_PRIORITY_BUMP_PERCENT = 100n;
 const GAS_LIMIT_MARGIN_PERCENT = 150n;
 const KEEPER_DAILY_BUDGET_POLICY = getKeeperDailyBudgetPolicy(APP_CHAIN.id);
 const PENDING_RESOLVE_REBROADCAST_INTERVAL_MS = 15_000;
@@ -84,11 +84,11 @@ const ADDRESS_RE = /^0x[a-fA-F0-9]{40}$/;
 const SERIALIZED_TRANSACTION_RE = /^0x(?:[a-fA-F0-9]{2})+$/;
 const MAX_SERIALIZED_TRANSACTION_LENGTH = 256 * 1024;
 
-// V9 atomic resolve: a single tx finalizes the epoch. Players normally
-// trigger _autoResolveIfNeeded() via their next bet - the keeper is just a
-// fallback for empty/quiet rounds. Keep grace short so the UI doesn't freeze.
+// V11.1 1-tx resolve: active returning bets auto-resolve the expired funded epoch
+// when targeting the next epoch; the keeper waits a 12s grace window as fallback
+// so idle tails still finalize promptly without fighting active player/auto-miner bets.
 const GRACE_SECONDS = (() => {
-  const raw = Number(process.env.LAST_BET_GRACE_SECONDS ?? process.env.KEEPER_GRACE_SECONDS ?? "0");
+  const raw = Number(process.env.LAST_BET_GRACE_SECONDS ?? process.env.KEEPER_GRACE_SECONDS ?? "12");
   if (!Number.isFinite(raw) || raw < 0 || raw > 60) {
     console.warn(`[keeper] GRACE_SECONDS=${raw} out of range [0..60], defaulting to 0`);
     return 0;
@@ -114,8 +114,9 @@ function extractFeeOverrideFields(fees: Record<string, unknown> | null | undefin
 
 const ABI = RESOLVE_ABI;
 
-type ResolveActionName = "commitResolve" | "revealResolve" | "recommitResolve";
+type ResolveActionName = "resolveEpoch" | "commitResolve" | "revealResolve" | "recommitResolve";
 const VALID_RESOLVE_ACTIONS = new Set<ResolveActionName>([
+  "resolveEpoch",
   "commitResolve",
   "revealResolve",
   "recommitResolve",
@@ -251,8 +252,14 @@ async function readKeeperResolveStep(
   const revealBlock = BigInt(epochData[4]);
   const resolveCommitted = Boolean(epochData[6]);
   const resolved = Boolean(epochData[7]);
+  const lastBetBlock = BigInt((epochData as readonly unknown[])[11] as bigint | number ?? 0);
   if (resolved) return { step: "already_resolved", revealBlock, headBlock };
-  if (!resolveCommitted) return { step: "commitResolve", revealBlock, headBlock };
+  if (!resolveCommitted) {
+    const fastTarget = lastBetBlock + 1n;
+    if (headBlock <= fastTarget) return { step: "wait_reveal", revealBlock: fastTarget, headBlock };
+    if (headBlock > fastTarget + 255n) return { step: "commitResolve", revealBlock: fastTarget, headBlock };
+    return { step: "resolveEpoch", revealBlock: fastTarget, headBlock };
+  }
   if (headBlock <= revealBlock) return { step: "wait_reveal", revealBlock, headBlock };
   if (headBlock > revealBlock + 255n) return { step: "recommitResolve", revealBlock, headBlock };
   return { step: "revealResolve", revealBlock, headBlock };

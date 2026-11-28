@@ -91,7 +91,7 @@ const checks = [
     label: "full dependency/toolchain audit",
     script: "scripts/check-production-dependency-audit.mjs",
     args: ["--include-dev", "--allow-known-dev-toolchain-high"],
-    cleanPattern: /Summary: all dependency audit passed with \d+ known dev-toolchain high advisory exception\(s\), 0 blocking high\/critical advisories,/i,
+    cleanPattern: /Summary: all dependency audit passed with (?:no high or critical advisories\.|\d+ known dev-toolchain high advisory exception\(s\), 0 blocking high\/critical advisories,)/i,
   },
   {
     id: "L13",

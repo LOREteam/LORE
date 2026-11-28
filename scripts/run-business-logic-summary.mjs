@@ -32,7 +32,6 @@ const PROOF_FIELDS = [
   "autoMinerNonceRecoverySafe",
   "autoMinerRpcReconnectSafe",
   "rewardClaimStateSafe",
-  "safetyPoolClaimStateSafe",
   "resolverClaimStateSafe",
 ];
 
@@ -110,9 +109,8 @@ export function summarizeBusinessLogicResult(result, { durationMs = 0 } = {}) {
   const autoMinerRpcReconnectSafe = proofField("autoMinerRpcReconnectSafe");
   const walletTxStateMachineProof = miningPendingRecoveryScoped && miningReceiptRevertExplicit && walletHashlessNonceRecovery && manualMinePendingAmbiguousSafe && approvalDuplicateSendSafe && autoMinerNonceRecoverySafe && autoMinerRpcReconnectSafe;
   const rewardClaimStateSafe = proofField("rewardClaimStateSafe");
-  const safetyPoolClaimStateSafe = proofField("safetyPoolClaimStateSafe");
   const resolverClaimStateSafe = proofField("resolverClaimStateSafe");
-  const walletClaimStateMachineProof = rewardClaimStateSafe && safetyPoolClaimStateSafe && resolverClaimStateSafe;
+  const walletClaimStateMachineProof = rewardClaimStateSafe && resolverClaimStateSafe;
   const apiBoundaryProof = jsonNoStoreRoutes && sessionVaryCookie && boundedJsonRoutes && rateLimitNoStore && routeErrorRedaction && depositsRecoveryGlobalBound && authBoundaryProof && replicaRateLimitBoundaryProof;
   const localProof = apiBoundaryProof && browserBaselineCompactPerformance && walletTxStateMachineProof && walletClaimStateMachineProof;
   const pass = result?.status === 0 && businessLogic && localProof && assertionFailures === 0 && !timedOut && !outputTooLarge;
@@ -150,7 +148,6 @@ export function summarizeBusinessLogicResult(result, { durationMs = 0 } = {}) {
     autoMinerNonceRecoverySafe,
     autoMinerRpcReconnectSafe,
     rewardClaimStateSafe,
-    safetyPoolClaimStateSafe,
     resolverClaimStateSafe,
     expectedWarnings,
     assertionFailures,

@@ -170,7 +170,7 @@ function runAnalyzerText(logPath, text, { previewDryRun = true } = {}) {
   const result = spawnSync(process.execPath, [
     analyzerPath,
     logPath,
-    "--profile=v10-matrix",
+    "--profile=v11-matrix",
     "--strict",
     "--summary-only",
     ...(previewDryRun ? ["--preview-dry-run"] : []),

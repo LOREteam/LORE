@@ -15,39 +15,25 @@ export function normalizeHubFeeEstimateTiles(selectedTilesKey: string, gridSize:
 }
 
 export function buildHubFeeEstimatePlan({
-  requiresEpochBoundBets,
+  requiresEpochBoundBets: _requiresEpochBoundBets,
   gridDisplayEpoch,
   selectedTiles,
   amount,
 }: {
-  requiresEpochBoundBets: boolean;
+  requiresEpochBoundBets?: boolean;
   gridDisplayEpoch: string | null;
   selectedTiles: number[];
   amount: bigint;
 }) {
   if (amount <= 0n) throw new Error("Invalid bet amount");
   if (selectedTiles.length === 0) throw new Error("No selected tiles");
+  if (!gridDisplayEpoch || !CANONICAL_EPOCH_RE.test(gridDisplayEpoch)) {
+    throw new Error("Current epoch unavailable for protected bet estimate");
+  }
   const tileMask = selectedTiles.reduce((mask, tile) => mask | (1 << (tile - 1)), 0);
-  if (requiresEpochBoundBets) {
-    if (!gridDisplayEpoch || !CANONICAL_EPOCH_RE.test(gridDisplayEpoch)) {
-      throw new Error("Current epoch unavailable for protected bet estimate");
-    }
-    return {
-      functionName: "placeBatchBetsBitmapForEpoch" as const,
-      args: [BigInt(gridDisplayEpoch), tileMask, amount] as const,
-      tileMask,
-    };
-  }
-  if (selectedTiles.length === 1) {
-    return {
-      functionName: "placeBet" as const,
-      args: [BigInt(selectedTiles[0]), amount] as const,
-      tileMask,
-    };
-  }
   return {
-    functionName: "placeBatchBetsBitmap" as const,
-    args: [tileMask, amount] as const,
+    functionName: "placeBatchBetsBitmapForEpoch" as const,
+    args: [BigInt(gridDisplayEpoch), tileMask, amount] as const,
     tileMask,
   };
 }

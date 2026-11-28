@@ -59,7 +59,7 @@ export function getAutoMineUserMessage(error: unknown) {
     userMessage = "Auto-miner stopped: configured token does not match the game contract.";
   } else if (rawMessage.includes("missing required epoch-bound betting support")) {
     diagnosticsErrorKind = "unknown";
-    userMessage = "Auto-miner stopped: configured contract does not support protected V10 bets.";
+    userMessage = "Auto-miner stopped: configured contract does not support epoch-bound V11 bets.";
   } else if (rawMessage.includes("epoch ended") || rawMessage.includes("epochclosing")) {
     diagnosticsErrorKind = "unknown";
     userMessage = "Round skipped (epoch ended). Press START BOT to continue.";

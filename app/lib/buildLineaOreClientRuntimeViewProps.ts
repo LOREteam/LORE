@@ -3,7 +3,6 @@ import type { useLineaOreClientBaseState } from "../hooks/useLineaOreClientBaseS
 import type { useLineaOreHubRuntime } from "../hooks/useLineaOreHubRuntime";
 import type { useLineaOreWalletRuntime } from "../hooks/useLineaOreWalletRuntime";
 import type { usePageAncillaryData } from "../hooks/usePageAncillaryData";
-import type { useRebate } from "../hooks/useRebate";
 
 export function resolveManualPlayableWalletConnected({
   walletAuthenticated,
@@ -26,11 +25,12 @@ interface BuildLineaOreClientRuntimeViewPropsOptions {
   ancillaryState: ReturnType<typeof usePageAncillaryData>;
   walletRuntime: ReturnType<typeof useLineaOreWalletRuntime>;
   hubRuntime: ReturnType<typeof useLineaOreHubRuntime>;
-  rebateState: Pick<ReturnType<typeof useRebate>, "rebateInfo" | "isClaiming" | "claimRebates">;
   onCreateEmbeddedWallet: () => Promise<void>;
   walletSetupCreating: boolean;
   walletSetupError: string | null;
   readOnlyReason?: string | null;
+  alreadyBetInCurrentRound?: boolean;
+  onClaimSeasonReward?: Parameters<typeof createLineaOreClientViewProps>[0]["onClaimSeasonReward"];
 }
 
 export function buildLineaOreClientRuntimeViewProps({
@@ -38,11 +38,12 @@ export function buildLineaOreClientRuntimeViewProps({
   ancillaryState,
   walletRuntime,
   hubRuntime,
-  rebateState,
   onCreateEmbeddedWallet,
   walletSetupCreating,
   walletSetupError,
   readOnlyReason = null,
+  alreadyBetInCurrentRound = false,
+  onClaimSeasonReward,
 }: BuildLineaOreClientRuntimeViewPropsOptions) {
   const { shell, gameData, wallet, motion, sound, normalizedEmbeddedAddress, chatWalletAddress, coldBootDefaults } =
     baseState;
@@ -82,6 +83,7 @@ export function buildLineaOreClientRuntimeViewProps({
     activeTab: shell.activeTab,
     actualCurrentEpoch: gameData.actualCurrentEpoch,
     address: gameData.address,
+    alreadyBetInCurrentRound,
     autoMinePhase: hubRuntime.autoMinePhase,
     autoMineProgress: hubRuntime.autoMineProgress,
     readOnlyReason,
@@ -92,7 +94,6 @@ export function buildLineaOreClientRuntimeViewProps({
     claimAllDeep,
     claimConnectedResolverRewards: walletRuntime.handleClaimConnectedResolverRewards,
     claimEmbeddedResolverRewards: walletRuntime.handleClaimEmbeddedResolverRewards,
-    claimRebates: rebateState.claimRebates,
     claimReward: hubRuntime.claimReward,
     closeWalletSettings: shell.closeWalletSettings,
     coldBootDefaults,
@@ -146,6 +147,7 @@ export function buildLineaOreClientRuntimeViewProps({
     handleDepositEthToEmbedded: walletRuntime.handleDepositEthToEmbedded,
     handleDepositTokenToEmbedded: walletRuntime.handleDepositTokenToEmbedded,
     handleManualMineWithGuard: hubRuntime.handleManualMineWithGuard,
+    handleReinvestWithGuard: hubRuntime.handleReinvestWithGuard,
     handleTabChange: shell.handleTabChange,
     handleWithdrawEthToExternal: walletRuntime.handleWithdrawEthToExternal,
     handleWithdrawToExternal: walletRuntime.handleWithdrawToExternal,
@@ -159,11 +161,11 @@ export function buildLineaOreClientRuntimeViewProps({
     historyViewData: gameData.historyViewData,
     isAnalyzing: hubRuntime.isAnalyzing,
     isAutoMining: hubRuntime.isAutoMining,
+    isReinvesting: hubRuntime.isReinvesting,
     isCancellingPendingTx: walletRuntime.isCancellingPendingTx,
     isClaiming: hubRuntime.isClaiming,
     isClaimingConnectedResolverRewards: walletRuntime.isClaimingConnectedResolverRewards,
     isClaimingEmbeddedResolverRewards: walletRuntime.isClaimingEmbeddedResolverRewards,
-    isClaimingRebate: rebateState.isClaiming,
     isDailyJackpot: gameData.isDailyJackpot,
     isDeepScanning: hubRuntime.isDeepScanning,
     isDepositingEth: walletRuntime.isDepositingEth,
@@ -195,7 +197,6 @@ export function buildLineaOreClientRuntimeViewProps({
     onChatOpenChange: shell.setChatOpen,
     openWalletSettings: shell.openWalletSettings,
     pendingTransactionStatus: walletRuntime.pendingTransactionStatus,
-    rebateInfo: rebateState.rebateInfo,
     recentWins,
     reducedMotion: motion.reducedMotion,
     refreshDeposits,
@@ -230,5 +231,6 @@ export function buildLineaOreClientRuntimeViewProps({
     withdrawAmount: walletRuntime.withdrawAmount,
     withdrawEthAmount: walletRuntime.withdrawEthAmount,
     cancelPendingTransaction: walletRuntime.cancelPendingTransaction,
+    onClaimSeasonReward,
   });
 }

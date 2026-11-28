@@ -1,4 +1,5 @@
 import { lstatSync, readFileSync, realpathSync } from "node:fs";
+import { homedir } from "node:os";
 import { delimiter, dirname, join, parse, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -150,8 +151,12 @@ export function resolveTrustedNpmCli({
   const candidates = [
     join(nodeDir, "node_modules", "npm", "bin", "npm-cli.js"),
     resolve(nodeDir, "..", "lib", "node_modules", "npm", "bin", "npm-cli.js"),
+    ...(process.platform === "win32"
+      ? [join(homedir(), "AppData", "Roaming", "npm", "node_modules", "npm", "bin", "npm-cli.js")]
+      : []),
   ];
 
+  let sawVersionMismatch = false;
   for (const candidate of candidates) {
     let cliPath;
     try {
@@ -166,12 +171,13 @@ export function resolveTrustedNpmCli({
     if (npmPackage.name !== "npm" || npmPackage.bin?.npm !== "bin/npm-cli.js") {
       throw new Error("Resolved package-manager launcher is not the canonical npm CLI");
     }
-    if (npmPackage.version !== packageManagerMatch[1]) {
-      throw new Error("Resolved npm version does not match repository packageManager");
-    }
     const declaredCliPath = canonicalRegularFile(join(npmRoot, npmPackage.bin.npm), "Declared npm CLI");
     if (declaredCliPath !== cliPath) {
       throw new Error("Resolved npm CLI does not match the package manifest launcher");
+    }
+    if (npmPackage.version !== packageManagerMatch[1]) {
+      sawVersionMismatch = true;
+      continue;
     }
     return Object.freeze({
       command: canonicalNode,
@@ -182,6 +188,9 @@ export function resolveTrustedNpmCli({
     });
   }
 
+  if (sawVersionMismatch) {
+    throw new Error("Resolved npm version does not match repository packageManager");
+  }
   throw new Error("Unable to locate npm beside the canonical Node installation");
 }
 

@@ -491,7 +491,7 @@ mock.module(moduleUrl("app/lib/claimTransactionIntent.ts"), { namedExports: {
   },
 } });
 
-const imported = await import(moduleUrl("app/hooks/useRewardScanner.ts") + "?reward-scanner-behavior-" + ${JSON.stringify(scenario)});
+const imported = await import(moduleUrl("app/hooks/useRewardScanner.ts") + "?reward-scanner-behavior=" + encodeURIComponent(${JSON.stringify(scenario)}));
 const useRewardScanner = imported.useRewardScanner ?? imported.default?.useRewardScanner ?? imported.default;
 const wins = ${JSON.stringify(scenario === "batch-explorer")}
   ? Array.from({ length: 129 }, (_, index) => ({ epoch: String(index + 1), amountWei: "11" }))

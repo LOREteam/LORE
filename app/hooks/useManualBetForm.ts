@@ -77,6 +77,7 @@ interface UseManualBetFormOptions {
   walletConnected: boolean;
   liveStateReady?: boolean;
   readOnlyReason?: string | null;
+  alreadyBetInCurrentRound?: boolean;
   selectedTilesCount: number;
   isPending: boolean;
   isRevealing: boolean;
@@ -88,6 +89,7 @@ export function useManualBetForm({
   walletConnected,
   liveStateReady = true,
   readOnlyReason = null,
+  alreadyBetInCurrentRound = false,
   selectedTilesCount,
   isPending,
   isRevealing,
@@ -137,11 +139,13 @@ export function useManualBetForm({
         ? betAmountError
         : isRevealing
             ? "Round is resolving"
-            : isAutoMining
-              ? "Auto-Miner is running"
-              : manualInsufficient
-                ? "Insufficient LINEA balance"
-                : null;
+            : alreadyBetInCurrentRound
+              ? "Already bet in this round"
+              : isAutoMining
+                ? "Auto-Miner is running"
+                : manualInsufficient
+                  ? "Insufficient LINEA balance"
+                  : null;
   const isDisabled =
     !walletConnected ||
     Boolean(readOnlyReason) ||
@@ -150,6 +154,7 @@ export function useManualBetForm({
     isPending ||
     selectedTilesCount === 0 ||
     isRevealing ||
+    alreadyBetInCurrentRound ||
     isAutoMining ||
     manualInsufficient;
 

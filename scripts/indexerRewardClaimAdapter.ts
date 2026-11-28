@@ -6,6 +6,8 @@ export interface IndexedRewardClaim {
   user: string;
   reward: string;
   rewardNum: number;
+  winAmount?: string;
+  nearMissAmount?: string;
   txHash: string;
   blockNumber: string;
   /** A batch aggregate owns the durable user-activity row for this tx. */
@@ -26,6 +28,8 @@ export function toRewardClaimStorageRows(
     user: row.user,
     reward: row.reward,
     rewardNum: row.rewardNum,
+    winAmount: row.winAmount,
+    nearMissAmount: row.nearMissAmount,
     txHash: row.txHash,
     blockNumber: row.blockNumber,
     recordUserActivity: row.recordUserActivity,

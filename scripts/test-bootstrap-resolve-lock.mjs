@@ -434,6 +434,7 @@ globalThis.fetch = async (input, init) => {
             false,
             false,
             "0x0000000000000000000000000000000000000000",
+            rpcState.lastBetBlock ?? 14n,
           ],
         });
       } else {
@@ -489,7 +490,7 @@ try {
   const epoch = 42n;
   const expectedData = encodeFunctionData({
     abi: RESOLVE_ABI,
-    functionName: "commitResolve",
+    functionName: "resolveEpoch",
     args: [epoch],
   });
   const expectedEnvelope = {
@@ -725,6 +726,7 @@ try {
 
   async function signedRecord({
     account = bootstrapAccount,
+    action = "resolveEpoch",
     chainId = 59141,
     nonce = 7,
     to = contractAddress,
@@ -744,6 +746,7 @@ try {
     });
     return {
       epoch: epoch.toString(),
+      action,
       signer: bootstrapAccount.address,
       nonce,
       hash: keccak256(serializedTransaction),
@@ -786,7 +789,7 @@ try {
   await rejectsIntegrity(await signedRecord({ value: 1n }), "value");
   const otherEpochData = encodeFunctionData({
     abi: RESOLVE_ABI,
-    functionName: "commitResolve",
+    functionName: "resolveEpoch",
     args: [epoch + 1n],
   });
   await rejectsIntegrity(await signedRecord({ data: otherEpochData }), "data");

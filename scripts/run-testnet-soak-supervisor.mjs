@@ -1919,7 +1919,7 @@ async function validateLiveCanaryCompletion(liveLogPath, manifestPath) {
         "--strict",
         "--require-epoch-bound",
         "--require-canary-admission",
-        "--require-v10-deployment-manifest",
+        "--require-deployment-manifest",
         `--manifest=${manifestPath}`,
         `--expected-run-id=${RUN_ID}`,
         "--summary-only",

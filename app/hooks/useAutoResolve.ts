@@ -21,9 +21,10 @@ const AUTO_RESOLVE_RETRY_AFTER_MS = 60_000;
 // pending tx. A tight cap here produced a flood of false "bootstrap-timeout"
 // warnings while the tx actually landed.
 const BOOTSTRAP_RESOLVE_REQUEST_TIMEOUT_MS = 35_000;
-/** How long to wait after timer hits 0 before pinging the keeper. Organic bet
- * paths get the first chance to advance before the funded-epoch fallback. */
-const KEEPER_TRIGGER_INITIAL_DELAY_MS = 4_000;
+/** How long to wait after timer hits 0 before pinging the fallback keeper.
+ * Returning players and Auto-Miner (~8s) get first shot at auto-resolving in
+ * 1 tx without spending keeper ETH. */
+const KEEPER_TRIGGER_INITIAL_DELAY_MS = 12_000;
 
 type BootstrapResolvePayload = {
   ok?: boolean;

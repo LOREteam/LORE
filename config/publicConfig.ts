@@ -9,20 +9,25 @@ export type LineaNetwork = "mainnet" | "sepolia";
 export const DEFAULT_LINEA_NETWORK: LineaNetwork = "sepolia";
 
 export const DEFAULT_SEPOLIA_CONTRACT_ADDRESS =
-  "0xf38f9bfafbf03eb6ae9ba35e905d6d947de98fba" as const;
+  "0x04ea2a646699ca02dfc87bf3aece1900687b0ee0" as const;
 
 export const DEFAULT_SEPOLIA_LINEA_TOKEN_ADDRESS =
   "0xad986c50d411055484d38bf779ba2450a42afd60" as const;
 
+export const DEFAULT_MAINNET_LINEA_TOKEN_ADDRESS =
+  "0x1789e0043623282D5DCc7F213d703C6D8BAfBB04" as const;
+
+export const DEFAULT_MAINNET_EXPECTED_EPOCH_DURATION = 60;
+
 export const DEFAULT_SEPOLIA_EXPECTED_CURRENT_OWNER_ADDRESS =
-  "0xc1E3819A1842338b55EA038f6D92555E084E040a" as const;
+  "0x9dceE0288c503bbccEeb8706B4335C318f496d37" as const;
 
 export const DEFAULT_SEPOLIA_EXPECTED_CURRENT_FEE_RECIPIENT_ADDRESS =
   "0x1Ea3AA15B7A4D8b82D9eB94CF58bDC007e4B6cDF" as const;
 
 export const DEFAULT_SEPOLIA_EXPECTED_CURRENT_EPOCH_DURATION = 60;
 
-export const DEFAULT_INDEXER_START_BLOCK = 33_814_197;
+export const DEFAULT_INDEXER_START_BLOCK = 33_890_447;
 
 export const DEFAULT_INDEXER_RECONCILE_INTERVAL_MS = 120_000;
 export const DEFAULT_INDEXER_RECONCILE_MAX_EPOCHS_PER_PASS = 8;
@@ -245,17 +250,6 @@ export function getContractHasTokenGetter(
   return true;
 }
 
-export function getContractHasRebateApi(
-  contractAddress?: string | null,
-  explicitFlag?: string | null,
-) {
-  const envValue = parseBooleanEnv(explicitFlag);
-  if (envValue !== null) return envValue;
-
-  void contractAddress;
-  return false;
-}
-
 export function getContractRequiresEpochBoundBets(explicitFlag?: string | null) {
-  return parseBooleanEnv(explicitFlag) ?? false;
+  return parseBooleanEnv(explicitFlag) ?? true;
 }

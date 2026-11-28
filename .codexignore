@@ -54,3 +54,4 @@ logs/workspace-cleanup-loop.status.json
 logs/workspace-cleanup-loop.stop
 *.abi
 *.bin
+.agents/plugins/agy-fast/

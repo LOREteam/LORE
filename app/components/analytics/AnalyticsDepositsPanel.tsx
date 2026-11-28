@@ -279,7 +279,7 @@ export const AnalyticsDepositsPanel = React.memo(function AnalyticsDepositsPanel
                                     : "border-sky-400/30 bg-sky-500/10 text-sky-300"
                               }`}
                             >
-                              {isDualJackpot ? "Dual Jackpot" : row.wonDailyJackpot ? "Daily Jackpot" : "Weekly Jackpot"}
+                              {isDualJackpot ? "S+G" : row.wonDailyJackpot ? "Surge (2h)" : "Grand (72h)"}
                             </span>
                           )}
                           {/* Regular win badge (non-jackpot) */}

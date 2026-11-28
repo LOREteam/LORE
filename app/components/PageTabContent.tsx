@@ -6,14 +6,17 @@ import { PageTabPanels } from "./PageTabPanels";
 import type { Analytics } from "./Analytics";
 import type { HubContent } from "./HubContent";
 import type { Leaderboards } from "./Leaderboards";
-import type { RebatePanel } from "./RebatePanel";
+import type { SeasonXpClaimItem } from "./RewardsXpPanel";
 
 interface PageTabContentProps {
   activeTab: string;
   analyticsProps: React.ComponentProps<typeof Analytics>;
   hubProps: React.ComponentProps<typeof HubContent>;
   leaderboardsProps: React.ComponentProps<typeof Leaderboards>;
-  rebateProps: React.ComponentProps<typeof RebatePanel>;
+  rewardsProps?: {
+    walletAddress?: string | null;
+    onClaimSeasonReward?: (claim: SeasonXpClaimItem) => Promise<`0x${string}` | void>;
+  };
   lowEthBalance: boolean;
   lowTokenBalance: boolean;
   balanceWarningDismissed: boolean;
@@ -25,7 +28,7 @@ export const PageTabContent = React.memo(function PageTabContent({
   analyticsProps,
   hubProps,
   leaderboardsProps,
-  rebateProps,
+  rewardsProps,
   lowEthBalance,
   lowTokenBalance,
   balanceWarningDismissed,
@@ -49,7 +52,7 @@ export const PageTabContent = React.memo(function PageTabContent({
         analyticsProps={analyticsProps}
         hubProps={hubProps}
         leaderboardsProps={leaderboardsProps}
-        rebateProps={rebateProps}
+        rewardsProps={rewardsProps}
       />
     </>
   );

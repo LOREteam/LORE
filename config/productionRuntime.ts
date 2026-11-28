@@ -393,7 +393,7 @@ function validateMainnetProductionEnv(scope: ProductionRuntimeScope) {
   }
   validateMainnetAddress("NEXT_PUBLIC_LINEA_TOKEN_ADDRESS", lineaTokenAddress, issues);
   if (!getContractRequiresEpochBoundBets(getEnv("NEXT_PUBLIC_CONTRACT_REQUIRES_EPOCH_BOUND_BETS"))) {
-    issues.push("NEXT_PUBLIC_CONTRACT_REQUIRES_EPOCH_BOUND_BETS=1 is required for the V10 mainnet launch.");
+    issues.push("NEXT_PUBLIC_CONTRACT_REQUIRES_EPOCH_BOUND_BETS=1 is required for mainnet launch.");
   }
 
   const indexerStartBlock = getEnv("INDEXER_START_BLOCK");

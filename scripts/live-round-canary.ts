@@ -59,18 +59,16 @@ import {
   loadLiveTestExecutionWalletConfig,
   loadLiveTestPublicWalletConfig,
 } from "./live-test-wallet-config.mjs";
-import { assertV10RuntimeIdentity, type RuntimeIdentityTarget, type V10RuntimeIdentity } from "./v10-runtime-identity";
+import { assertV11RuntimeIdentity, type RuntimeIdentityTarget, type V11RuntimeIdentity } from "./v11-runtime-identity";
 import {
   acquireV10CanaryExecutionLease,
   consumeV10PreviewConsent,
   releaseV10CanaryExecutionLease,
 } from "./v10-preview-consent-store.mjs";
 import { requireV10RedactedRpcLabel } from "./v10-preview-consent-envelope.mjs";
-import { verifyActiveSepoliaDeploymentManifest } from "./verify-v10-sepolia-deployment-manifest.mjs";
+import { verifyActiveSepoliaDeploymentManifest } from "./verify-v11-sepolia-deployment-manifest.mjs";
 
-const V10_SEPOLIA_CONTRACT_ADDRESS = "0x985c71613bb73fac5653c253a8ba37cd0ec8ab9a";
-const CONTRACT_TARGET: RuntimeIdentityTarget =
-  CONTRACT_ADDRESS.toLowerCase() === V10_SEPOLIA_CONTRACT_ADDRESS ? "v10" : "v11";
+const CONTRACT_TARGET: RuntimeIdentityTarget = "v11";
 
 const APP_NETWORK = getConfiguredLineaNetwork();
 const APP_CHAIN = getLineaChain(APP_NETWORK);
@@ -80,7 +78,7 @@ if (APP_NETWORK !== "sepolia" || APP_CHAIN.id !== 59141) {
 const EPOCH_BOUND_BITMAP_SELECTOR = toFunctionSelector(
   "placeBatchBetsBitmapForEpoch(uint256,uint32,uint256)",
 );
-const V10_MATRIX_ONLY = process.argv.includes("--v10-matrix-only");
+const V10_MATRIX_ONLY = process.argv.includes("--matrix-only") || process.argv.includes("--v10-matrix-only");
 const V10_MATRIX_EXECUTE = process.argv.includes("--execute");
 if (V10_MATRIX_ONLY && !CONTRACT_REQUIRES_EPOCH_BOUND_BETS) {
   throw new Error("V10 matrix mode requires NEXT_PUBLIC_CONTRACT_REQUIRES_EPOCH_BOUND_BETS=1");
@@ -318,7 +316,7 @@ type RoundEvent = {
   repeat?: boolean;
   prepareMs?: number;
   receiptMs?: number;
-  resolveAction?: "commitResolve" | "revealResolve" | "recommitResolve";
+  resolveAction?: "resolveEpoch" | "commitResolve" | "revealResolve" | "recommitResolve";
   resolverFallbackUsed?: boolean;
   rssBytes?: number;
   rpcLabel?: string;
@@ -326,7 +324,7 @@ type RoundEvent = {
   role: string;
   round: number;
   runtimeUptimeSeconds?: number;
-  runtimeIdentity?: V10RuntimeIdentity;
+  runtimeIdentity?: V11RuntimeIdentity;
   sampleKind?: "health";
   secondsLeft?: number;
   sendMs?: number;
@@ -790,7 +788,6 @@ function createV10ConsentPlan(publicConfig: PublicWalletAdmission): V10ConsentPl
   const policy = createV10ConsentPolicy();
   const deploymentManifest = verifyActiveSepoliaDeploymentManifest({
     projectRoot: PROJECT_ROOT,
-    contractAddress: CONTRACT_ADDRESS,
     verifyGitArtifact: true,
   }) as V10DeploymentManifestBinding;
   if (
@@ -1152,7 +1149,7 @@ function getCanaryRunId() {
 function writeCanaryAdmission(params: {
   logPath: string;
   previewBinding: V10PreviewBinding | null;
-  runtimeIdentity: V10RuntimeIdentity;
+  runtimeIdentity: V11RuntimeIdentity;
   deploymentManifest: V10DeploymentManifestBinding;
   plannedSpendByRole: Map<string, bigint>;
   walletSetSha256: string;
@@ -1438,12 +1435,17 @@ async function resolveIfNeeded(params: {
   if (isResolved) return;
   const emptyEpoch = epochData[0] === 0n;
   if (emptyEpoch && (!ALLOW_EMPTY_RESOLVE || emptyResolveBootstrapUsed)) return;
-  let resolveAction: "commitResolve" | "revealResolve" | "recommitResolve" = "commitResolve";
+  let resolveAction: "resolveEpoch" | "commitResolve" | "revealResolve" | "recommitResolve" = "resolveEpoch";
+  const currentBlock = await publicClient.getBlockNumber();
   if (epochData[6]) {
-    const currentBlock = await publicClient.getBlockNumber();
     const revealBlock = BigInt(epochData[4]);
-    if (currentBlock < revealBlock) return;
-    resolveAction = currentBlock > revealBlock + 256n ? "recommitResolve" : "revealResolve";
+    if (currentBlock <= revealBlock) return;
+    resolveAction = currentBlock > revealBlock + 255n ? "recommitResolve" : "revealResolve";
+  } else if (!emptyEpoch) {
+    const lastBetBlock = BigInt((epochData as readonly unknown[])[11] as bigint | number ?? 0);
+    const fastTarget = lastBetBlock + 1n;
+    if (currentBlock <= fastTarget) return;
+    resolveAction = currentBlock > fastTarget + 255n ? "commitResolve" : "resolveEpoch";
   }
   const epochKey = epoch.toString();
   const now = Date.now();
@@ -1769,9 +1771,7 @@ async function placeRound(params: {
   const preparedAt = Date.now();
   const useEpochBoundBets = CONTRACT_REQUIRES_EPOCH_BOUND_BETS || CONTRACT_TARGET === "v11";
   const functionName = useEpochBoundBets
-    ? (mode === "arrays" && !CONTRACT_REQUIRES_EPOCH_BOUND_BETS
-      ? "placeBatchBetsForEpoch"
-      : "placeBatchBetsBitmapForEpoch")
+    ? "placeBatchBetsBitmapForEpoch"
     : mode === "single"
       ? "placeBet"
       : mode === "bitmap"
@@ -1780,9 +1780,7 @@ async function placeRound(params: {
           ? "placeBatchBetsSameAmount"
           : "placeBatchBets";
   const args = useEpochBoundBets
-    ? (functionName === "placeBatchBetsForEpoch"
-      ? [epoch, tiles.map(BigInt), plan.amounts]
-      : [epoch, tileIdsToMask(tiles), plan.amount])
+    ? [epoch, tileIdsToMask(tiles), plan.amount]
     : mode === "single"
       ? [BigInt(tiles[0]), plan.amounts[0]]
       : mode === "bitmap"
@@ -2087,7 +2085,7 @@ async function main() {
   const identitySnapshot = await publicClient.getBlock();
   if (identitySnapshot.number == null) throw new Error("V10 runtime identity snapshot block is unavailable");
   if (!identitySnapshot.hash) throw new Error("V10 runtime identity snapshot block hash is unavailable");
-  const runtimeIdentity = await assertV10RuntimeIdentity({
+  const runtimeIdentity = await assertV11RuntimeIdentity({
     contractAddress: CONTRACT_ADDRESS,
     deployBlock: CONTRACT_DEPLOY_BLOCK,
     expectedChainId: APP_CHAIN.id,
@@ -2101,7 +2099,6 @@ async function main() {
       `runtimeDigest=${runtimeIdentity.normalizedRuntimeSha256.slice(0, 12)}…`,
   );
   const deploymentManifest = verifyActiveSepoliaDeploymentManifest({
-    contractAddress: CONTRACT_ADDRESS,
     verifyGitArtifact: false,
   }) as V10DeploymentManifestBinding;
   if (

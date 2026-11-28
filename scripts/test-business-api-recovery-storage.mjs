@@ -19,7 +19,11 @@ function runDepositsRouteBehaviorProbe() {
 import { mock } from "node:test";
 
 const root = new URL("./", import.meta.url);
-const unwrap = (namespace) => namespace.default ?? namespace;
+const unwrap = (namespace) => (
+  namespace.default && typeof namespace.default === "object"
+    ? { ...namespace.default, ...namespace }
+    : (namespace.default ?? namespace)
+);
 const checksumUser = "0x52908400098527886E0F7030069857D2E4169EE7";
 const normalizedUser = checksumUser.toLowerCase();
 const originalFetch = globalThis.fetch;
@@ -195,7 +199,7 @@ try {
 
   const { NextRequest } = await import("next/server");
   const depositsRoute = unwrap(await import(
-    new URL("./app/api/deposits/route.ts?recovery-storage-behavior-probe", root)
+    new URL("./app/api/deposits/route.ts?recovery-storage-behavior-probe=1", root)
   ));
 
   const rateLimitedResponse = await depositsRoute.GET(new NextRequest(

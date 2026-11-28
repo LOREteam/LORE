@@ -54,7 +54,7 @@ export function runCiSecurityBehaviorTests() {
       "    runs-on: windows-latest\n    steps:\n      - run: npm run smoke:browser",
     ), /Windows checks job/],
     ["missing indexer storage", (value) => value.replaceAll("npm run test:indexer-storage:summary", "npm run test:db-operations:summary"), /indexer storage|compact command rows/],
-    ["artifact wildcard", (value) => value.replace(".tmp/contract-compilation-provenance-v10.json", ".tmp/*.json"), /exact reviewed paths/],
+    ["artifact wildcard", (value) => value.replace(".tmp/contract-compilation-provenance-v11.json", ".tmp/*.json"), /exact reviewed paths/],
     ["artifact retention", (value) => value.replace("retention-days: 7", "retention-days: 30"), /seven-day retention/],
     ["scheduled audit removal", (value) => value.replace("npm --silent run proof:deps:summary", "npm --silent run proof:wallet-deps:summary"), /scheduled dependency job/],
   ];

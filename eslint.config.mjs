@@ -17,6 +17,7 @@ const eslintConfig = defineConfig([
     ".next-verify/**",
     ".tmp/**",
     ".tmp-*/**",
+    ".agents/plugins/agy-fast/**",
     "out/**",
     "build/**",
     "next-env.d.ts",

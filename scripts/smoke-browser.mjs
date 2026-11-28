@@ -471,14 +471,6 @@ async function main() {
       skipMessage: "analytics tab did not open during smoke window",
     }));
 
-    await runStep("open desktop safety pool tab", () => openDesktopTab(page, {
-      ...smokeOptions,
-      buttonName: "Safety Pool",
-      targetHash: "#rebate",
-      checks: [[page.getByRole("heading", { name: "Safety Pool" }).first(), "safety pool tab"]],
-      skipMessage: "Safety Pool tab did not open during smoke window",
-    }));
-
     await runStep("open desktop leaderboards tab", () => openDesktopTab(page, {
       ...smokeOptions,
       buttonName: "Leaderboards",
@@ -574,16 +566,6 @@ async function main() {
       await mobilePage.setViewportSize({ width: 390, height: 844 });
     }
     await runStep("open mobile analytics", () => openMobileAnalytics(mobilePage, smokeOptions));
-    const mobileSafetyPoolOpened = await runStep("open mobile safety pool", () => openDesktopTab(mobilePage, {
-      ...smokeOptions,
-      buttonName: "Safety Pool",
-      targetHash: "#rebate",
-      checks: [[mobilePage.getByRole("heading", { name: "Safety Pool" }).first(), "mobile safety pool tab"]],
-      skipMessage: "mobile Safety Pool tab did not open during smoke window",
-    }));
-    if (mobileSafetyPoolOpened) {
-      await runStep("verify mobile safety pool touch targets", () => verifyVisibleTouchTargets(mobilePage, "mobile safety pool"));
-    }
     const mobileLeaderboardsOpened = await runStep("open mobile leaderboards", () => openDesktopTab(mobilePage, {
       ...smokeOptions,
       buttonName: "Leaderboards",

@@ -73,13 +73,12 @@ function readIsolatedWalletShellBehavior() {
         const PageTabPanels = pageTabPanels.PageTabPanels;
         const publicConfig = publicConfigModule.default ?? publicConfigModule;
         const walletSettingsModal = walletSettingsModalModule.default ?? walletSettingsModalModule;
-        const markups = ["analytics", "rebate"].map((activeTab) => (
+        const markups = ["analytics", "rewards"].map((activeTab) => (
           renderToStaticMarkup(React.createElement(PageTabPanels, {
             activeTab,
             analyticsProps: {},
             hubProps: {},
             leaderboardsProps: { data: null, loading: false, error: null, refetch: () => {} },
-            rebateProps: {},
           }))
         ));
         const noop = () => undefined;
@@ -352,7 +351,7 @@ function readIsolatedAutoResolveBehavior() {
             timeLeft: 0,
           });
           const cleanups = effects.map((effect) => effect()).filter((cleanup) => typeof cleanup === "function");
-          const startupTimer = scheduled.find((timer) => timer.delayMs === 4_000);
+          const startupTimer = scheduled.find((timer) => timer.delayMs === 12_000);
           if (!startupTimer) throw new Error("auto-resolve behavior probe did not schedule the keeper trigger");
           startupTimer.callback();
           await settleUntil(() => poolAmount === 0n
@@ -556,7 +555,7 @@ export async function runWalletShellAndMiningActionTests() {
     onTabChange: () => {},
   }));
   const mobileTabButtons = [...mobileTabNavMarkup.matchAll(/<button\b[^>]*>[\s\S]*?<\/button>/g)].map((match) => match[0]);
-  assert.equal(mobileTabButtons.length, 7, "mobile navigation must render every public tab");
+  assert.equal(mobileTabButtons.length, 6, "mobile navigation must render every public tab");
   assert.ok(mobileTabButtons.every((button) => /\btype="button"/.test(button)), "mobile navigation actions must not submit surrounding forms");
   assert.equal(mobileTabButtons.filter((button) => /aria-current="page"/.test(button)).length, 1, "only the active mobile tab must expose current-page semantics");
   assert.match(mobileTabButtons[0], /aria-label="Hub"[\s\S]*aria-current="page"[\s\S]*aria-pressed="true"/, "the active mobile tab must expose its accessible label and selection state");
@@ -727,7 +726,7 @@ export async function runWalletShellAndMiningActionTests() {
         ["readContract", { functionName: "epochs", args: ["42"] }],
         ["log", "info", "AutoResolve", "skipping keeper trigger: epoch has no bets", { epoch: "42" }],
       ],
-      startupDelayMs: 4_000,
+      startupDelayMs: 12_000,
       readJsonCalls: 0,
       responseJsonCalls: 0,
       requestTimerSets: 0,
@@ -796,7 +795,7 @@ export async function runWalletShellAndMiningActionTests() {
         { epoch: "42", hash: "0xabc", reason: "resolve_pending" },
       ],
       waitDelays: [90_000],
-      startupDelayMs: 4_000,
+      startupDelayMs: 12_000,
       activeDocumentListenersAfterCleanup: 0,
     },
     "browser auto-resolve must treat keeper receipt timeouts as pending states with guarded retry/backoff",

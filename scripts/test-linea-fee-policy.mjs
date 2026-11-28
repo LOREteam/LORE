@@ -380,13 +380,18 @@ assert.match(
 );
 assert.equal(
   (standardBetPathSource.match(/writeAuthorizedContract\(\{/g) ?? []).length,
-  5,
-  "all five external-wallet mining selectors must share the guarded signing sink",
+  1,
+  "the external-wallet mining selector must use the guarded signing sink",
 );
 assert.equal(
   (standardBetPathSource.match(/\}, calldata, gas\);/g) ?? []).length,
-  5,
-  "every external-wallet mining selector must pass exact calldata and gas to the guarded signing sink",
+  1,
+  "the external-wallet mining selector must pass exact calldata and gas to the guarded signing sink",
+);
+assert.equal(
+  (standardBetPathSource.match(/\bwriteContractAsync\(/g) ?? []).length,
+  1,
+  "writeContractAsync must only be invoked inside the guarded signing sink",
 );
 
 for (const [label, file] of [
@@ -450,8 +455,13 @@ assert.match(
 );
 assert.equal(
   (playtestWalletSource.match(/getBudgetedPlaytestGasLimit\(/g) ?? []).length,
-  7,
-  "all six playtest write sites must use the budget helper",
+  3,
+  "both active V11 playtest write sites plus the helper declaration must use the budget helper",
+);
+assert.equal(
+  (playtestWalletSource.match(/\bwalletClient\.writeContract\(/g) ?? []).length,
+  2,
+  "playtest writes must match the budgeted allowance and epoch-bound bitmap bet sites",
 );
 assert.match(
   playtestWalletSource,

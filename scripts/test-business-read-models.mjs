@@ -15,7 +15,6 @@ import * as pageAncillaryModule from "../app/hooks/usePageAncillaryData.ts";
 import * as analyticsAncillaryModule from "../app/hooks/useAnalyticsAncillaryData.ts";
 import * as analyticsDepositsPanelModule from "../app/components/analytics/AnalyticsDepositsPanel.tsx";
 import * as analyticsJackpotHistoryPanelModule from "../app/components/analytics/AnalyticsJackpotHistoryPanel.tsx";
-import * as rebateModule from "../app/hooks/useRebate.ts";
 import * as storedNumberParsingModule from "../app/api/_lib/storedNumberParsing.ts";
 import * as readModelCacheModule from "../app/lib/readModelCache.ts";
 
@@ -93,7 +92,6 @@ export async function runReadModelTests() {
   const analyticsAncillary = analyticsAncillaryModule.default ?? analyticsAncillaryModule;
   const analyticsDepositsPanel = analyticsDepositsPanelModule.default ?? analyticsDepositsPanelModule;
   const analyticsJackpotHistoryPanel = analyticsJackpotHistoryPanelModule.default ?? analyticsJackpotHistoryPanelModule;
-  const rebate = rebateModule.default ?? rebateModule;
   const storedNumberParsing = storedNumberParsingModule.default ?? storedNumberParsingModule;
   const readModelCache = readModelCacheModule.default ?? readModelCacheModule;
   assert.equal(storedNumberParsing.parseStoredBlockNumberOrZero("0"), 0n);
@@ -261,14 +259,12 @@ export async function runReadModelTests() {
   );
   const normalizedGlobalStats = globalStats.normalizeGlobalStatsAccumulator({
     volumeRaw: "100",
-    burnRaw: "2",
     resolvedEpochs: 3,
     lastScannedEpoch: 4,
     lastScannedBlock: "5",
   });
   assert.deepEqual(normalizedGlobalStats, {
     volumeRaw: 100n,
-    burnRaw: 2n,
     resolvedEpochs: 3,
     lastScannedEpoch: 4,
     lastScannedBlock: "5",
@@ -330,7 +326,6 @@ export async function runReadModelTests() {
   const globalStatsStorage = createMemoryReadStorage({
     target: JSON.stringify({
       volumeRaw: "100",
-      burnRaw: "2",
       resolvedEpochs: 3,
       lastScannedEpoch: 4,
       lastScannedBlock: "5",
@@ -348,7 +343,6 @@ export async function runReadModelTests() {
     globalStatsStorage.writes,
     [["saved", JSON.stringify({
       volumeRaw: "100",
-      burnRaw: "2",
       resolvedEpochs: 3,
       lastScannedEpoch: 4,
       lastScannedBlock: "5",
@@ -1414,121 +1408,5 @@ export async function runReadModelTests() {
     pageAncillarySource,
     /useLeaderboards\(shouldEnableLeaderboards\(activeTab, isPageVisible\)\)/,
     "page ancillary hook must bind the executable visible-leaderboard activation policy",
-  );
-  assert.deepEqual(
-    rebate.normalizeRebatePayload({
-      isSupported: true,
-      pendingRebateWei: "1000",
-      claimableEpochCount: 2,
-      claimableEpochList: "bad-shape",
-      totalEpochs: 3,
-      participatingEpochs: [9, "bad", 10],
-      recentEpochs: null,
-    }),
-    {
-      isSupported: true,
-      pendingRebateWei: "1000",
-      claimableEpochCount: 2,
-      claimableEpochList: [],
-      totalEpochs: 3,
-      participatingEpochs: [9, 10],
-      recentEpochs: [],
-      scan: {
-        mode: "summary",
-        complete: true,
-        processedEpochs: 0,
-        totalEpochs: 0,
-        nextOffset: null,
-        servingCommitted: false,
-      },
-    },
-  );
-  assert.deepEqual(
-    rebate.normalizeRebatePayload({
-      pendingRebateWei: "1000",
-      claimableEpochCount: "02",
-      claimableEpochList: [1, "2", "02", "1e3", 1.5, -1, Number.MAX_SAFE_INTEGER + 1],
-      totalEpochs: "1e3",
-      participatingEpochs: ["3", "003", 4],
-      recentEpochs: [
-        { epoch: "5", pendingWei: "7" },
-        { epoch: "05", pendingWei: "9" },
-        { epoch: 6.5, pendingWei: "11" },
-      ],
-    }),
-    {
-      isSupported: true,
-      pendingRebateWei: "1000",
-      claimableEpochCount: 0,
-      claimableEpochList: [1, 2],
-      totalEpochs: 0,
-      participatingEpochs: [3, 4],
-      recentEpochs: [{ epoch: 5, pendingWei: "7", pending: "0", claimed: false, resolved: false, userVolumeWei: "0", rebatePoolWei: "0" }],
-      scan: {
-        mode: "summary",
-        complete: true,
-        processedEpochs: 0,
-        totalEpochs: 0,
-        nextOffset: null,
-        servingCommitted: false,
-      },
-    },
-    "rebate API normalization must reject non-canonical epoch and count evidence",
-  );
-  assert.deepEqual(
-    rebate.normalizeRebatePayload({
-      pendingRebateWei: "bad",
-      recentEpochs: [{ epoch: 5, pendingWei: "bad", userVolumeWei: "also-bad", rebatePoolWei: "7" }],
-    }).recentEpochs,
-    [{ epoch: 5, pendingWei: "0", pending: "0", claimed: false, resolved: false, userVolumeWei: "0", rebatePoolWei: "7" }],
-  );
-  assert.equal(
-    rebate.normalizeRebatePayload({ pendingRebateWei: "bad" }).pendingRebateWei,
-    "0",
-  );
-  assert.equal(
-    rebate.normalizeRebatePayload({
-      recentEpochs: Array.from({ length: 100 }, (_, index) => ({ epoch: index + 1, pendingWei: "1" })),
-    }).recentEpochs.length,
-    64,
-    "rebate recent display rows must be capped before publishing stale cache payloads to UI",
-  );
-  assert.deepEqual(
-    rebate.normalizeRebateHistoryPayload({
-      rows: [
-        { epoch: 12, pendingWei: "7", pending: "0.0000", resolved: true },
-        { epoch: "bad", pendingWei: "9" },
-      ],
-      hasMore: true,
-      nextCursor: 12,
-    }),
-    {
-      isSupported: true,
-      rows: [{ epoch: 12, pendingWei: "7", pending: "0.0000", claimed: false, resolved: true, userVolumeWei: "0", rebatePoolWei: "0" }],
-      hasMore: true,
-      nextCursor: 12,
-      error: undefined,
-    },
-  );
-  assert.equal(rebate.normalizeRebateHistoryPayload({ hasMore: true, nextCursor: "bad" }).nextCursor, null);
-  assert.equal(rebate.normalizeRebateHistoryPayload({ hasMore: true, nextCursor: "12" }).nextCursor, 12);
-  assert.equal(rebate.normalizeRebateHistoryPayload({ hasMore: true, nextCursor: "0012" }).nextCursor, null);
-  assert.equal(rebate.normalizeRebateHistoryPayload({ hasMore: true, nextCursor: "1e3" }).nextCursor, null);
-  assert.equal(
-    rebate.normalizeRebateHistoryPayload({
-      rows: Array.from({ length: 100 }, (_, index) => ({ epoch: index + 1, pendingWei: "1" })),
-    }).rows.length,
-    32,
-    "rebate history pages must stay bounded before rendering older rows",
-  );
-  assert.deepEqual(
-    rebate.mergeRebateEpochDetails(
-      [{ epoch: 8, pendingWei: 2n, pending: "2", claimed: false, resolved: true, userVolumeWei: 1n, rebatePoolWei: 2n }],
-      [
-        { epoch: 8, pendingWei: 1n, pending: "1", claimed: false, resolved: true, userVolumeWei: 1n, rebatePoolWei: 1n },
-        { epoch: 7, pendingWei: 3n, pending: "3", claimed: false, resolved: true, userVolumeWei: 1n, rebatePoolWei: 3n },
-      ],
-    ).map((row) => [row.epoch, row.pendingWei]),
-    [[8, 2n], [7, 3n]],
   );
 }

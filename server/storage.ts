@@ -10,6 +10,12 @@ import {
 import { LEADERBOARD_TOP_N } from "../app/lib/constants";
 import { sanitizeSentryPayload } from "../app/lib/sentrySanitize";
 import {
+  pruneSeasonMerkleHistory,
+  SEASON_MERKLE_HISTORY_META_KEY,
+  SEASON_MERKLE_META_KEY,
+  SEASON_MERKLE_RETENTION_MS,
+} from "../app/lib/seasonXp";
+import {
   getConfiguredContractAddress,
   getConfiguredLineaNetwork,
 } from "../config/publicConfig";
@@ -39,6 +45,7 @@ const SCOPED_INDEXER_BLOCK_CHECKPOINTS_TABLE = "scoped_indexer_block_checkpoints
 const SCOPED_INDEXER_LEASES_TABLE = "scoped_indexer_leases";
 const ACTIVE_CONTRACT_SCOPE_META_KEY = "__storage_active_contract_scope";
 const PUBLIC_READ_MODEL_REVISION_META_KEY = "publicReadModelRevision";
+const GLOBAL_STATS_ARCHIVE_BASELINE_META_KEY = "globalStatsArchiveBaseline:v1";
 const GLOBAL_STATS_MODEL_VERSION = 3;
 const LEADERBOARD_READ_MODEL_VERSION = 1;
 const LEGACY_CONTRACT_META_KEYS = [
@@ -100,6 +107,8 @@ export interface RewardClaimStorageRow {
   user: string;
   reward: string;
   rewardNum: number;
+  winAmount?: string;
+  nearMissAmount?: string;
   txHash: string;
   blockNumber: string;
   /** Batch event owns the user-activity row; retain this raw claim for read models. */
@@ -109,9 +118,7 @@ export interface RewardClaimStorageRow {
 export type UserActivityType =
   | "bet"
   | "reward_claim"
-  | "reward_batch_claim"
-  | "rebate_claim"
-  | "rebate_batch_claim";
+  | "reward_batch_claim";
 
 export interface UserActivityStorageRow {
   eventId: string;
@@ -180,7 +187,7 @@ const INDEXER_EVENT_PATHS: Record<string, IndexerEventCategory> = {
 };
 const MAX_INDEXER_EVENT_ID_LENGTH = 160;
 const MAX_INDEXER_EVENT_PAYLOAD_BYTES = 16 * 1024;
-const USER_ACTIVITY_TYPES = new Set<UserActivityType>(["bet", "reward_claim", "reward_batch_claim", "rebate_claim", "rebate_batch_claim"]);
+const USER_ACTIVITY_TYPES = new Set<UserActivityType>(["bet", "reward_claim", "reward_batch_claim"]);
 
 function stringifyBoundedIndexerEventPayload(payload: JsonMap) {
   try {
@@ -496,7 +503,43 @@ export function getCanonicalLastIndexedBlock() {
   }
 }
 
+function getGlobalStatsArchiveBaseline() {
+  const baseline = getMetaJsonStrict<{
+    totalVolumeWei?: unknown;
+    totalBurnWei?: unknown;
+    resolvedEpochs?: unknown;
+  }>(GLOBAL_STATS_ARCHIVE_BASELINE_META_KEY);
+  if (!baseline) {
+    return {
+      totalVolumeWei: 0n,
+      totalBurnWei: 0n,
+      resolvedEpochs: 0,
+    };
+  }
+  return {
+    totalVolumeWei: parseCanonicalNonNegativeBigInt(baseline.totalVolumeWei ?? "0", "archived global stats total volume"),
+    totalBurnWei: parseCanonicalNonNegativeBigInt(baseline.totalBurnWei ?? "0", "archived global stats total burn"),
+    resolvedEpochs: parseSafeNonNegativeCount(baseline.resolvedEpochs ?? 0, "archived global stats epoch count"),
+  };
+}
+
+function writeGlobalStatsArchiveBaselineInTransaction(baseline: {
+  totalVolumeWei: bigint;
+  totalBurnWei: bigint;
+  resolvedEpochs: number;
+}) {
+  setMetaValue(
+    GLOBAL_STATS_ARCHIVE_BASELINE_META_KEY,
+    JSON.stringify({
+      totalVolumeWei: baseline.totalVolumeWei.toString(),
+      totalBurnWei: baseline.totalBurnWei.toString(),
+      resolvedEpochs: baseline.resolvedEpochs,
+    }),
+  );
+}
+
 function calculateGlobalStatsAggregateFromRaw(): GlobalStatsAggregate {
+  const archivedBaseline = getGlobalStatsArchiveBaseline();
   const betRows = db.prepare(`
     SELECT total_amount
     FROM ${SCOPED_BETS_TABLE}
@@ -514,15 +557,23 @@ function calculateGlobalStatsAggregateFromRaw(): GlobalStatsAggregate {
   `).get(CURRENT_STORAGE_SCOPE) as { count?: unknown } | undefined;
 
   return {
-    totalVolumeWei: betRows.reduce(
-      (total, row) => total + parseGlobalStatsAmountWei(row.total_amount),
-      0n,
+    totalVolumeWei: (
+      archivedBaseline.totalVolumeWei +
+      betRows.reduce(
+        (total, row) => total + parseGlobalStatsAmountWei(row.total_amount),
+        0n,
+      )
     ).toString(),
-    totalBurnWei: feeRows.reduce(
-      (total, row) => total + parseGlobalStatsAmountWei(row.burn_amount),
-      0n,
+    totalBurnWei: (
+      archivedBaseline.totalBurnWei +
+      feeRows.reduce(
+        (total, row) => total + parseGlobalStatsAmountWei(row.burn_amount),
+        0n,
+      )
     ).toString(),
-    resolvedEpochs: parseSafeNonNegativeCount(resolved?.count ?? 0, "raw global stats epoch count"),
+    resolvedEpochs:
+      archivedBaseline.resolvedEpochs +
+      parseSafeNonNegativeCount(resolved?.count ?? 0, "raw global stats epoch count"),
     lastIndexedBlock: getCanonicalLastIndexedBlock(),
   };
 }
@@ -1800,28 +1851,32 @@ export function getEpochMapByIds(epochIds: number[]) {
     return {} as Record<string, EpochStorageRow>;
   }
 
-  const placeholders = normalizedIds.map(() => "?").join(", ");
-  const rows = db.prepare(`
-    SELECT epoch, winning_tile, total_pool, reward_pool, fee, jackpot_bonus,
-           is_daily_jackpot, is_weekly_jackpot, resolved_block
-    FROM ${SCOPED_EPOCHS_TABLE}
-    WHERE scope = ? AND epoch IN (${placeholders})
-    ORDER BY epoch ASC
-  `).all(CURRENT_STORAGE_SCOPE, ...normalizedIds) as Array<Record<string, unknown>>;
-
   const map: Record<string, EpochStorageRow> = {};
-  for (const row of rows) {
-    const epoch = String(row.epoch);
-    map[epoch] = {
-      winningTile: Number(row.winning_tile ?? 0),
-      totalPool: String(row.total_pool ?? "0"),
-      rewardPool: String(row.reward_pool ?? "0"),
-      fee: row.fee == null ? undefined : String(row.fee),
-      jackpotBonus: row.jackpot_bonus == null ? undefined : String(row.jackpot_bonus),
-      isDailyJackpot: intToBool(row.is_daily_jackpot),
-      isWeeklyJackpot: intToBool(row.is_weekly_jackpot),
-      resolvedBlock: row.resolved_block == null ? undefined : String(row.resolved_block),
-    };
+  const chunkSize = 400;
+  for (let offset = 0; offset < normalizedIds.length; offset += chunkSize) {
+    const slice = normalizedIds.slice(offset, offset + chunkSize);
+    const placeholders = slice.map(() => "?").join(", ");
+    const rows = db.prepare(`
+      SELECT epoch, winning_tile, total_pool, reward_pool, fee, jackpot_bonus,
+             is_daily_jackpot, is_weekly_jackpot, resolved_block
+      FROM ${SCOPED_EPOCHS_TABLE}
+      WHERE scope = ? AND epoch IN (${placeholders})
+      ORDER BY epoch ASC
+    `).all(CURRENT_STORAGE_SCOPE, ...slice) as Array<Record<string, unknown>>;
+
+    for (const row of rows) {
+      const epoch = String(row.epoch);
+      map[epoch] = {
+        winningTile: Number(row.winning_tile ?? 0),
+        totalPool: String(row.total_pool ?? "0"),
+        rewardPool: String(row.reward_pool ?? "0"),
+        fee: row.fee == null ? undefined : String(row.fee),
+        jackpotBonus: row.jackpot_bonus == null ? undefined : String(row.jackpot_bonus),
+        isDailyJackpot: intToBool(row.is_daily_jackpot),
+        isWeeklyJackpot: intToBool(row.is_weekly_jackpot),
+        resolvedBlock: row.resolved_block == null ? undefined : String(row.resolved_block),
+      };
+    }
   }
   return map;
 }
@@ -2078,24 +2133,34 @@ export function getBetRowsByEpochs(epochIds: number[]) {
   )];
   if (normalizedIds.length === 0) return [] satisfies BetStorageRow[];
 
-  const placeholders = normalizedIds.map(() => "?").join(", ");
-  const rows = db.prepare(`
-    SELECT user, epoch, tile_ids_json, amounts_json, total_amount, total_amount_num, tx_hash, block_number
-    FROM ${SCOPED_BETS_TABLE}
-    WHERE scope = ? AND epoch IN (${placeholders})
-    ORDER BY epoch DESC, block_number DESC, id DESC
-  `).all(CURRENT_STORAGE_SCOPE, ...normalizedIds) as Array<Record<string, unknown>>;
+  const result: BetStorageRow[] = [];
+  const chunkSize = 400;
+  for (let offset = 0; offset < normalizedIds.length; offset += chunkSize) {
+    const slice = normalizedIds.slice(offset, offset + chunkSize);
+    const placeholders = slice.map(() => "?").join(", ");
+    const rows = db.prepare(`
+      SELECT user, epoch, tile_ids_json, amounts_json, total_amount, total_amount_num, tx_hash, block_number
+      FROM ${SCOPED_BETS_TABLE}
+      WHERE scope = ? AND epoch IN (${placeholders})
+      ORDER BY epoch DESC, block_number DESC, id DESC
+    `).all(CURRENT_STORAGE_SCOPE, ...slice) as Array<Record<string, unknown>>;
 
-  return rows.map((row) => ({
-    user: String(row.user ?? ""),
-    epoch: String(row.epoch ?? "0"),
-    tileIds: parseJsonArray<number>(row.tile_ids_json),
-    amounts: parseJsonArray<string>(row.amounts_json),
-    totalAmount: String(row.total_amount ?? "0"),
-    totalAmountNum: Number(row.total_amount_num ?? 0),
-    txHash: String(row.tx_hash ?? ""),
-    blockNumber: String(row.block_number ?? "0"),
-  })) satisfies BetStorageRow[];
+    for (const row of rows) {
+      result.push({
+        user: String(row.user ?? ""),
+        epoch: String(row.epoch ?? "0"),
+        tileIds: parseJsonArray<number>(row.tile_ids_json),
+        amounts: parseJsonArray<string>(row.amounts_json),
+        totalAmount: String(row.total_amount ?? "0"),
+        totalAmountNum: Number(row.total_amount_num ?? 0),
+        txHash: String(row.tx_hash ?? ""),
+        blockNumber: String(row.block_number ?? "0"),
+      });
+    }
+  }
+  return result.sort(
+    (a, b) => Number(b.epoch) - Number(a.epoch) || Number(b.blockNumber) - Number(a.blockNumber),
+  );
 }
 
 export function getBetJackpotContributionsWeiAfterBlocks(dailyBlockNumber: bigint, weeklyBlockNumber: bigint) {
@@ -2633,13 +2698,15 @@ export function upsertRewardClaims(rows: RewardClaimStorageRow[]) {
     blockNumber: row.blockNumber,
   } satisfies UserActivityStorageRow));
   const statement = db.prepare(`
-    INSERT INTO ${SCOPED_REWARD_CLAIMS_TABLE}(scope, id, epoch, user, reward, reward_num, tx_hash, block_number)
-    VALUES(?, ?, ?, ?, ?, ?, ?, ?)
+    INSERT INTO ${SCOPED_REWARD_CLAIMS_TABLE}(scope, id, epoch, user, reward, reward_num, win_amount, near_miss_amount, tx_hash, block_number)
+    VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(scope, id) DO UPDATE SET
       epoch = excluded.epoch,
       user = excluded.user,
       reward = excluded.reward,
       reward_num = excluded.reward_num,
+      win_amount = excluded.win_amount,
+      near_miss_amount = excluded.near_miss_amount,
       tx_hash = excluded.tx_hash,
       block_number = excluded.block_number
     WHERE excluded.block_number >= ${SCOPED_REWARD_CLAIMS_TABLE}.block_number
@@ -2659,6 +2726,8 @@ export function upsertRewardClaims(rows: RewardClaimStorageRow[]) {
         normalizeWallet(row.user),
         row.reward,
         row.rewardNum,
+        row.winAmount ?? null,
+        row.nearMissAmount ?? null,
         row.txHash,
         blockNumber,
       )) || changed;
@@ -2669,9 +2738,11 @@ export function upsertRewardClaims(rows: RewardClaimStorageRow[]) {
   }, "reward_claims");
 }
 
-export function getRecentRewardClaims(limit = 100) {
+export function getRecentRewardClaims(
+  limit = 100,
+): Array<Omit<RewardClaimStorageRow, "id" | "recordUserActivity">> {
   const rows = db.prepare(`
-    SELECT epoch, user, reward, reward_num, tx_hash, block_number
+    SELECT epoch, user, reward, reward_num, win_amount, near_miss_amount, tx_hash, block_number
     FROM ${SCOPED_REWARD_CLAIMS_TABLE}
     WHERE scope = ?
     ORDER BY block_number DESC, id DESC
@@ -2683,6 +2754,8 @@ export function getRecentRewardClaims(limit = 100) {
     user: String(row.user ?? ""),
     reward: String(row.reward ?? "0"),
     rewardNum: Number(row.reward_num ?? 0),
+    winAmount: row.win_amount == null ? undefined : String(row.win_amount),
+    nearMissAmount: row.near_miss_amount == null ? undefined : String(row.near_miss_amount),
     txHash: String(row.tx_hash ?? ""),
     blockNumber: String(row.block_number ?? "0"),
   }));
@@ -2690,7 +2763,7 @@ export function getRecentRewardClaims(limit = 100) {
 
 export function getAllRewardClaims() {
   const rows = db.prepare(`
-    SELECT id, epoch, user, reward, reward_num, tx_hash, block_number
+    SELECT id, epoch, user, reward, reward_num, win_amount, near_miss_amount, tx_hash, block_number
     FROM ${SCOPED_REWARD_CLAIMS_TABLE}
     WHERE scope = ?
     ORDER BY epoch DESC, block_number DESC, id DESC
@@ -2702,6 +2775,8 @@ export function getAllRewardClaims() {
     user: String(row.user ?? ""),
     reward: String(row.reward ?? "0"),
     rewardNum: Number(row.reward_num ?? 0),
+    winAmount: row.win_amount == null ? undefined : String(row.win_amount),
+    nearMissAmount: row.near_miss_amount == null ? undefined : String(row.near_miss_amount),
     txHash: String(row.tx_hash ?? ""),
     blockNumber: String(row.block_number ?? "0"),
   })) satisfies RewardClaimStorageRow[];
@@ -3228,4 +3303,165 @@ export function putJsonPath(path: string, value: unknown) {
   }
 
   throw new Error(`Unsupported put path: ${path}`);
+}
+
+export interface PruneSeasonDataOptions {
+  maxEpoch?: number;
+  now?: number;
+  merkleRetentionMs?: number;
+}
+
+export interface PruneSeasonDataResult {
+  prunedEpochs: number;
+  prunedBets: number;
+  prunedJackpots: number;
+  prunedRewardClaims: number;
+  prunedUserActivity: number;
+  prunedFeeFlushes: number;
+  prunedIndexerEvents: number;
+  retainedMerkleSnapshots: number;
+  preservedGlobalStats: GlobalStatsAggregate;
+}
+
+export function pruneSeasonData(options: PruneSeasonDataOptions = {}): PruneSeasonDataResult {
+  const { maxEpoch, now = Date.now(), merkleRetentionMs = SEASON_MERKLE_RETENTION_MS } = options;
+  if (maxEpoch !== undefined && !isSafePositiveInteger(maxEpoch)) {
+    throw new Error("prune maxEpoch must be a positive safe integer");
+  }
+  if (!Number.isFinite(now) || now <= 0) {
+    throw new Error("prune timestamp must be a finite positive millisecond epoch");
+  }
+  if (!Number.isFinite(merkleRetentionMs) || merkleRetentionMs <= 0) {
+    throw new Error("prune Merkle retention window must be positive");
+  }
+
+  return runInTransaction(() => {
+    ensureGlobalStatsAggregateReadyInTransaction();
+    ensureLeaderboardReadModelReadyInTransaction();
+
+    const epochClause = maxEpoch === undefined ? "" : " AND epoch <= ?";
+    const epochParams = maxEpoch === undefined ? [CURRENT_STORAGE_SCOPE] : [CURRENT_STORAGE_SCOPE, maxEpoch];
+
+    const betRowsToPrune = db.prepare(`
+      SELECT total_amount, block_number
+      FROM ${SCOPED_BETS_TABLE}
+      WHERE scope = ?${epochClause}
+    `).all(...epochParams) as Array<Record<string, unknown>>;
+
+    const epochRowsToPrune = db.prepare(`
+      SELECT resolved_block
+      FROM ${SCOPED_EPOCHS_TABLE}
+      WHERE scope = ?${epochClause}
+    `).all(...epochParams) as Array<Record<string, unknown>>;
+
+    let minRetainedBlock: number | null = null;
+    if (maxEpoch !== undefined) {
+      const retainedEpochBlockRow = db.prepare(`
+        SELECT MIN(resolved_block) AS min_block
+        FROM ${SCOPED_EPOCHS_TABLE}
+        WHERE scope = ? AND epoch > ? AND resolved_block IS NOT NULL
+      `).get(CURRENT_STORAGE_SCOPE, maxEpoch) as { min_block?: unknown } | undefined;
+      const retainedBetBlockRow = db.prepare(`
+        SELECT MIN(block_number) AS min_block
+        FROM ${SCOPED_BETS_TABLE}
+        WHERE scope = ? AND epoch > ?
+      `).get(CURRENT_STORAGE_SCOPE, maxEpoch) as { min_block?: unknown } | undefined;
+      const candidates = [retainedEpochBlockRow?.min_block, retainedBetBlockRow?.min_block]
+        .filter((value): value is number => typeof value === "number" && Number.isSafeInteger(value) && value >= 0);
+      if (candidates.length > 0) {
+        minRetainedBlock = Math.min(...candidates);
+      }
+    }
+
+    const feeFlushesWhere =
+      maxEpoch === undefined
+        ? `WHERE scope = ?`
+        : minRetainedBlock !== null
+          ? `WHERE scope = ? AND block_number < ?`
+          : null;
+    const feeFlushesParams =
+      maxEpoch === undefined
+        ? [CURRENT_STORAGE_SCOPE]
+        : minRetainedBlock !== null
+          ? [CURRENT_STORAGE_SCOPE, minRetainedBlock]
+          : [];
+
+    const feeRowsToPrune = feeFlushesWhere
+      ? (db.prepare(`
+          SELECT burn_amount
+          FROM ${SCOPED_PROTOCOL_FEE_FLUSHES_TABLE}
+          ${feeFlushesWhere}
+        `).all(...feeFlushesParams) as Array<Record<string, unknown>>)
+      : [];
+
+    const existingBaseline = getGlobalStatsArchiveBaseline();
+    const archivedVolumeDelta = betRowsToPrune.reduce(
+      (sum, row) => sum + parseGlobalStatsAmountWei(row.total_amount),
+      0n,
+    );
+    const archivedBurnDelta = feeRowsToPrune.reduce(
+      (sum, row) => sum + parseGlobalStatsAmountWei(row.burn_amount),
+      0n,
+    );
+    const archivedEpochsDelta = epochRowsToPrune.length;
+
+    writeGlobalStatsArchiveBaselineInTransaction({
+      totalVolumeWei: existingBaseline.totalVolumeWei + archivedVolumeDelta,
+      totalBurnWei: existingBaseline.totalBurnWei + archivedBurnDelta,
+      resolvedEpochs: existingBaseline.resolvedEpochs + archivedEpochsDelta,
+    });
+
+    const delBets = db.prepare(`DELETE FROM ${SCOPED_BETS_TABLE} WHERE scope = ?${epochClause}`).run(...epochParams);
+    const delEpochs = db.prepare(`DELETE FROM ${SCOPED_EPOCHS_TABLE} WHERE scope = ?${epochClause}`).run(...epochParams);
+    const delJackpots = db.prepare(`DELETE FROM ${SCOPED_JACKPOTS_TABLE} WHERE scope = ?${epochClause}`).run(...epochParams);
+    const delClaims = db.prepare(`DELETE FROM ${SCOPED_REWARD_CLAIMS_TABLE} WHERE scope = ?${epochClause}`).run(...epochParams);
+
+    const delActivity = maxEpoch === undefined
+      ? db.prepare(`DELETE FROM ${SCOPED_USER_ACTIVITY_TABLE} WHERE scope = ?`).run(CURRENT_STORAGE_SCOPE)
+      : db.prepare(`DELETE FROM ${SCOPED_USER_ACTIVITY_TABLE} WHERE scope = ? AND epoch IS NOT NULL AND epoch <= ?`).run(CURRENT_STORAGE_SCOPE, maxEpoch);
+
+    const delFlushes = feeFlushesWhere
+      ? db.prepare(`DELETE FROM ${SCOPED_PROTOCOL_FEE_FLUSHES_TABLE} ${feeFlushesWhere}`).run(...feeFlushesParams)
+      : { changes: 0 };
+
+    const delIndexerEvents =
+      maxEpoch === undefined
+        ? db.prepare(`DELETE FROM ${SCOPED_INDEXER_EVENTS_TABLE} WHERE scope = ?`).run(CURRENT_STORAGE_SCOPE)
+        : minRetainedBlock !== null
+          ? db.prepare(`DELETE FROM ${SCOPED_INDEXER_EVENTS_TABLE} WHERE scope = ? AND block_number < ?`).run(CURRENT_STORAGE_SCOPE, minRetainedBlock)
+          : { changes: 0 };
+
+    const rawHistory = getMetaJson<unknown>(SEASON_MERKLE_HISTORY_META_KEY);
+    const rawLatest = getMetaJson<unknown>(SEASON_MERKLE_META_KEY);
+    const combinedMerkle = [
+      ...(Array.isArray(rawHistory) ? rawHistory : []),
+      ...(rawLatest ? [rawLatest] : []),
+    ];
+    const retainedMerkle = pruneSeasonMerkleHistory(combinedMerkle, now, merkleRetentionMs);
+    setMetaJson(SEASON_MERKLE_HISTORY_META_KEY, retainedMerkle);
+    if (retainedMerkle.length > 0) {
+      setMetaJson(SEASON_MERKLE_META_KEY, retainedMerkle[0]);
+    } else {
+      db.prepare("DELETE FROM meta WHERE key = ?").run(scopeMetaKey(SEASON_MERKLE_META_KEY));
+    }
+
+    const preservedGlobalStats = rebuildGlobalStatsAggregateInTransaction();
+    rebuildLeaderboardReadModelInTransaction();
+    bumpPublicReadModelRevision();
+
+    const getChangesCount = (result: unknown) =>
+      Number((result as { changes?: number | bigint } | null)?.changes ?? 0);
+
+    return {
+      prunedEpochs: getChangesCount(delEpochs),
+      prunedBets: getChangesCount(delBets),
+      prunedJackpots: getChangesCount(delJackpots),
+      prunedRewardClaims: getChangesCount(delClaims),
+      prunedUserActivity: getChangesCount(delActivity),
+      prunedFeeFlushes: getChangesCount(delFlushes),
+      prunedIndexerEvents: getChangesCount(delIndexerEvents),
+      retainedMerkleSnapshots: retainedMerkle.length,
+      preservedGlobalStats,
+    };
+  }, "prune_season_data");
 }

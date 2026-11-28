@@ -86,7 +86,7 @@ export async function runPlaytestWalletPolicyTests() {
   assert.equal(timerClears, 1);
 
   const textResult = await fetchPlaytestJson({
-    url: "https://example.test/api/rebates",
+    url: "https://example.test/api/jackpots",
     timeoutMs: 1_000,
     fetchImpl: async () => new Response("not-json", { status: 503 }),
   });

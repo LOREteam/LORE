@@ -664,17 +664,27 @@ export function useRewardScanner(
         });
         return claimed;
       }
-      const fallbackResults = await publicClient.multicall({
-        contracts: epochIds.map((epochId) => ({
-          address: CONTRACT_ADDRESS,
-          abi: GAME_ABI,
-          functionName: "rewardClaimed" as const,
-          args: [BigInt(epochId), address],
-        })),
-      });
+      const [fallbackResults, nearMissResults] = await Promise.all([
+        publicClient.multicall({
+          contracts: epochIds.map((epochId) => ({
+            address: CONTRACT_ADDRESS,
+            abi: GAME_ABI,
+            functionName: "rewardClaimed" as const,
+            args: [BigInt(epochId), address],
+          })),
+        }),
+        publicClient.multicall({
+          contracts: epochIds.map((epochId) => ({
+            address: CONTRACT_ADDRESS,
+            abi: GAME_ABI,
+            functionName: "nearMissClaimed" as const,
+            args: [BigInt(epochId), address],
+          })),
+        }),
+      ]);
       const claimed = new Set<string>();
       epochIds.forEach((epochId, index) => {
-        if (fallbackResults[index]?.result === true) {
+        if (fallbackResults[index]?.result === true || nearMissResults[index]?.result === true) {
           claimed.add(epochId);
         }
       });
@@ -863,17 +873,26 @@ export function useRewardScanner(
           for (const cachedWinChunk of chunkRewardScanItems(cached.wins, REWARD_SCAN_CHUNK_SIZE_NUMBER)) {
             if (scanAbortRef.current || requestId !== requestIdRef.current) return;
             const cachedEpochIds = cachedWinChunk.map((w) => w.epoch);
-            const claimChecks = await publicClient.multicall({
-              contracts: cachedEpochIds.map((epochId) => ({
-                address: CONTRACT_ADDRESS, abi: GAME_ABI, functionName: "rewardClaimed" as const, args: [BigInt(epochId), address],
-              })),
-            });
+            const [claimChecks, nearMissChecks] = await Promise.all([
+              publicClient.multicall({
+                contracts: cachedEpochIds.map((epochId) => ({
+                  address: CONTRACT_ADDRESS, abi: GAME_ABI, functionName: "rewardClaimed" as const, args: [BigInt(epochId), address],
+                })),
+              }),
+              publicClient.multicall({
+                contracts: cachedEpochIds.map((epochId) => ({
+                  address: CONTRACT_ADDRESS, abi: GAME_ABI, functionName: "nearMissClaimed" as const, args: [BigInt(epochId), address],
+                })),
+              }),
+            ]);
             if (scanAbortRef.current || requestId !== requestIdRef.current) return;
 
             const completeClaimChecks = requireCompleteRewardScanMulticallResults(claimChecks, cachedWinChunk.length, "cached rewardClaimed");
+            const completeNearMissChecks = requireCompleteRewardScanMulticallResults(nearMissChecks, cachedWinChunk.length, "cached nearMissClaimed");
             cachedWinChunk.forEach((w, index) => {
               const claimed = requireRewardScanValue(completeClaimChecks[index]?.result, isBoolean, `cached rewardClaimed[${index}]`);
-              if (claimed !== true && isRewardClaimWindowOpen(0n, chainTimestamp)) {
+              const nearMissClaimed = requireRewardScanValue(completeNearMissChecks[index]?.result, isBoolean, `cached nearMissClaimed[${index}]`);
+              if (claimed !== true && nearMissClaimed !== true && isRewardClaimWindowOpen(0n, chainTimestamp)) {
                 wins.push(w);
               }
             });

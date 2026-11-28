@@ -11,9 +11,9 @@ function shortenAddr(addr: string) {
 }
 
 function jackpotLabel(kind: RecentWin["jackpotKind"]) {
-  if (kind === "daily-weekly") return "Daily + Weekly";
-  if (kind === "daily") return "Daily";
-  if (kind === "weekly") return "Weekly";
+  if (kind === "daily-weekly") return "S+G";
+  if (kind === "daily") return "Surge (2h)";
+  if (kind === "weekly") return "Grand (72h)";
   return null;
 }
 
@@ -86,7 +86,7 @@ function WinItem({ w }: { w: RecentWin }) {
       <span className="hidden w-[4.2rem] shrink-0 font-mono text-[9px] font-semibold text-slate-400 sm:inline">{userLabel}</span>
       {jackpot && (
         <span className="shrink-0 rounded-full border border-amber-300/24 bg-amber-300/12 px-1 py-0.5 text-[7px] font-black uppercase tracking-[0.09em] text-amber-200">
-          {jackpot === "Daily + Weekly" ? "D+W" : jackpot}
+          {jackpot}
         </span>
       )}
     </span>

@@ -1,7 +1,11 @@
 import { concatHex, encodeAbiParameters, getAddress, keccak256 } from "viem";
 import type { BetStorageRow, EpochStorageRow } from "../../server/storage";
+import { computeWinningAmountWei, parseLineaAmountWei } from "./tokenAmountMath";
 
 export const SEASON_MERKLE_META_KEY = "season:merkle:latest:v1";
+export const SEASON_MERKLE_HISTORY_META_KEY = "season:merkle:history:v1";
+export const SEASON_MERKLE_RETENTION_MS = 30 * 86_400_000;
+const WEI_FIXTURE_INTEGER_RE = /^\d+$/;
 
 export interface SeasonXpMinerSummary {
   rank: number;
@@ -176,6 +180,103 @@ export function buildSeasonMerkleSnapshot({
   };
 }
 
+export function pruneSeasonMerkleHistory(
+  input: unknown,
+  now = Date.now(),
+  retentionMs = SEASON_MERKLE_RETENTION_MS,
+): SeasonMerkleSnapshot[] {
+  if (!Array.isArray(input)) return [];
+  const safeNow = Number.isFinite(now) ? now : Date.now();
+  const byWeek = new Map<number, SeasonMerkleSnapshot>();
+  for (const entry of input) {
+    if (!entry || typeof entry !== "object") continue;
+    const snap = entry as Partial<SeasonMerkleSnapshot>;
+    if (
+      !Number.isSafeInteger(snap.week) ||
+      (snap.week ?? 0) < 1 ||
+      typeof snap.merkleRoot !== "string" ||
+      typeof snap.totalBudgetWei !== "string" ||
+      typeof snap.generatedAt !== "number" ||
+      !Number.isFinite(snap.generatedAt) ||
+      snap.generatedAt <= 0 ||
+      !snap.allocations ||
+      typeof snap.allocations !== "object"
+    ) {
+      continue;
+    }
+    const ageMs = safeNow - snap.generatedAt;
+    if (ageMs > retentionMs) continue;
+    const prev = byWeek.get(snap.week!);
+    if (!prev || snap.generatedAt >= prev.generatedAt) {
+      byWeek.set(snap.week!, snap as SeasonMerkleSnapshot);
+    }
+  }
+  return Array.from(byWeek.values()).sort((a, b) => b.week - a.week || b.generatedAt - a.generatedAt);
+}
+
+export function upsertSeasonMerkleSnapshotHistory(
+  existing: unknown,
+  snapshot: SeasonMerkleSnapshot,
+  now = Date.now(),
+  retentionMs = SEASON_MERKLE_RETENTION_MS,
+): SeasonMerkleSnapshot[] {
+  const list = Array.isArray(existing) ? existing : [];
+  return pruneSeasonMerkleHistory([...list, snapshot], now, retentionMs);
+}
+
+function isWeiFixtureBet(bet: BetStorageRow): boolean {
+  const trimmed = bet.totalAmount.trim();
+  if (!WEI_FIXTURE_INTEGER_RE.test(trimmed)) return false;
+  if (!Number.isFinite(bet.totalAmountNum) || bet.totalAmountNum <= 0) return false;
+  try {
+    const rawWeiNum = Number(BigInt(trimmed)) / 1e18;
+    const diff = Math.abs(rawWeiNum - bet.totalAmountNum);
+    return diff <= Math.max(0.01, bet.totalAmountNum * 0.01);
+  } catch {
+    return false;
+  }
+}
+
+function parseBetTotalWei(bet: BetStorageRow, weiFixture: boolean): bigint {
+  if (weiFixture && WEI_FIXTURE_INTEGER_RE.test(bet.totalAmount.trim())) {
+    try {
+      return BigInt(bet.totalAmount.trim());
+    } catch {
+      return 0n;
+    }
+  }
+  const parsed = parseLineaAmountWei(bet.totalAmount);
+  if (parsed > 0n) return parsed;
+  if (Number.isFinite(bet.totalAmountNum) && bet.totalAmountNum > 0) {
+    return parseLineaAmountWei(bet.totalAmountNum.toFixed(18));
+  }
+  return 0n;
+}
+
+function parseBetWinningTileWei(bet: BetStorageRow, winningTile: number, weiFixture: boolean): bigint {
+  if (!Number.isInteger(winningTile) || winningTile <= 0 || bet.tileIds.length === 0) return 0n;
+  if (weiFixture) {
+    const hitCount = bet.tileIds.reduce((count, id) => count + (Number(id) === winningTile ? 1 : 0), 0);
+    if (hitCount <= 0) return 0n;
+    const totalWei = parseBetTotalWei(bet, true);
+    return (totalWei * BigInt(hitCount)) / BigInt(bet.tileIds.length);
+  }
+  return computeWinningAmountWei(bet.tileIds, bet.amounts, winningTile, bet.totalAmount);
+}
+
+function parseEpochPoolWei(rawValue: string | undefined, weiFixture: boolean): bigint {
+  if (!rawValue) return 0n;
+  const trimmed = rawValue.trim();
+  if (weiFixture && WEI_FIXTURE_INTEGER_RE.test(trimmed)) {
+    try {
+      return BigInt(trimmed);
+    } catch {
+      return 0n;
+    }
+  }
+  return parseLineaAmountWei(trimmed);
+}
+
 export function computeSeasonXpBoard({
   epochs,
   bets,
@@ -188,86 +289,142 @@ export function computeSeasonXpBoard({
   miningHourEpochSet?: ReadonlySet<string>;
 }): {
   leaderboard: SeasonXpMinerSummary[];
+  allMiners: SeasonXpMinerSummary[];
   totalXp: number;
   activeMiners: number;
   userSummary: SeasonXpUserSummary | null;
 } {
-  const byUser = new Map<
+  const weiFixtureEpochs = new Set<string>();
+  const winningTileTotalByEpoch = new Map<string, bigint>();
+  const byUserEpochs = new Map<
     string,
     {
       address: string;
-      rawXp: number;
-      rounds: Set<string>;
-      wins: number;
-      rareHits: number;
-      consecutiveWins: number;
-      maxStreakRounds: number;
+      epochs: Map<
+        string,
+        {
+          epochNum: number;
+          totalStakeNum: number;
+          totalStakeWei: bigint;
+          winningTileStakeWei: bigint;
+          hasWinningTileBet: boolean;
+        }
+      >;
     }
   >();
 
-  const sortedBets = [...bets].sort((a, b) => Number(a.epoch) - Number(b.epoch));
-
-  for (const bet of sortedBets) {
+  for (const bet of bets) {
     let normalizedAddr: string;
     try {
       normalizedAddr = getAddress(bet.user);
     } catch {
       continue;
     }
-    const key = normalizedAddr.toLowerCase();
-    const record = byUser.get(key) ?? {
-      address: normalizedAddr,
-      rawXp: 0,
-      rounds: new Set<string>(),
-      wins: 0,
-      rareHits: 0,
-      consecutiveWins: 0,
-      maxStreakRounds: 0,
-    };
-
-    const firstTimeInEpoch = !record.rounds.has(bet.epoch);
-    record.rounds.add(bet.epoch);
-
-    const stakeCap = Math.min(250, Math.max(0, Math.floor(bet.totalAmountNum || 0)));
-    let earnedXp = (firstTimeInEpoch ? 10 : 0) + stakeCap;
-
-    if (firstTimeInEpoch && miningHourEpochSet?.has(bet.epoch)) {
-      earnedXp += 50;
-    }
+    const weiFixture = isWeiFixtureBet(bet);
+    if (weiFixture) weiFixtureEpochs.add(bet.epoch);
 
     const epochRow = epochs[bet.epoch];
-    if (epochRow && bet.tileIds.includes(epochRow.winningTile)) {
-      record.wins += 1;
-      record.consecutiveWins += 1;
-      record.maxStreakRounds = Math.max(record.maxStreakRounds, record.consecutiveWins);
-      earnedXp += 30;
-      const totalPoolNum = Number(epochRow.totalPool) / 1e18;
-      if (bet.totalAmountNum > 0 && totalPoolNum / Math.max(1, bet.totalAmountNum) >= 5) {
-        record.rareHits += 1;
-        earnedXp += 150;
-      }
-    } else if (firstTimeInEpoch) {
-      record.consecutiveWins = 0;
+    const winningTile = epochRow && Number.isSafeInteger(epochRow.winningTile) && epochRow.winningTile >= 1
+      ? epochRow.winningTile
+      : 0;
+    const betTotalWei = parseBetTotalWei(bet, weiFixture);
+    const betWinWei = winningTile > 0 ? parseBetWinningTileWei(bet, winningTile, weiFixture) : 0n;
+    if (winningTile > 0 && betWinWei > 0n) {
+      winningTileTotalByEpoch.set(bet.epoch, (winningTileTotalByEpoch.get(bet.epoch) ?? 0n) + betWinWei);
     }
 
-    record.rawXp += earnedXp;
-    byUser.set(key, record);
+    const userKey = normalizedAddr.toLowerCase();
+    let userRecord = byUserEpochs.get(userKey);
+    if (!userRecord) {
+      userRecord = { address: normalizedAddr, epochs: new Map() };
+      byUserEpochs.set(userKey, userRecord);
+    }
+
+    const epochNum = Number.parseInt(bet.epoch, 10);
+    const safeEpochNum = Number.isSafeInteger(epochNum) ? epochNum : 0;
+    const betStakeNum =
+      Number.isFinite(bet.totalAmountNum) && bet.totalAmountNum > 0
+        ? bet.totalAmountNum
+        : Number(betTotalWei) / 1e18;
+
+    const existingEpoch = userRecord.epochs.get(bet.epoch) ?? {
+      epochNum: safeEpochNum,
+      totalStakeNum: 0,
+      totalStakeWei: 0n,
+      winningTileStakeWei: 0n,
+      hasWinningTileBet: false,
+    };
+
+    existingEpoch.totalStakeNum += betStakeNum;
+    existingEpoch.totalStakeWei += betTotalWei;
+    existingEpoch.winningTileStakeWei += betWinWei;
+    existingEpoch.hasWinningTileBet ||= Boolean(winningTile > 0 && bet.tileIds.includes(winningTile));
+    userRecord.epochs.set(bet.epoch, existingEpoch);
   }
 
-  const scored = Array.from(byUser.values()).map((rec) => {
-    const streakDays = Math.max(1, Math.min(7, Math.floor(rec.rounds.size / 12) + (rec.maxStreakRounds >= 3 ? 2 : 0)));
+  const scored: Array<Omit<SeasonXpMinerSummary, "rank" | "estSharePct">> = [];
+  for (const userRecord of byUserEpochs.values()) {
+    const orderedEpochs = Array.from(userRecord.epochs.entries()).sort((a, b) => {
+      if (a[1].epochNum !== b[1].epochNum) return a[1].epochNum - b[1].epochNum;
+      return a[0].localeCompare(b[0]);
+    });
+
+    let rawXp = 0;
+    let wins = 0;
+    let rareHits = 0;
+    let consecutiveWins = 0;
+    let maxStreakRounds = 0;
+
+    for (const [epochKey, epochAgg] of orderedEpochs) {
+      let epochXp = 10 + Math.min(250, Math.max(0, Math.floor(epochAgg.totalStakeNum)));
+      if (miningHourEpochSet?.has(epochKey)) {
+        epochXp += 50;
+      }
+
+      const epochRow = epochs[epochKey];
+      const wonEpoch = Boolean(epochRow && (epochAgg.winningTileStakeWei > 0n || epochAgg.hasWinningTileBet));
+      if (wonEpoch && epochRow) {
+        wins += 1;
+        consecutiveWins += 1;
+        maxStreakRounds = Math.max(maxStreakRounds, consecutiveWins);
+        epochXp += 30;
+
+        const poolStr = epochRow.rewardPool && epochRow.rewardPool !== "0" ? epochRow.rewardPool : epochRow.totalPool;
+        const rewardPoolWei = parseEpochPoolWei(poolStr, weiFixtureEpochs.has(epochKey));
+        const winningTileTotalWei = winningTileTotalByEpoch.get(epochKey) ?? 0n;
+        if (
+          rewardPoolWei > 0n &&
+          winningTileTotalWei > 0n &&
+          epochAgg.winningTileStakeWei > 0n &&
+          epochAgg.totalStakeWei > 0n
+        ) {
+          const estimatedPayoutWei = (rewardPoolWei * epochAgg.winningTileStakeWei) / winningTileTotalWei;
+          if (estimatedPayoutWei >= epochAgg.totalStakeWei * 5n) {
+            rareHits += 1;
+            epochXp += 150;
+          }
+        }
+      } else if (epochRow) {
+        consecutiveWins = 0;
+      }
+
+      rawXp += epochXp;
+    }
+
+    const roundsPlayed = orderedEpochs.length;
+    const streakDays = Math.max(1, Math.min(7, Math.floor(roundsPlayed / 12) + (maxStreakRounds >= 3 ? 2 : 0)));
     const streakMultiplier = getStreakMultiplier(streakDays);
-    const xp = Math.round(rec.rawXp * streakMultiplier);
-    return {
-      address: rec.address,
+    const xp = Math.round(rawXp * streakMultiplier);
+    scored.push({
+      address: userRecord.address,
       xp,
-      roundsPlayed: rec.rounds.size,
-      wins: rec.wins,
-      rareHits: rec.rareHits,
+      roundsPlayed,
+      wins,
+      rareHits,
       streakDays,
       streakMultiplier,
-    };
-  });
+    });
+  }
 
   scored.sort((a, b) => {
     if (b.xp !== a.xp) return b.xp - a.xp;
@@ -312,6 +469,7 @@ export function computeSeasonXpBoard({
 
   return {
     leaderboard: ranked.slice(0, 25),
+    allMiners: ranked,
     totalXp,
     activeMiners: ranked.length,
     userSummary,

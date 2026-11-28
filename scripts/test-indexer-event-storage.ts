@@ -729,23 +729,25 @@ async function main() {
   const claimTxHash = `0x${"11".repeat(32)}`;
   const claimReplayTxHash = `0x${"12".repeat(32)}`;
   upsertRewardClaims([
-    { id: "claim-current", epoch: "8", user, reward: "1", rewardNum: 1, txHash: claimTxHash, blockNumber: "15" },
+    { id: "claim-current", epoch: "8", user, reward: "1", rewardNum: 1, winAmount: "0.75", nearMissAmount: "0.25", txHash: claimTxHash, blockNumber: "15" },
   ]);
   upsertRewardClaims([
-    { id: "claim-current", epoch: "8", user: user.toUpperCase(), reward: "2", rewardNum: 2, txHash: claimReplayTxHash, blockNumber: "16" },
+    { id: "claim-current", epoch: "8", user: user.toUpperCase(), reward: "2", rewardNum: 2, winAmount: "1.5", nearMissAmount: "0.5", txHash: claimReplayTxHash, blockNumber: "16" },
   ]);
   const replayedRewardClaimRows = db.prepare(`
-    SELECT COUNT(*) AS count, MAX(block_number) AS blockNumber, MAX(tx_hash) AS txHash, MAX(reward) AS reward
+    SELECT COUNT(*) AS count, MAX(block_number) AS blockNumber, MAX(tx_hash) AS txHash, MAX(reward) AS reward, MAX(win_amount) AS winAmount, MAX(near_miss_amount) AS nearMissAmount
     FROM scoped_reward_claims
     WHERE id = ?
-  `).get("claim-current") as { count: number; blockNumber: number; txHash: string; reward: string };
+  `).get("claim-current") as { count: number; blockNumber: number; txHash: string; reward: string; winAmount: string; nearMissAmount: string };
   assert.equal(replayedRewardClaimRows.count, 1, "re-indexing the same reward claim id must not grow rows");
   assert.equal(replayedRewardClaimRows.blockNumber, 16, "reward claim replay must update block metadata");
   assert.equal(replayedRewardClaimRows.txHash, claimReplayTxHash, "reward claim replay must update tx hash metadata");
   assert.equal(replayedRewardClaimRows.reward, "2", "reward claim replay must update the normalized reward amount");
+  assert.equal(replayedRewardClaimRows.winAmount, "1.5", "reward claim replay must persist separated winAmount");
+  assert.equal(replayedRewardClaimRows.nearMissAmount, "0.5", "reward claim replay must persist separated nearMissAmount");
   const claimStaleReplayTxHash = `0x${"13".repeat(32)}`;
   upsertRewardClaims([
-    { id: "claim-current", epoch: "8", user, reward: "0.5", rewardNum: 0.5, txHash: claimStaleReplayTxHash, blockNumber: "15" },
+    { id: "claim-current", epoch: "8", user, reward: "0.5", rewardNum: 0.5, winAmount: "0.5", nearMissAmount: "0", txHash: claimStaleReplayTxHash, blockNumber: "15" },
   ]);
   const staleReplayedRewardClaimRows = db.prepare(`
     SELECT COUNT(*) AS count, block_number AS blockNumber, tx_hash AS txHash, reward
@@ -789,6 +791,10 @@ async function main() {
   assert.equal(recentRewardClaims.length, 1, "recent reward claim reads must ignore foreign contract and chain scopes");
   assert.equal(allRewardClaims.length, 1, "all reward claim reads must ignore foreign contract and chain scopes");
   assert.equal(allRewardClaims[0]?.id, "claim-current", "current-scope reward claim must remain readable");
+  assert.equal(allRewardClaims[0]?.winAmount, "1.5", "all reward claim reads must return winAmount");
+  assert.equal(allRewardClaims[0]?.nearMissAmount, "0.5", "all reward claim reads must return nearMissAmount");
+  assert.equal(recentRewardClaims[0]?.winAmount, "1.5", "recent reward claim reads must return winAmount");
+  assert.equal(recentRewardClaims[0]?.nearMissAmount, "0.5", "recent reward claim reads must return nearMissAmount");
   assert.equal(allRewardClaims[0]?.blockNumber, "16", "reward claim reads must prefer the latest replay metadata");
   assert.equal(allRewardClaims[0]?.user, user, "reward claim reads must normalize wallet addresses consistently");
   upsertProtocolFeeFlushes([
@@ -918,7 +924,6 @@ async function main() {
       idempotentProtocolFeeUpsert: true,
       normalizedEventIdRequiresTxLog: true,
       batchClaimKindParity: true,
-      singleRebateClaimParity: true,
       dustSettlementKindParity: true,
       partialRpcLogFallback: true,
       malformedPayloadFallback: true,

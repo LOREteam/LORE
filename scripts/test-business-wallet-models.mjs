@@ -23,7 +23,11 @@ function runWalletTransferExecutableProbe() {
 import { mock } from "node:test";
 
 const root = new URL("./", import.meta.url);
-const unwrap = (namespace) => namespace.default ?? namespace;
+const unwrap = (namespace) => (
+  namespace.default && typeof namespace.default === "object"
+    ? { ...namespace.default, ...namespace }
+    : (namespace.default ?? namespace)
+);
 const ReactModule = await import("react");
 const React = ReactModule.default ?? ReactModule;
 const { renderToStaticMarkup } = await import("react-dom/server");
@@ -81,7 +85,7 @@ mock.module("wagmi", {
   namedExports: { usePublicClient: () => publicClient },
 });
 const walletTransfers = unwrap(await import(
-  new URL("./app/hooks/useWalletTransfers.ts?wallet-model-executable-probe", root)
+  new URL("./app/hooks/useWalletTransfers.ts", root)
 ));
 const stored = new Map();
 let storageWriteCalls = 0;
@@ -247,7 +251,11 @@ function runWalletHookRuntimeExecutableProbe() {
 import { mock } from "node:test";
 
 const root = new URL("./", import.meta.url);
-const unwrap = (namespace) => namespace.default ?? namespace;
+const unwrap = (namespace) => (
+  namespace.default && typeof namespace.default === "object"
+    ? { ...namespace.default, ...namespace }
+    : (namespace.default ?? namespace)
+);
 let activeCapture = null;
 
 function useState(initial) {
@@ -344,13 +352,13 @@ mock.module("wagmi", {
 });
 
 const walletTransfers = unwrap(await import(
-  new URL("./app/hooks/useWalletTransfers.ts?wallet-model-runtime-probe", root)
+  new URL("./app/hooks/useWalletTransfers.ts", root)
 ));
 const pageWalletOverview = unwrap(await import(
-  new URL("./app/hooks/usePageWalletOverview.ts?wallet-model-runtime-probe", root)
+  new URL("./app/hooks/usePageWalletOverview.ts", root)
 ));
 const gameDerivedState = unwrap(await import(
-  new URL("./app/hooks/useGameDerivedState.ts?wallet-model-runtime-probe", root)
+  new URL("./app/hooks/useGameDerivedState.ts", root)
 ));
 const storage = new Map();
 let fetchCalls = 0;
@@ -1487,7 +1495,7 @@ export async function runWalletModelTests() {
   assert.equal(pageWalletOverview.normalizePageWalletAddress(null), null);
   assert.equal(
     pageWalletOverview.getPrivyBalanceCacheKey("0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96045"),
-    `lore:privy-balances:v1:59141:0xf38f9bfafbf03eb6ae9ba35e905d6d947de98fba:0xd8da6bf26964af9d7eed9e03e53415d37aa96045`,
+    `lore:privy-balances:v1:59141:${appConstants.CONTRACT_ADDRESS.toLowerCase()}:0xd8da6bf26964af9d7eed9e03e53415d37aa96045`,
   );
   assert.equal(pageWalletOverview.getPrivyBalanceCacheKey("0xabc"), null);
   {

@@ -12,10 +12,10 @@ Final proof manifests: docs/signoff-proof.json, docs/host-proof.json, docs/index
 
 ### 1. Contract / funds safety
 
-- [ ] Final redacted env snapshot passes with `npm.cmd run proof:mainnet -- --strict --out=docs/mainnet-env-proof.log`, including Linea mainnet chain IDs and the V10 protected bets flag.
+- [ ] Final redacted env snapshot passes with `npm.cmd run proof:mainnet -- --strict --out=docs/mainnet-env-proof.log`, including Linea mainnet chain IDs and the epoch-bound bets flag.
 - [ ] Final redacted `proof:mainnet` and `proof:chain` outputs are saved with `npm.cmd run proof:mainnet -- --strict --out=docs/mainnet-env-proof.log` and `npm.cmd run proof:chain -- --strict --out=docs/chain-proof-snapshot.json` for sign-off collection.
 - [ ] Sign-off collector runs with `npm.cmd run proof:signoff:collect -- --epochs=<count> --user=<wallet> --env-log=docs/mainnet-env-proof.log --chain-log=docs/chain-proof-snapshot.json --randomness-decision=accepted-risk --randomness-risk-accepted=true --randomness-operator=<operator-or-signer> --randomness-signed-at=<ISO-UTC> --randomness-evidence=<artifact-or-link> --out=docs/signoff-proof.draft.json`.
-- [ ] Final strict signoff passes with `npm.cmd run proof:signoff -- --strict`; env includes `contractEnv.protectedBetsRequired=true`, owner, randomness, and chain comparison evidence contains concrete paths, links, commands, artifacts, addresses, or tx hashes, and every local artifact reference points to an existing saved artifact.
+- [ ] Final strict signoff passes with `npm.cmd run proof:signoff -- --strict`; env includes `contractEnv.epochBoundBetsRequired=true`, owner, randomness, and chain comparison evidence contains concrete paths, links, commands, artifacts, addresses, or tx hashes, and every local artifact reference points to an existing saved artifact.
 - [ ] Owner is verified as Safe/multisig or explicitly approved governance path.
 - [ ] Randomness model has explicit operator sign-off that accepts the current non-VRF, non-commit-reveal model for launch; this is not a requirement to redesign randomness before mainnet.
 - [ ] Jackpot, Safety Pool, rewards, rebates, deposits, and resolve are checked against direct chain reads.

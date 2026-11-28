@@ -90,6 +90,6 @@ export function runRuntimePollingTests() {
   assert.match(liveStreamSource, /event: live-state/, "live-stream route must emit live-state events");
 
   const botSource = readFileSync("bot.ts", "utf8");
-  assert.match(botSource, /KEEPER_GRACE_SECONDS \?\? "0"/, "keeper grace delay must default to 0s");
+  assert.match(botSource, /KEEPER_GRACE_SECONDS \?\? "12"/, "keeper grace delay must default to 12s fallback");
   assert.match(botSource, /nextLoopDelayMs = 400/, "keeper loop must accelerate near epoch endTime");
 }

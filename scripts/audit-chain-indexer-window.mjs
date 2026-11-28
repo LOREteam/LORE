@@ -37,7 +37,7 @@ const require = createRequire(import.meta.url);
 const {
   GAME_ABI: ACCOUNTING_ABI,
   GAME_EVENTS_ABI: EVENTS_ABI,
-} = require("../config/generated/lineaOreV10Abi.ts");
+} = require("../config/generated/lineaOreV11Abi.ts");
 
 const network = (process.env.LINEA_NETWORK || process.env.NEXT_PUBLIC_LINEA_NETWORK || "sepolia").toLowerCase() === "mainnet"
   ? "mainnet"
@@ -176,19 +176,9 @@ const metadataIdsByCategory = Object.fromEntries(CHAIN_AUDIT_METADATA_CATEGORIES
 
 const seen = {
   bets: new Set(), epochs: new Set(), jackpots: new Set(), rewards: new Set(),
-  batchClaims: new Set(), resolverRewards: new Set(), dustSettlements: new Set(), fees: new Set(), rebates: 0,
+  batchClaims: new Set(), resolverRewards: new Set(), dustSettlements: new Set(), fees: new Set(),
 };
-const rebateBatchClaimTxs = new Set();
 const accountingEvents = [];
-for (const log of logs) {
-  try {
-    const decoded = decodeEventLog({ abi: EVENTS_ABI, data: log.data, topics: log.topics, strict: false });
-    if (decoded.eventName === "RebateBatchClaimed") {
-  const normalizedHash = normalizeChainAuditTransactionHash(log);
-      if (normalizedHash) rebateBatchClaimTxs.add(normalizedHash);
-    }
-  } catch { /* unrelated contract event */ }
-}
 
 for (const log of logs) {
   let decoded;
@@ -198,7 +188,7 @@ for (const log of logs) {
   const inEpochWindow = epoch !== null && epoch >= startEpoch && epoch <= endEpoch;
   const id = buildChainAuditEventId(log);
 
-  if (["BetPlaced", "BatchBetsPlaced", "BatchBetsSameAmountPlaced", "BatchBetsBitmapPlaced"].includes(decoded.eventName) && inEpochWindow) {
+  if (["BetPlaced", "BatchBetPlaced", "BatchBetsPlaced", "BatchBetsSameAmountPlaced", "BatchBetsBitmapPlaced"].includes(decoded.eventName) && inEpochWindow) {
       const key = buildChainAuditBetEventKey(epoch, log);
     if (!key) {
       addMismatch("bet", `epoch ${epoch} malformed transaction identity`);
@@ -249,15 +239,12 @@ for (const log of logs) {
     const row = dbRewards.get(id);
     if (!row) addMismatch("reward", `epoch ${epoch} missing index row`);
     else if (parseStoredWei(row.reward) !== args.reward) addMismatch("reward", `epoch ${epoch} amount mismatch`);
-  } else if (["RewardBatchClaimed", "RebateClaimed", "RebateBatchClaimed"].includes(decoded.eventName)) {
-    const normalizedHash = normalizeChainAuditTransactionHash(log);
-    if (decoded.eventName === "RebateClaimed" && normalizedHash && rebateBatchClaimTxs.has(normalizedHash)) continue;
+  } else if (decoded.eventName === "RewardBatchClaimed") {
     if (!id) {
       addMismatch("claim", `${decoded.eventName} malformed transaction identity`);
       continue;
     }
     seen.batchClaims.add(id);
-    if (decoded.eventName.startsWith("Rebate")) seen.rebates += 1;
     if (!batchClaims[id]) addMismatch("claim", `${decoded.eventName} missing index metadata`);
   } else if (decoded.eventName === "ResolverRewardAccrued" && inEpochWindow) {
     if (!id) {
@@ -281,7 +268,7 @@ for (const log of logs) {
     }
     seen.dustSettlements.add(id);
     const row = dustSettlements[id];
-    const expectedKind = decoded.eventName === "RewardDustSettled" ? "reward" : "rebate";
+    const expectedKind = "reward";
     if (!row) addMismatch("dust-settlement", `${decoded.eventName} missing index metadata`);
     else if (
       row.kind !== expectedKind ||

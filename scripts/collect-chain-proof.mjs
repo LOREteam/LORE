@@ -12,7 +12,6 @@ import {
 
 const require = createRequire(import.meta.url);
 const { LINEA_ORE_V11_ABI: V11_READ_ABI } = require("../config/generated/lineaOreV11Abi.ts");
-const { LINEA_ORE_V10_ABI: V10_READ_ABI } = require("../config/generated/lineaOreV10Abi.ts");
 
 const strict = process.argv.includes("--strict") || process.env.PROOF_STRICT === "1";
 const summaryOnly = process.argv.includes("--summary-only");
@@ -227,15 +226,9 @@ if (summaryOnly) {
     }
     if (!bytecode || bytecode === "0x") issues.push("contract bytecode is empty at configured address");
 
-    let isV11 = true;
-    let token;
-    try {
-      token = await read(client, contractAddress, "lineaToken", [], V11_READ_ABI);
-    } catch {
-      isV11 = false;
-      token = await read(client, contractAddress, "token", [], V10_READ_ABI);
-    }
-    const activeAbi = isV11 ? V11_READ_ABI : V10_READ_ABI;
+    const isV11 = true;
+    const token = await read(client, contractAddress, "lineaToken", [], V11_READ_ABI);
+    const activeAbi = V11_READ_ABI;
 
     const [
       owner,
@@ -249,8 +242,7 @@ if (summaryOnly) {
       accruedOwnerOrTreasuryFees,
       accruedBurnOrXpFees,
       jackpotMeta,
-    ] = isV11
-      ? await Promise.all([
+    ] = await Promise.all([
           read(client, contractAddress, "owner", [], V11_READ_ABI),
           read(client, contractAddress, "currentEpoch", [], V11_READ_ABI),
           read(client, contractAddress, "epochDuration", [], V11_READ_ABI),
@@ -265,19 +257,6 @@ if (summaryOnly) {
             read(client, contractAddress, "surgeWindowStart", [], V11_READ_ABI),
             read(client, contractAddress, "grandWindowStart", [], V11_READ_ABI),
           ]),
-        ])
-      : await Promise.all([
-          read(client, contractAddress, "owner", [], V10_READ_ABI),
-          read(client, contractAddress, "currentEpoch", [], V10_READ_ABI),
-          read(client, contractAddress, "epochDuration", [], V10_READ_ABI),
-          read(client, contractAddress, "epochStartTime", [], V10_READ_ABI),
-          read(client, contractAddress, "feeRecipient", [], V10_READ_ABI),
-          read(client, contractAddress, "rolloverPool", [], V10_READ_ABI),
-          read(client, contractAddress, "dailyJackpotPool", [], V10_READ_ABI),
-          read(client, contractAddress, "weeklyJackpotPool", [], V10_READ_ABI),
-          read(client, contractAddress, "accruedOwnerFees", [], V10_READ_ABI),
-          read(client, contractAddress, "accruedBurnFees", [], V10_READ_ABI),
-          read(client, contractAddress, "getJackpotInfo", [], V10_READ_ABI),
         ]);
 
     if (configuredToken && isRealAddress(configuredToken) && token.toLowerCase() !== configuredToken.toLowerCase()) {
@@ -394,13 +373,7 @@ if (summaryOnly) {
       const [rawEpoch, tileData, legacyExtras] = await Promise.all([
         read(client, contractAddress, "epochs", [epoch], activeAbi),
         read(client, contractAddress, "getTileData", [epoch], activeAbi),
-        isV11
-          ? Promise.resolve([0n, 0n, 0n])
-          : Promise.all([
-              read(client, contractAddress, "epochRebatePool", [epoch], V10_READ_ABI),
-              read(client, contractAddress, "epochRewardClaimed", [epoch], V10_READ_ABI),
-              read(client, contractAddress, "epochResolvedAt", [epoch], V10_READ_ABI),
-            ]),
+        Promise.resolve([0n, 0n, 0n]),
       ]);
       const { totalPool, rewardPool, nearMissOrRebatePool, winningTileRaw, resolved } = unpackEpoch(rawEpoch);
       const [legacyRebatePool, rewardClaimedTotal, resolvedAt] = legacyExtras;
@@ -453,20 +426,12 @@ if (summaryOnly) {
         const userRows = [];
         const pendingResolverRewards = await read(client, contractAddress, "pendingResolverRewards", [userAddress], activeAbi);
         for (const epoch of epochs) {
-          const [rawEpoch, tileData, rebateOrNearMiss, bets, rewardClaimed] = isV11
-            ? await Promise.all([
+          const [rawEpoch, tileData, rebateOrNearMiss, bets, rewardClaimed] = await Promise.all([
                 read(client, contractAddress, "epochs", [epoch], V11_READ_ABI),
                 read(client, contractAddress, "getTileData", [epoch], V11_READ_ABI),
                 read(client, contractAddress, "nearMissClaimed", [epoch, userAddress], V11_READ_ABI),
                 read(client, contractAddress, "getUserBets", [epoch, userAddress], V11_READ_ABI),
                 read(client, contractAddress, "rewardClaimed", [epoch, userAddress], V11_READ_ABI),
-              ])
-            : await Promise.all([
-                read(client, contractAddress, "epochs", [epoch], V10_READ_ABI),
-                read(client, contractAddress, "getTileData", [epoch], V10_READ_ABI),
-                read(client, contractAddress, "getRebateInfo", [epoch, userAddress], V10_READ_ABI),
-                read(client, contractAddress, "getUserBetsAll", [epoch, userAddress], V10_READ_ABI),
-                read(client, contractAddress, "hasClaimed", [userAddress, epoch], V10_READ_ABI),
               ]);
           const { rewardPool, winningTileRaw, resolved } = unpackEpoch(rawEpoch);
           const winningTile = parseChainTileId(winningTileRaw, Math.min(bets.length, tileData[0].length));

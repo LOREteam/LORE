@@ -2,14 +2,17 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 
 function runProbe(flag) {
+  const env = {
+    ...process.env,
+    NO_UPDATE_NOTIFIER: "1",
+    NPM_CONFIG_UPDATE_NOTIFIER: "false",
+    PRELAUNCH_CHECK_TIMEOUT_MS: "1000",
+  };
+  delete env.npm_execpath;
+  delete env.npm_node_execpath;
   return spawnSync(process.execPath, ["scripts/report-prelaunch-status.mjs", flag], {
     cwd: process.cwd(),
-    env: {
-      ...process.env,
-      NO_UPDATE_NOTIFIER: "1",
-      NPM_CONFIG_UPDATE_NOTIFIER: "false",
-      PRELAUNCH_CHECK_TIMEOUT_MS: "1000",
-    },
+    env,
     encoding: "utf8",
     timeout: 15_000,
   });
@@ -25,7 +28,7 @@ export function runPrelaunchStatusBehaviorTests() {
   assert.equal(String(behavior.stderr), "", "behavior self-test must not emit stderr");
   assert.deepEqual(JSON.parse(String(behavior.stdout).trim()), {
     status: "pass",
-    summaryVectors: 25,
+    summaryVectors: 24,
     streamedRows: 3,
     faultMutantsRejected: 6,
     networkRequests: 0,
@@ -45,7 +48,7 @@ export function runPrelaunchStatusBehaviorTests() {
   assert.ok(manifestSummary.checks >= 60);
   assert.deepEqual(manifestSummary.externalSequence, [
     "proof:testnet:canary:strict:summary",
-    "proof:testnet:canary:v10:summary",
+    "proof:testnet:canary:matrix:summary",
     "db:backup:summary",
   ]);
 }
