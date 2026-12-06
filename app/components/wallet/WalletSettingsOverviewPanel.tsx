@@ -84,10 +84,10 @@ export function WalletSettingsOverviewPanel({
             </span>
           )}
           <div className="flex items-baseline justify-between gap-2 mb-1">
-            <span className="text-[11px] text-slate-300 font-semibold uppercase tracking-wider">Vault & Rewards</span>
-            <span className="text-[10px] text-slate-400">Vault + pending payouts</span>
+            <span className="text-xs text-slate-300 font-semibold uppercase tracking-wider">Vault & Rewards</span>
+            <span className="text-xs text-slate-400">Vault + pending payouts</span>
           </div>
-          <p className="text-[11px] text-slate-400 leading-relaxed mb-2">
+          <p className="text-xs text-slate-400 leading-relaxed mb-2">
             Includes Vault deposits, Batch refunds, resolver fees, and unsettled round/Batch payouts. Claiming settles pending payouts and withdraws the full Vault balance to your wallet.
           </p>
           <div className="space-y-2">
@@ -95,12 +95,12 @@ export function WalletSettingsOverviewPanel({
               <div className="rounded-lg border border-white/6 bg-black/15 px-3 py-2">
                 <div className="flex items-center justify-between gap-3">
                   <div className="min-w-0">
-                    <div className="text-[11px] text-slate-300 font-semibold">Connected wallet</div>
-                    <div className="text-[11px] text-slate-400 truncate font-mono">{shortenAddress(connectedWalletAddress)}</div>
+                    <div className="text-xs text-slate-300 font-semibold">Connected wallet</div>
+                    <div className="text-xs text-slate-400 truncate font-mono">{shortenAddress(connectedWalletAddress)}</div>
                   </div>
                   <div className="text-right">
                     <div className="lore-nums tabular-nums text-xs font-bold text-emerald-400">{connectedResolverRewards} LINEA</div>
-                    <div className="text-[10px] text-slate-400">Vault + payouts</div>
+                    <div className="text-xs text-slate-400">Vault + payouts</div>
                   </div>
                 </div>
                 <div className="mt-2 flex justify-end">
@@ -124,12 +124,12 @@ export function WalletSettingsOverviewPanel({
               <div className="rounded-lg border border-white/6 bg-black/15 px-3 py-2">
                 <div className="flex items-center justify-between gap-3">
                   <div className="min-w-0">
-                    <div className="text-[11px] text-slate-300 font-semibold">Privy wallet</div>
-                    <div className="text-[11px] text-slate-400 truncate font-mono">{shortenAddress(embeddedWalletAddress)}</div>
+                    <div className="text-xs text-slate-300 font-semibold">Privy wallet</div>
+                    <div className="text-xs text-slate-400 truncate font-mono">{shortenAddress(embeddedWalletAddress)}</div>
                   </div>
                   <div className="text-right">
                     <div className="lore-nums tabular-nums text-xs font-bold text-emerald-400">{embeddedResolverRewards} LINEA</div>
-                    <div className="text-[10px] text-slate-400">Vault + payouts</div>
+                    <div className="text-xs text-slate-400">Vault + payouts</div>
                   </div>
                 </div>
                 <div className="mt-2 flex justify-end">
@@ -233,7 +233,7 @@ export function WalletSettingsOverviewPanel({
               aria-checked={animationEnabled}
               aria-label={animationEnabled ? "Disable animation effects" : "Enable animation effects"}
               onClick={() => onReducedMotionChange(animationEnabled)}
-              className={`mt-0.5 flex h-7 w-12 shrink-0 items-center rounded-full border p-0.5 transition-colors duration-150 ${uiTokens.focusRing} ${
+              className={`mt-0.5 flex h-7 w-12 shrink-0 items-center rounded-full border p-0.5 transition-colors duration-150 touch-manipulation select-none ${uiTokens.focusRing} ${
                 animationEnabled
                   ? "border-emerald-400/55 bg-emerald-500/30"
                   : "border-white/20 bg-[#151724]"
@@ -291,7 +291,7 @@ export function WalletSettingsOverviewPanel({
             aria-checked={demoState.enabled}
             aria-label={demoState.enabled ? "Disable Demo Mode" : "Enable Demo Mode"}
             onClick={() => setDemoEnabled(!demoState.enabled)}
-            className={`mt-0.5 flex h-7 w-12 shrink-0 items-center rounded-full border p-0.5 transition-colors duration-150 ${uiTokens.focusRing} ${
+            className={`mt-0.5 flex h-7 w-12 shrink-0 items-center rounded-full border p-0.5 transition-colors duration-150 touch-manipulation select-none ${uiTokens.focusRing} ${
               demoState.enabled
                 ? "border-cyan-400/55 bg-cyan-500/30"
                 : "border-white/20 bg-[#151724]"

@@ -60,8 +60,8 @@ export const WalletSettingsPrivyPanel = React.memo(function WalletSettingsPrivyP
   return (
     <UiPanel tone="accent" className="animate-slide-up" style={{ animationDelay: "0.1s" }}>
       <div className="flex items-center justify-between mb-2">
-        <div className="text-[11px] text-slate-300 font-bold uppercase tracking-widest">Privy Embedded Wallet</div>
-        <span className="text-[10px] font-bold uppercase tracking-widest flex items-center gap-1 text-emerald-400">
+        <div className="text-xs text-slate-300 font-bold uppercase tracking-widest">Privy Embedded Wallet</div>
+        <span className="text-xs font-bold uppercase tracking-widest flex items-center gap-1 text-emerald-400">
           <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-synced-pulse" aria-hidden="true" />
           All bets
         </span>
@@ -69,7 +69,7 @@ export const WalletSettingsPrivyPanel = React.memo(function WalletSettingsPrivyP
 
       {embeddedWalletAddress ? (
         <>
-          <p className="text-[11px] text-slate-400 mb-2">All bets go through this wallet. Deposit LINEA and ETH (for gas) here.</p>
+          <p className="text-xs text-slate-400 mb-2">All bets go through this wallet. Deposit LINEA and ETH (for gas) here.</p>
           <div className="text-xs text-white font-mono break-all mb-3 bg-black/20 px-2.5 py-2 rounded-lg border border-white/6">
             {embeddedWalletAddress}
           </div>
@@ -88,23 +88,23 @@ export const WalletSettingsPrivyPanel = React.memo(function WalletSettingsPrivyP
           </div>
 
           <div className="mt-3 rounded-lg border border-amber-500/25 bg-amber-500/6 p-3">
-            <div className="mb-1 text-[11px] font-bold uppercase tracking-widest text-amber-300">Security action</div>
-            <p className="mb-2 text-[11px] leading-relaxed text-amber-100/80">
+            <div className="mb-1 text-xs font-bold uppercase tracking-widest text-amber-300">Security action</div>
+            <p className="mb-2 text-xs leading-relaxed text-amber-100/80">
               Export reveals the private key for this embedded wallet. Use it only when you are ready to store or import it safely.
             </p>
             <UiButton onClick={onExportEmbeddedWallet} variant="warning" uppercase size="sm" className="min-h-11 sm:min-h-9">
               Export Key
             </UiButton>
             {exportKeyError && (
-              <p role="alert" className="mt-2 text-[11px] font-medium text-red-300">
+              <p role="alert" className="mt-2 text-xs font-medium text-red-300">
                 Export failed: {exportKeyError}
               </p>
             )}
           </div>
 
           <div className="mt-3 rounded-lg border border-violet-500/15 bg-black/20 p-3">
-            <div className="text-[11px] text-slate-300 font-bold uppercase tracking-widest mb-1.5">Quick top-up from external wallet</div>
-            <div className="mb-2 grid gap-1 text-[11px] text-slate-400 sm:grid-cols-2">
+            <div className="text-xs text-slate-300 font-bold uppercase tracking-widest mb-1.5">Quick top-up from external wallet</div>
+            <div className="mb-2 grid gap-1 text-xs text-slate-400 sm:grid-cols-2">
               <div className="min-w-0">
                 From external: <span className="font-mono text-slate-300">{externalWalletAddress ? shortenAddress(externalWalletAddress) : "none"}</span>
               </div>
@@ -114,7 +114,7 @@ export const WalletSettingsPrivyPanel = React.memo(function WalletSettingsPrivyP
             </div>
 
             {externalWalletAddress && externalWalletWrongNetwork && onSwitchNetwork && (
-              <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-400/40 bg-amber-500/12 px-2.5 py-2 text-[11px] text-amber-100">
+              <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-400/40 bg-amber-500/12 px-2.5 py-2 text-xs text-amber-100">
                 <span>External wallet is on the wrong network.</span>
                 <UiButton
                   type="button"
@@ -157,7 +157,7 @@ export const WalletSettingsPrivyPanel = React.memo(function WalletSettingsPrivyP
               />
             </div>
             <TransferFeedbackBanner feedback={depositFeedback} />
-            <p className="mt-2 text-[10px] leading-relaxed text-slate-400">
+            <p className="mt-2 text-xs leading-relaxed text-slate-400">
               Send at least the LINEA deficit shown in Manual Bet or Auto-Miner. Use the live ETH fee estimate shown before a bet and keep extra ETH for a possible first approval.
             </p>
           </div>
@@ -190,7 +190,7 @@ export const WalletSettingsPrivyPanel = React.memo(function WalletSettingsPrivyP
         </>
       )}
 
-      <p className="text-[11px] text-slate-400 mt-3">
+      <p className="text-xs text-slate-400 mt-3">
         To own your key - <span className="text-white font-semibold">Export</span> and import into MetaMask.
       </p>
     </UiPanel>

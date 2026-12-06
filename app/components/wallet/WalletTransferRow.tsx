@@ -82,7 +82,7 @@ export const WalletTransferRow = React.memo(function WalletTransferRow({
         </span>
       )}
       <div
-        className={`flex min-h-8 w-fit items-center justify-center rounded-lg border px-2.5 text-[11px] font-semibold uppercase tracking-widest shadow-[inset_0_1px_0_rgba(255,255,255,0.03)] sm:min-h-11 sm:w-full sm:px-2 ${transferBadgeVariantClasses[assetVariant]}`}
+        className={`flex min-h-8 w-fit items-center justify-center rounded-lg border px-2.5 text-xs font-semibold uppercase tracking-widest shadow-[inset_0_1px_0_rgba(255,255,255,0.03)] sm:min-h-11 sm:w-full sm:px-2 ${transferBadgeVariantClasses[assetVariant]}`}
       >
         <span className="block w-full text-center leading-none">{assetLabel}</span>
       </div>
@@ -105,7 +105,7 @@ export const WalletTransferRow = React.memo(function WalletTransferRow({
             disabled={maxDisabled}
             aria-label={`Fill max ${assetLabel} balance`}
             title={maxTitle}
-            className={`inline-flex h-11 shrink-0 items-center rounded-xl border border-violet-500/25 bg-violet-500/10 px-3 text-[11px] font-bold uppercase tracking-wider text-violet-200 transition-colors hover:bg-violet-500/20 disabled:cursor-not-allowed disabled:opacity-45 ${uiTokens.focusRing}`}
+            className={`inline-flex h-11 shrink-0 items-center rounded-xl border border-violet-500/25 bg-violet-500/10 px-3 text-xs font-bold uppercase tracking-wider text-violet-200 transition-colors hover:bg-violet-500/20 disabled:cursor-not-allowed disabled:opacity-45 touch-manipulation select-none ${uiTokens.focusRing}`}
           >
             Max
           </button>
@@ -118,7 +118,7 @@ export const WalletTransferRow = React.memo(function WalletTransferRow({
         size="sm"
         uppercase
         loading={loading}
-        className="min-h-11 w-full px-3 text-[11px]"
+        className="min-h-11 w-full px-3 text-xs"
         aria-label={presentation.actionLabel}
         title={presentation.actionLabel}
       >

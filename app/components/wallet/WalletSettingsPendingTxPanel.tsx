@@ -154,27 +154,27 @@ export const WalletSettingsPendingTxPanel = React.memo(function WalletSettingsPe
           </span>
         )}
         <div className="min-w-0 flex-1">
-          <div className="text-[11px] text-slate-300 font-semibold uppercase tracking-wider mb-1">Pending Transactions</div>
+          <div className="text-xs text-slate-300 font-semibold uppercase tracking-wider mb-1">Pending Transactions</div>
           <div role="status" aria-live="polite" aria-atomic="true" aria-busy={presentation.busy}>
             {pendingTransactionStatus ? (
               presentation.hasPending ? (
-                <p className="text-[11px] text-amber-200 leading-relaxed">
+                <p className="text-xs text-amber-200 leading-relaxed">
                   Stuck pending transaction detected. Nonce gap: {pendingTransactionStatus.nonceGap}. Oldest blocked nonce: {pendingTransactionStatus.blockedNonce}.
                   New bets, claims, deposits, and withdrawals can queue behind it until this nonce is cleared.
                 </p>
               ) : (
-                <p className="text-[11px] text-emerald-300 leading-relaxed">
+                <p className="text-xs text-emerald-300 leading-relaxed">
                   No pending nonce blockage detected for the Privy wallet.
                 </p>
               )
             ) : (
-              <p className="text-[11px] text-slate-400 leading-relaxed">
+              <p className="text-xs text-slate-400 leading-relaxed">
                 Check the embedded wallet nonce state. If a transaction is stuck, you can replace it with a 0 ETH self-transaction to clear the queue.
               </p>
             )}
           </div>
           {pendingTransactionStatus && (
-            <div className="lore-nums tabular-nums mt-2 flex flex-wrap gap-2 text-[11px] font-mono text-slate-400">
+            <div className="lore-nums tabular-nums mt-2 flex flex-wrap gap-2 text-xs font-mono text-slate-400">
               <span>latest {pendingTransactionStatus.latestNonce}</span>
               <span>pending {pendingTransactionStatus.pendingNonce}</span>
               <span>checked {new Date(pendingTransactionStatus.updatedAt).toLocaleTimeString()}</span>
@@ -183,11 +183,11 @@ export const WalletSettingsPendingTxPanel = React.memo(function WalletSettingsPe
           <div className="mt-3 border-t border-white/5 pt-3">
             <label
               htmlFor="wallet-replacement-hash"
-              className="block text-[11px] font-semibold uppercase tracking-wider text-slate-300"
+              className="block text-xs font-semibold uppercase tracking-wider text-slate-300"
             >
               Exact replacement hash
             </label>
-            <p className="mt-1 text-[11px] leading-relaxed text-slate-400">
+            <p className="mt-1 text-xs leading-relaxed text-slate-400">
               If your wallet repriced a transfer and the original hash disappeared, paste the replacement hash. Two RPCs must prove the same sender, nonce, destination, value, calldata, and transaction type before migration. Finality is still required before the block can be released.
             </p>
             <div className="mt-2 flex flex-col gap-2 sm:flex-row">

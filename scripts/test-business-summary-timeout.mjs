@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { resolve } from "node:path";
 import { parseSummaryTimeoutEnv } from "./summary-timeout.mjs";
 import {
   runContractV11Summary,
@@ -194,7 +195,7 @@ export function runSummaryTimeoutTests() {
   });
   assert.equal(businessRunnerCall?.processExecPath, "C:\\safe\\node.exe");
   assert.deepEqual(businessRunnerCall?.args, [
-    "C:\\isolated-business-summary\\node_modules\\tsx\\dist\\cli.mjs",
+    resolve("C:\\isolated-business-summary", "node_modules", "tsx", "dist", "cli.mjs"),
     "scripts/test-business-logic.mjs",
   ]);
   assert.equal(businessRunnerCall?.cwd, "C:\\isolated-business-summary");

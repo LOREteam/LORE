@@ -1469,9 +1469,11 @@ test("Preview and proof commands ignore poisoned package-manager, PATH, and shel
 
   if (process.platform === "win32") {
     const runtimeDerivedEnv = trustedNpmEnvironment({}, launcher);
-    const runtimeDerivedSystemRoot = realpathSync(
-      path.resolve(path.parse(REPO_ROOT).root, "Windows"),
-    );
+    const runtimeWindowsCandidate = [process.execPath, REPO_ROOT]
+      .map((candidatePath) => path.resolve(path.parse(path.resolve(candidatePath)).root, "Windows"))
+      .find((candidateRoot) => existsSync(candidateRoot));
+    assert.ok(runtimeWindowsCandidate, "expected canonical Windows root from trusted runtime paths");
+    const runtimeDerivedSystemRoot = realpathSync(runtimeWindowsCandidate);
     assert.equal(runtimeDerivedEnv.SystemRoot.toLowerCase(), runtimeDerivedSystemRoot.toLowerCase());
     assert.equal(runtimeDerivedEnv.WINDIR.toLowerCase(), runtimeDerivedSystemRoot.toLowerCase());
     const alternateDriveLauncher = {
