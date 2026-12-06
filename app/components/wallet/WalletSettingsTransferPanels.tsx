@@ -179,7 +179,7 @@ export const WalletSettingsTransferPanels = React.memo(function WalletSettingsTr
     <>
       <UiPanel tone="default" className="animate-slide-up" style={{ animationDelay: "0.15s" }}>
         <div className="flex items-center justify-between gap-2 mb-1.5">
-          <div className="text-[11px] text-slate-300 font-bold uppercase tracking-widest">
+          <div className="text-xs text-slate-300 font-bold uppercase tracking-widest">
             {externalWalletAddress && !useCustomRecipient ? "Withdraw to Deposit Wallet" : "Withdraw Funds"}
           </div>
           {externalWalletAddress && (
@@ -189,7 +189,7 @@ export const WalletSettingsTransferPanels = React.memo(function WalletSettingsTr
                 setPendingWithdrawConfirm(null);
                 setUseCustomRecipient((prev) => !prev);
               }}
-              className={`min-h-8 rounded px-1.5 text-[11px] font-semibold text-violet-300 hover:text-violet-200 underline underline-offset-2 transition-colors ${uiTokens.focusRing}`}
+              className={`min-h-8 rounded px-1.5 text-xs font-semibold text-violet-300 hover:text-violet-200 underline underline-offset-2 transition-colors touch-manipulation select-none ${uiTokens.focusRing}`}
             >
               {useCustomRecipient ? "Use connected wallet" : "Custom address"}
             </button>
@@ -215,13 +215,13 @@ export const WalletSettingsTransferPanels = React.memo(function WalletSettingsTr
               className="font-mono text-xs placeholder:text-slate-400"
             />
             {customRecipientError ? (
-              <div className="text-[11px] text-rose-300">{customRecipientError}</div>
+              <div role="alert" className="text-xs text-rose-300">{customRecipientError}</div>
             ) : effectiveRecipient ? (
-              <div className="text-[11px] text-emerald-300">
+              <div className="text-xs text-emerald-300">
                 To: <span className="font-mono">{shortenAddress(effectiveRecipient)}</span>
               </div>
             ) : (
-              <div className="text-[11px] text-slate-400">
+              <div className="text-xs text-slate-400">
                 Enter any Linea 0x address to withdraw ETH or LINEA without connecting an external wallet.
               </div>
             )}
@@ -235,7 +235,7 @@ export const WalletSettingsTransferPanels = React.memo(function WalletSettingsTr
         <div className="text-xs text-slate-300 mb-2">
           ETH Balance: <span className="lore-nums tabular-nums text-white font-semibold">{formattedEthBalance == null ? "Unavailable" : `${formattedEthBalance} ETH`}</span>
           {ethMaxState.belowReserve && (
-            <span className="ml-1.5 text-[11px] font-medium text-amber-300">({reserveLabel} ETH kept for gas)</span>
+            <span className="ml-1.5 text-xs font-medium text-amber-300">({reserveLabel} ETH kept for gas)</span>
           )}
         </div>
         <div className="space-y-2">
@@ -319,7 +319,7 @@ export const WalletSettingsTransferPanels = React.memo(function WalletSettingsTr
             <div className="font-bold text-amber-200">
               Confirm silent withdrawal: <span className="lore-nums text-white">{pendingWithdrawConfirm.amount} {pendingWithdrawConfirm.asset}</span>
             </div>
-            <div className="mt-1 break-all text-[11.5px] text-slate-200">
+            <div className="mt-1 break-all text-xs text-slate-200">
               Recipient: <span className="font-mono text-amber-100">{pendingWithdrawConfirm.recipient}</span>
             </div>
             <div className="mt-2.5 flex items-center gap-2">
@@ -360,9 +360,9 @@ export const WalletSettingsTransferPanels = React.memo(function WalletSettingsTr
 
       {embeddedWalletAddress && (
         <UiPanel tone="default" className="animate-slide-up" style={{ animationDelay: "0.2s" }}>
-          <div className="text-[11px] text-slate-300 font-bold uppercase tracking-widest mb-1">LINEA Transfer History</div>
+          <div className="text-xs text-slate-300 font-bold uppercase tracking-widest mb-1">LINEA Transfer History</div>
           {externalWalletAddress && (
-            <div className="text-[11px] text-slate-400 mb-3">
+            <div className="text-xs text-slate-400 mb-3">
               Deposits and withdrawals between your wallets only (game rewards stay claimable in-app)
             </div>
           )}
@@ -382,7 +382,7 @@ export const WalletSettingsTransferPanels = React.memo(function WalletSettingsTr
                 uppercase
                 fullWidth
                 loading={walletTransfersLoading}
-                className="min-h-11 text-[11px]"
+                className="min-h-11 text-xs"
                 aria-label={transferHistoryLoadLabel}
                 title={transferHistoryLoadLabel}
               >
@@ -426,18 +426,18 @@ export const WalletSettingsTransferPanels = React.memo(function WalletSettingsTr
               ) : (
                 <div className="flex gap-3 mb-3">
                   <div className="flex-1 rounded-lg bg-emerald-500/6 border border-emerald-500/20 p-2.5 text-center">
-                    <div className="text-[11px] text-slate-300 font-bold uppercase tracking-widest mb-0.5">
+                    <div className="text-xs text-slate-300 font-bold uppercase tracking-widest mb-0.5">
                       {transferHistoryIsPartial ? "Observed deposits" : "Deposited"}
                     </div>
                     <div className="lore-nums tabular-nums text-sm font-bold text-emerald-400">{walletTransfers.totalInDisplay}</div>
-                    <div className="text-[11px] text-slate-400">{transferHistoryIsPartial ? "LINEA · lower bound" : "LINEA"}</div>
+                    <div className="text-xs text-slate-400">{transferHistoryIsPartial ? "LINEA · lower bound" : "LINEA"}</div>
                   </div>
                   <div className="flex-1 rounded-lg bg-red-500/6 border border-red-500/20 p-2.5 text-center">
-                    <div className="text-[11px] text-slate-300 font-bold uppercase tracking-widest mb-0.5">
+                    <div className="text-xs text-slate-300 font-bold uppercase tracking-widest mb-0.5">
                       {transferHistoryIsPartial ? "Observed withdrawals" : "Withdrawn"}
                     </div>
                     <div className="lore-nums tabular-nums text-sm font-bold text-red-400">{walletTransfers.totalOutDisplay}</div>
-                    <div className="text-[11px] text-slate-400">{transferHistoryIsPartial ? "LINEA · lower bound" : "LINEA"}</div>
+                    <div className="text-xs text-slate-400">{transferHistoryIsPartial ? "LINEA · lower bound" : "LINEA"}</div>
                   </div>
                 </div>
               )}
@@ -488,7 +488,7 @@ const WalletTransferHistoryRow = React.memo(function WalletTransferHistoryRow({
   return (
     <div role="listitem" className="flex items-center justify-between px-3 py-2 hover:bg-white/2">
       <div className="flex items-center gap-2">
-        <span className={`text-[11px] font-bold uppercase tracking-wider ${isInbound ? "text-emerald-400" : "text-red-400"}`}>
+        <span className={`text-xs font-bold uppercase tracking-wider ${isInbound ? "text-emerald-400" : "text-red-400"}`}>
           {isInbound ? "IN" : "OUT"}
         </span>
         {txUrl ? (
@@ -498,16 +498,16 @@ const WalletTransferHistoryRow = React.memo(function WalletTransferHistoryRow({
             rel="noopener noreferrer"
             aria-label={explorerLabel}
             title={explorerLabel}
-            className="inline-flex min-h-11 items-center rounded px-1 text-[11px] font-mono text-violet-300 transition-colors hover:text-violet-200 focus-visible:ring-2 focus-visible:ring-violet-300/70"
+            className={`inline-flex min-h-11 items-center rounded px-1 text-[11px] font-mono text-violet-300 transition-colors hover:text-violet-200 ${uiTokens.focusRing}`}
           >
             {transfer.txHash.slice(0, 8)}...{transfer.txHash.slice(-4)}
           </a>
         ) : (
-          <span className="text-[11px] font-mono text-gray-300">pending</span>
+          <span className="text-xs font-mono text-gray-300">pending</span>
         )}
       </div>
       <span className={`lore-nums tabular-nums text-xs font-bold ${isInbound ? "text-emerald-400" : "text-red-400"}`}>
-        {isInbound ? "+" : "-"}{transfer.amount} <span className="text-slate-400 text-[11px]">LINEA</span>
+        {isInbound ? "+" : "-"}{transfer.amount} <span className="text-slate-400 text-xs">LINEA</span>
       </span>
     </div>
   );
