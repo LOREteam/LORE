@@ -5,9 +5,9 @@ import { uiTokens } from "./tokens";
 type UiTableTone = "violet" | "sky" | "amber";
 
 const frameToneClasses: Record<UiTableTone, string> = {
-  violet: "border-violet-500/15",
-  sky: "border-sky-500/15",
-  amber: "border-amber-500/15",
+  violet: "border-[#8c6b4d]/40",
+  sky: "border-cyan-400/32",
+  amber: "border-amber-400/38",
 };
 
 export interface UiTableProps extends React.HTMLAttributes<HTMLDivElement> {
@@ -28,8 +28,9 @@ export function UiTable({
       role="region"
       tabIndex={0}
       className={cn(
-        "overflow-x-auto overflow-y-auto border",
-        uiTokens.radius.sm,
+        "ui-table-scroll overflow-x-auto overflow-y-auto border bg-[#171319]",
+        uiTokens.radius.md,
+        uiTokens.focusRing,
         frameToneClasses[tone],
         maxHeightClass,
         className,
@@ -49,7 +50,7 @@ export function UiTableHead({
   return (
     <thead
       className={cn(
-        "sticky top-0 z-10 bg-surface text-xs font-bold uppercase tracking-widest text-gray-300",
+        "sticky top-0 z-10 border-b border-[#8c6b4d]/32 bg-[#261e23] text-[13px] font-bold text-[#e7d6be]",
         className,
       )}
       {...props}
@@ -65,7 +66,7 @@ export function UiTableBody({
   ...props
 }: React.HTMLAttributes<HTMLTableSectionElement>) {
   return (
-    <tbody className={cn("divide-y divide-white/4", className)} {...props}>
+    <tbody className={cn("divide-y divide-[#8c6b4d]/18", className)} {...props}>
       {children}
     </tbody>
   );
@@ -86,8 +87,8 @@ export function UiTableRow({
   return (
     <tr
       className={cn(
-        "transition-colors hover:bg-white/2",
-        index % 2 === 0 ? "bg-surface-raised" : "bg-surface/50",
+        "transition-colors hover:bg-amber-400/[0.07]",
+        index % 2 === 0 ? "bg-[#1b171f]" : "bg-[#151219]",
         isNew && "animate-row-enter",
         className,
       )}

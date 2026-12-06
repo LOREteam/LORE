@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { type PublicClient } from "viem";
 import { usePublicClient } from "wagmi";
 import { GAME_EVENTS_ABI } from "../../config/generated/lineaOreV11Abi";
@@ -202,10 +203,11 @@ async function fetchOnChainJackpotAmount({
 }) {
   if (!publicClient || !epoch) return null;
   const candidateEpochs = getCandidateEpochs(epoch);
-  if (candidateEpochs.length === 0) return 0;
+  if (candidateEpochs.length === 0) return null;
 
   const headBlock = await publicClient.getBlockNumber();
-  const fromBlock = headBlock > 5000n ? headBlock - 5000n : CONTRACT_DEPLOY_BLOCK;
+  const rawFromBlock = headBlock > 5000n ? headBlock - 5000n : CONTRACT_DEPLOY_BLOCK;
+  const fromBlock = rawFromBlock > CONTRACT_DEPLOY_BLOCK ? rawFromBlock : CONTRACT_DEPLOY_BLOCK;
   let total: string | null = null;
 
   for (const candidateEpoch of candidateEpochs) {
@@ -433,7 +435,7 @@ export const JackpotBanner = React.memo(function JackpotBanner({
   const activeEpoch = activeWin?.epoch ?? null;
   const activeTileId = activeWin?.tileId ?? null;
   const amountText = formatJackpotDisplayAmount(activeAmountText);
-  const isModalOpen = showBanner && !isDismissed && Boolean(activeWin) && Boolean(amountText);
+  const isModalOpen = showBanner && Boolean(activeWin) && Boolean(amountText);
   const jackpotDescription = [
     amountText ? `Won ${amountText} LINEA.` : null,
     activeEpoch ? `Epoch ${activeEpoch}.` : null,
@@ -483,11 +485,12 @@ export const JackpotBanner = React.memo(function JackpotBanner({
 
   if (!isModalOpen) return null;
 
-  return (
+  const bannerNode = (
     <div
       ref={overlayRef}
       role="presentation"
-      className={`pointer-events-none fixed inset-0 z-[9999] flex items-center justify-center overflow-y-auto px-3 py-4 transition-opacity duration-500 sm:px-5 sm:py-6 ${
+      onClick={handleClose}
+      className={`pointer-events-auto fixed inset-0 z-[9999] flex items-center justify-center overflow-y-auto px-3 py-4 transition-opacity duration-300 sm:px-5 sm:py-6 ${
         showContent ? "opacity-100" : "opacity-0"
       }`}
     >
@@ -517,6 +520,7 @@ export const JackpotBanner = React.memo(function JackpotBanner({
         aria-labelledby={titleId}
         aria-describedby={descriptionId}
         tabIndex={-1}
+        onClick={(e) => e.stopPropagation()}
         className={cn(
           "pointer-events-auto relative z-10 w-full max-w-[58rem] overflow-hidden rounded-[1.15rem] border bg-[#07040d] text-center",
           palette.frame,
@@ -526,7 +530,7 @@ export const JackpotBanner = React.memo(function JackpotBanner({
           animation: !reducedMotion && showContent ? "jackpot-scale 0.52s cubic-bezier(0.22, 1, 0.36, 1)" : undefined,
         }}
       >
-        <div className="relative flex h-[min(42rem,calc(100dvh-2rem))] min-h-[33rem] overflow-hidden">
+        <div className="relative flex h-[min(42rem,calc(100dvh-2rem))] min-h-0 overflow-hidden">
           <div
             className="absolute inset-0 scale-[1.035] bg-cover bg-center"
             style={{ backgroundImage: `url('${theme.ogArt}')` }}
@@ -545,15 +549,15 @@ export const JackpotBanner = React.memo(function JackpotBanner({
             type="button"
             aria-label="Close jackpot banner"
             onClick={handleClose}
-            className="absolute right-3 top-3 z-20 inline-flex h-12 w-12 items-center justify-center rounded-full border border-white/12 bg-black/42 text-lg text-white/72 transition hover:bg-black/58 hover:text-white active:scale-95 focus-visible:ring-2 focus-visible:ring-white/50 sm:right-5 sm:top-5"
+            className="absolute right-3 top-3 z-20 inline-flex h-12 w-12 items-center justify-center rounded-full border border-white/12 bg-black/42 text-lg text-white/72 transition hover:bg-black/58 hover:text-white active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/50 sm:right-5 sm:top-5"
           >
             <span aria-hidden="true">&times;</span>
           </button>
 
-          <div className="relative z-10 flex h-full min-h-0 w-full flex-col items-center justify-between gap-4 px-5 py-6 sm:px-9 sm:py-7">
+          <div className="relative z-10 flex h-full min-h-0 w-full flex-col items-center justify-between gap-4 overflow-y-auto px-5 py-6 sm:px-9 sm:py-7">
             <div className="flex w-full flex-col items-center pt-1">
               <div className={cn(
-                "rounded-full border border-white/12 bg-black/36 px-4 py-1.5 text-[0.62rem] font-black uppercase leading-none tracking-[0.24em] text-white/70 shadow-[0_10px_30px_rgba(0,0,0,0.36)] backdrop-blur-sm",
+                "rounded-full border border-white/12 bg-black/36 px-4 py-1.5 text-[10px] font-black uppercase leading-none tracking-[0.24em] text-slate-200 shadow-[0_10px_30px_rgba(0,0,0,0.36)] backdrop-blur-sm",
                 palette.shareBorder,
               )}>
                 {jackpotLabel} unlocked
@@ -563,7 +567,6 @@ export const JackpotBanner = React.memo(function JackpotBanner({
                 className="lore-display mx-auto mt-4 max-w-[42rem] bg-clip-text px-2 pb-2 text-[2.45rem] font-black uppercase leading-[1.02] text-transparent sm:text-[4.2rem] lg:text-[4.75rem]"
                 style={{
                   backgroundImage: `linear-gradient(180deg, ${palette.headlineFrom} 0%, ${palette.headlineVia} 50%, ${palette.headlineTo} 100%)`,
-                  textShadow: "0 16px 42px rgba(0,0,0,0.98)",
                   filter: `drop-shadow(0 0 20px ${theme.colors.shadow}) drop-shadow(0 8px 22px rgba(0,0,0,0.9))`,
                   textWrap: "balance",
                 }}
@@ -584,7 +587,7 @@ export const JackpotBanner = React.memo(function JackpotBanner({
                   className="pointer-events-none absolute inset-x-6 top-0 h-px"
                   style={{ background: `linear-gradient(90deg, transparent, ${theme.colors.accentSoft}, transparent)` }}
                 />
-                <div className="text-[0.64rem] font-black uppercase tracking-[0.28em] text-white/68">
+                <div className="text-[11px] font-black uppercase tracking-[0.28em] text-slate-300">
                   You mined the jackpot
                 </div>
                 <div
@@ -611,7 +614,7 @@ export const JackpotBanner = React.memo(function JackpotBanner({
               <div className="mt-4 flex flex-wrap justify-center gap-2">
                 {activeTileId !== null && (
                   <div className="inline-flex min-h-9 items-center justify-center gap-1.5 rounded-full border border-white/13 bg-black/44 px-4 py-0">
-                    <span className="text-[0.62rem] font-black uppercase leading-none tracking-[0.22em] text-white/48">
+                    <span className="text-[10px] font-black uppercase leading-none tracking-[0.22em] text-slate-300">
                       Tile
                     </span>
                     <span className={cn("lore-nums text-sm font-black leading-none", palette.accent)}>
@@ -621,10 +624,10 @@ export const JackpotBanner = React.memo(function JackpotBanner({
                 )}
                 {activeEpoch && (
                   <div className="inline-flex min-h-9 items-center justify-center gap-1.5 rounded-full border border-white/13 bg-black/44 px-4 py-0">
-                    <span className="text-[0.62rem] font-black uppercase leading-none tracking-[0.22em] text-white/48">
+                    <span className="text-[10px] font-black uppercase leading-none tracking-[0.22em] text-slate-300">
                       Epoch
                     </span>
-                    <span className="lore-nums text-sm font-black leading-none text-white/82">#{activeEpoch}</span>
+                    <span className="lore-nums text-sm font-black leading-none text-white">#{activeEpoch}</span>
                   </div>
                 )}
               </div>
@@ -641,7 +644,9 @@ export const JackpotBanner = React.memo(function JackpotBanner({
                   palette.buttonBorder,
                 )}
               >
-                <span className="text-base font-bold">X</span>
+                <svg aria-hidden="true" className="h-4 w-4 shrink-0" viewBox="0 0 24 24" fill="currentColor">
+                  <path d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z" />
+                </svg>
                 Share on X
               </UiButton>
 
@@ -666,12 +671,13 @@ export const JackpotBanner = React.memo(function JackpotBanner({
             {JACKPOT_SPARKLES.map((sparkle) => (
               <div
                 key={sparkle.id}
-                className="absolute"
+                className="animate-synced-pulse absolute"
                 style={{
                   left: sparkle.left,
                   top: sparkle.top,
-                  animation: `jackpot-glow ${sparkle.duration} ease-in-out infinite`,
+                  animationDuration: sparkle.duration,
                   animationDelay: sparkle.delay,
+                  filter: `drop-shadow(0 0 8px ${theme.colors.shadow})`,
                 }}
               >
                 <div
@@ -690,7 +696,7 @@ export const JackpotBanner = React.memo(function JackpotBanner({
             {JACKPOT_COINS.map((coin) => (
               <div
                 key={coin.id}
-                className="absolute rounded-full border"
+                className="animate-synced-pulse absolute rounded-full border"
                 style={{
                   left: coin.left,
                   top: coin.top,
@@ -698,9 +704,10 @@ export const JackpotBanner = React.memo(function JackpotBanner({
                   height: `${coin.size}px`,
                   borderColor: theme.colors.chipBorder,
                   background: palette.mote,
+                  boxShadow: `0 0 12px ${theme.colors.shadow}`,
                   transform: `rotate(${coin.rotate}deg)`,
                   opacity: coin.opacity,
-                  animation: "jackpot-glow 2.8s ease-in-out infinite",
+                  animationDuration: "2.8s",
                   animationDelay: coin.delay,
                 }}
               />
@@ -711,4 +718,9 @@ export const JackpotBanner = React.memo(function JackpotBanner({
       </div>
     </div>
   );
+
+  if (typeof document !== "undefined" && typeof HTMLElement !== "undefined" && document.body instanceof HTMLElement) {
+    return createPortal(bannerNode, document.body);
+  }
+  return bannerNode;
 });

@@ -373,6 +373,9 @@ globalThis.fetch = async (input, init) => {
   if (url.replace(/\/$/, "") === "https://redis-unit-test.dev") {
     const command = JSON.parse(String(init?.body ?? "null"));
     externalLockCommands.push(command);
+    if (command?.[0] === "DEL") {
+      return Response.json({ result: 1 });
+    }
     return Response.json({ result: externalLockCommands.length === 1 ? "OK" : null });
   }
   if (!url.includes("network-must-not-run")) {
@@ -406,7 +409,17 @@ globalThis.fetch = async (input, init) => {
         functionName: "epochs",
         args: [rpcState.currentEpoch],
       }).toLowerCase();
-      if (data === currentEpochCall) {
+      const endBlockCall = encodeFunctionData({
+        abi: rpcState.abi,
+        functionName: "epochEndBlock",
+      }).toLowerCase();
+      if (data === endBlockCall) {
+        result = encodeFunctionResult({
+          abi: rpcState.abi,
+          functionName: "epochEndBlock",
+          result: rpcState.epochEndBlock ?? 14n,
+        });
+      } else if (data === currentEpochCall) {
         result = encodeFunctionResult({
           abi: rpcState.abi,
           functionName: "currentEpoch",
@@ -804,6 +817,45 @@ try {
   };
 
   clearRouteState();
+  configureRpc({ headBlock: 14n, epochEndBlock: 14n, endTime: BigInt(Math.floor(Date.now() / 1000) + 60) });
+  const waitRevealResponse = await postResolve();
+  assert.equal(waitRevealResponse.status, 200);
+  assert.deepEqual(await waitRevealResponse.json(), {
+    ok: true,
+    action: "noop",
+    reason: "reveal_block_not_reached",
+    currentEpoch: epoch.toString(),
+    revealBlock: "15",
+    headBlock: "14",
+    retryAfter: 2,
+  });
+  assert.equal(
+    dbModule.db.prepare("SELECT COUNT(*) AS count FROM ephemeral_locks").get().count,
+    0,
+    "wait_reveal precheck must not acquire the 5-minute keeper operation lock",
+  );
+
+  storage.setMetaJson(pendingMetaKey, { ...validRecord, state: "submitted" });
+  configureRpc({
+    currentEpoch: epoch + 1n,
+    receipt: successfulReceipt(validRecord.hash),
+    latestNonce: validRecord.nonce + 1,
+    pendingNonce: validRecord.nonce + 1,
+    headBlock: 17n,
+  });
+  const unfinalizedAdvancedEpochResponse = await postResolve();
+  assert.equal(unfinalizedAdvancedEpochResponse.status, 200);
+  assert.deepEqual(await unfinalizedAdvancedEpochResponse.json(), {
+    ok: true,
+    action: "pending",
+    reason: "resolve_receipt_timeout",
+    currentEpoch: epoch.toString(),
+    hash: validRecord.hash,
+    retryAfter: 5,
+  });
+  clearRouteState();
+
+  clearRouteState();
   configureRpc({ totalPool: 0n });
   const emptyEpochResponse = await postResolve();
   assert.equal(emptyEpochResponse.status, 200);
@@ -852,7 +904,28 @@ try {
     false,
     "a different epoch must not bypass the global keeper lock",
   );
+  await shared.releaseResolveLock();
+  assert.equal(
+    await shared.acquireResolveLock(epoch),
+    true,
+    "releasing the lock after commitResolve must immediately unblock revealResolve",
+  );
   clearOperationLocks();
+
+  const savedKeeperRpcUrl = process.env.KEEPER_RPC_URL;
+  delete process.env.KEEPER_RPC_URL;
+  assert.equal(
+    shared.getBootstrapBroadcastRpcUrls()[0],
+    "https://linea-sepolia-rpc.publicnode.com",
+    "Sepolia broadcast client must prioritize publicnode over read-only RPCs",
+  );
+  process.env.KEEPER_RPC_URL = "https://linea-sepolia.drpc.org,https://rpc.sepolia.linea.build";
+  assert.equal(
+    shared.getBootstrapBroadcastRpcUrls()[0],
+    "https://linea-sepolia-rpc.publicnode.com",
+    "Sepolia broadcast client must still promote publicnode when KEEPER_RPC_URL only lists read-only RPCs",
+  );
+  process.env.KEEPER_RPC_URL = savedKeeperRpcUrl;
 
   process.env.NODE_ENV = "production";
   process.env.WEB_REPLICA_COUNT = "2";
@@ -869,6 +942,9 @@ try {
   assert.equal(externalLockCommands[0][0], "SET");
   assert.equal(externalLockCommands[0][1], externalLockCommands[1][1]);
   assert.deepEqual(externalLockCommands[0].slice(2), ["1", "NX", "PX", "300000"]);
+  await shared.releaseResolveLock();
+  assert.equal(externalLockCommands.length, 3);
+  assert.deepEqual(externalLockCommands[2], ["DEL", externalLockCommands[0][1]]);
   delete process.env.UPSTASH_REDIS_REST_URL;
   delete process.env.UPSTASH_REDIS_REST_TOKEN;
   process.env.NODE_ENV = "development";

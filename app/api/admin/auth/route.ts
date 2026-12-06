@@ -24,9 +24,10 @@ import {
 } from "../../_lib/adminSession";
 import { acquireExpiringLock } from "../../../../server/storage";
 import { readBoundedJsonBody } from "../../_lib/boundedJsonBody";
-import { getTrustedAuthOrigin, isTrustedAuthUri } from "../../_lib/trustedAuthOrigin";
+import { getTrustedAuthOrigin, isSameOriginBrowserRequest, isTrustedAuthUri } from "../../_lib/trustedAuthOrigin";
 
 const MAX_REQUEST_BODY_BYTES = 8_192;
+const ADMIN_EOA_SIGNATURE_HEX_RE = /^0x(?:[a-fA-F0-9]{128}|[a-fA-F0-9]{130})$/;
 
 type AdminAuthPayload = {
   authAddress?: unknown;
@@ -73,6 +74,9 @@ export async function POST(request: NextRequest) {
     windowMs: 60_000,
   });
   if (rateLimited) return applyNoStoreHeaders(rateLimited, { varyCookie: true });
+  if (!isSameOriginBrowserRequest(request)) {
+    return applyNoStoreHeaders(NextResponse.json({ error: "Forbidden cross-origin auth request" }, { status: 403 }), { varyCookie: true });
+  }
 
   try {
     const parsedBody = await readBoundedJsonBody<AdminAuthPayload>(request, MAX_REQUEST_BODY_BYTES);
@@ -97,7 +101,7 @@ export async function POST(request: NextRequest) {
     if (authAddress !== ADMIN_AUTH_WALLET) {
       return applyNoStoreHeaders(NextResponse.json({ error: "Wallet is not allowed for admin access" }, { status: 403 }), { varyCookie: true });
     }
-    if (!/^0x[a-fA-F0-9]{128,130}$/.test(authSignature)) {
+    if (!ADMIN_EOA_SIGNATURE_HEX_RE.test(authSignature)) {
       return applyNoStoreHeaders(NextResponse.json({ error: "Invalid signature" }, { status: 400 }), { varyCookie: true });
     }
 
@@ -152,6 +156,9 @@ export async function GET(request: NextRequest) {
     windowMs: 60_000,
   });
   if (rateLimited) return applyNoStoreHeaders(rateLimited, { varyCookie: true });
+  if (!isSameOriginBrowserRequest(request)) {
+    return applyNoStoreHeaders(NextResponse.json({ error: "Forbidden cross-origin auth request" }, { status: 403 }), { varyCookie: true });
+  }
 
   let session;
   try {
@@ -196,6 +203,16 @@ export async function GET(request: NextRequest) {
 }
 
 export async function DELETE(request: NextRequest) {
+  const rateLimited = await enforceSharedRateLimit(request, {
+    bucket: "api-admin-auth-logout",
+    limit: 30,
+    windowMs: 60_000,
+  });
+  if (rateLimited) return applyNoStoreHeaders(rateLimited, { varyCookie: true });
+  if (!isSameOriginBrowserRequest(request)) {
+    return applyNoStoreHeaders(NextResponse.json({ error: "Forbidden cross-origin auth request" }, { status: 403 }), { varyCookie: true });
+  }
+
   try {
     await revokeAdminSession(request);
     const response = applyNoStoreHeaders(NextResponse.json({ ok: true }), { varyCookie: true });

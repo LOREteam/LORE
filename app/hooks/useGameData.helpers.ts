@@ -52,7 +52,13 @@ function parseChainSafeInteger(value: unknown): number | null {
   return null;
 }
 
-export function buildJackpotInfo(jackpotInfoRaw: unknown) {
+export function buildJackpotInfo(
+  jackpotInfoRaw: unknown,
+  activeRounds?: {
+    surgeActiveRounds?: number | null;
+    grandActiveRounds?: number | null;
+  },
+) {
   if (!jackpotInfoRaw) return null;
   if (!Array.isArray(jackpotInfoRaw) || jackpotInfoRaw.length < 8) return null;
   if (!jackpotInfoRaw.every(isBigIntValue)) return null;
@@ -68,6 +74,8 @@ export function buildJackpotInfo(jackpotInfoRaw: unknown) {
     lastWeeklyJackpotEpoch: t[5] > 0n ? t[5].toString() : null,
     lastDailyJackpotAmount: formatWeiToNumber(t[6]),
     lastWeeklyJackpotAmount: formatWeiToNumber(t[7]),
+    surgeActiveRounds: parseChainSafeInteger(activeRounds?.surgeActiveRounds),
+    grandActiveRounds: parseChainSafeInteger(activeRounds?.grandActiveRounds),
   };
 }
 

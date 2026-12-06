@@ -139,20 +139,26 @@ export function ErrorCatcher() {
       originalConsoleError(...args.map(sanitizeConsoleArg));
     };
 
-    const onError = (e: ErrorEvent) => {
+    const onError = (e: Event) => {
+      if (!(e instanceof ErrorEvent)) {
+        return;
+      }
       const reasonMessage =
         (e.error instanceof Error ? e.error.message : "") ||
-        e.message ||
+        (typeof e.message === "string" ? e.message : "") ||
         "";
-      if (reasonMessage && isPrivyAuthSessionTimeout(reasonMessage)) {
+      if (!reasonMessage) {
+        return;
+      }
+      if (isPrivyAuthSessionTimeout(reasonMessage)) {
         suppressPrivyAuthSessionTimeout(e, reasonMessage);
         return;
       }
-      if (reasonMessage && tryRecoverChunkLoad(reasonMessage)) {
+      if (tryRecoverChunkLoad(reasonMessage)) {
         e.preventDefault();
         return;
       }
-      log.error("Global", e.message, { filename: e.filename, lineno: e.lineno, colno: e.colno });
+      log.error("Global", reasonMessage, { filename: e.filename, lineno: e.lineno, colno: e.colno });
     };
     const onUnhandledRejection = (e: PromiseRejectionEvent) => {
       const reason = e.reason;

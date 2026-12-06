@@ -9,6 +9,7 @@ import * as publicConfigModule from "../config/publicConfig.ts";
 
 const publicConfig = publicConfigModule.default ?? publicConfigModule;
 const {
+  DEFAULT_SEPOLIA_EXPECTED_CURRENT_EPOCH_BLOCKS,
   DEFAULT_SEPOLIA_EXPECTED_CURRENT_EPOCH_DURATION,
   DEFAULT_SEPOLIA_EXPECTED_CURRENT_FEE_RECIPIENT_ADDRESS,
   DEFAULT_SEPOLIA_EXPECTED_CURRENT_OWNER_ADDRESS,
@@ -184,12 +185,14 @@ function main() {
       { type: "address" },
       { type: "address" },
       { type: "uint256" },
+      { type: "uint256" },
     ],
     [
       DEFAULT_SEPOLIA_LINEA_TOKEN_ADDRESS,
       DEFAULT_SEPOLIA_EXPECTED_CURRENT_OWNER_ADDRESS,
       DEFAULT_SEPOLIA_EXPECTED_CURRENT_FEE_RECIPIENT_ADDRESS,
       BigInt(DEFAULT_SEPOLIA_EXPECTED_CURRENT_EPOCH_DURATION),
+      BigInt(DEFAULT_SEPOLIA_EXPECTED_CURRENT_EPOCH_BLOCKS),
     ],
   );
 
@@ -226,6 +229,8 @@ function main() {
         [
           "currentEpoch",
           "epochEndTime",
+          "epochEndBlock",
+          "epochBlocks",
           "epochs",
           "resolveEpoch",
           "commitResolve",
@@ -278,6 +283,7 @@ Runtime bytecode SHA-256: \`${sha256(canonicalContract.evm.deployedBytecode.obje
 - \`_initialOwner\`: \`${DEFAULT_SEPOLIA_EXPECTED_CURRENT_OWNER_ADDRESS}\`
 - \`_treasuryRecipient\`: \`${DEFAULT_SEPOLIA_EXPECTED_CURRENT_FEE_RECIPIENT_ADDRESS}\`
 - \`_epochDuration\`: \`${DEFAULT_SEPOLIA_EXPECTED_CURRENT_EPOCH_DURATION}\`
+- \`_epochBlocks\`: \`${DEFAULT_SEPOLIA_EXPECTED_CURRENT_EPOCH_BLOCKS}\`
 
 ### Pre-encoded ABI Constructor Args (Sepolia)
 \`${encodedSepoliaArgs.slice(2)}\`

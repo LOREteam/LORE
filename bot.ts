@@ -10,8 +10,9 @@ import {
   keccak256,
   toHex,
 } from "viem";
-import type { Hex } from "viem";
+import type { Abi, Hex, PublicClient } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
+import { estimateLineaGasAndFees } from "./app/lib/lineaEstimateGasShadow";
 import { sanitizeSentryPayload } from "./app/lib/sentrySanitize";
 import {
   assertKeeperFeeBudget,
@@ -25,11 +26,14 @@ import {
   getLineaChain,
   getPreferredLineaRpcs,
 } from "./config/publicConfig";
-import { RESOLVE_ABI } from "./config/abi";
+import { GAME_ABI, RESOLVE_ABI } from "./config/abi";
 import {
   assertProductionRuntimeConfig,
   parseRequiredRuntimeFinalityBlocks,
 } from "./config/productionRuntime";
+import {
+  installDbProcessShutdownHandlers,
+} from "./server/db";
 import {
   getMetaJsonStrict,
   reserveKeeperDailyBudget,
@@ -233,29 +237,48 @@ function assertPendingResolveIntegrity(
   });
 }
 
-type V11ResolveStep = ResolveActionName | "wait_reveal" | "already_resolved";
+type V11ResolveStep =
+  | ResolveActionName
+  | "wait_reveal"
+  | "already_resolved"
+  | "solo_standing_paused";
 
 async function readKeeperResolveStep(
   publicClient: KeeperPublicClient,
   contractAddress: `0x${string}`,
   epoch: bigint,
 ): Promise<{ step: V11ResolveStep; revealBlock: bigint; headBlock: bigint }> {
-  const [epochData, headBlock] = await Promise.all([
+  const headBlock = await publicClient.getBlockNumber();
+  const [epochData, epochEndBlockRaw, soloPausedRaw] = await Promise.all([
     publicClient.readContract({
       address: contractAddress,
       abi: ABI,
       functionName: "epochs",
       args: [epoch],
+      blockNumber: headBlock,
     }),
-    publicClient.getBlockNumber(),
+    publicClient.readContract({
+      address: contractAddress,
+      abi: ABI,
+      functionName: "epochEndBlock",
+      blockNumber: headBlock,
+    }),
+    publicClient.readContract({
+      address: contractAddress,
+      abi: GAME_ABI,
+      functionName: "isSoloStandingPaused",
+      blockNumber: headBlock,
+    }),
   ]);
   const revealBlock = BigInt(epochData[4]);
   const resolveCommitted = Boolean(epochData[6]);
   const resolved = Boolean(epochData[7]);
-  const lastBetBlock = BigInt((epochData as readonly unknown[])[11] as bigint | number ?? 0);
   if (resolved) return { step: "already_resolved", revealBlock, headBlock };
+  if (Boolean(soloPausedRaw)) return { step: "solo_standing_paused", revealBlock: 0n, headBlock };
   if (!resolveCommitted) {
-    const fastTarget = lastBetBlock + 1n;
+    // V11.3 block-anchored 1-tx resolve: entropy block is epochEndBlock + 1 (strictly after betting closes).
+    // The keeper is only a fallback; >255 blocks dormant yields to commit-reveal recovery.
+    const fastTarget = BigInt(epochEndBlockRaw as bigint | number) + 1n;
     if (headBlock <= fastTarget) return { step: "wait_reveal", revealBlock: fastTarget, headBlock };
     if (headBlock > fastTarget + 255n) return { step: "commitResolve", revealBlock: fastTarget, headBlock };
     return { step: "resolveEpoch", revealBlock: fastTarget, headBlock };
@@ -284,16 +307,24 @@ async function readKeeperEligibility(
   publicClient: KeeperPublicClient,
   contractAddress: `0x${string}`,
 ): Promise<KeeperEligibilityObservation> {
-  const epoch = await publicClient.readContract({
-    address: contractAddress,
-    abi: ABI,
-    functionName: "currentEpoch",
-  });
-  const endTime = await publicClient.readContract({
-    address: contractAddress,
-    abi: ABI,
-    functionName: "epochEndTime",
-  });
+  const [epoch, endTime, epochEndBlockRaw, headBlock] = await Promise.all([
+    publicClient.readContract({
+      address: contractAddress,
+      abi: ABI,
+      functionName: "currentEpoch",
+    }),
+    publicClient.readContract({
+      address: contractAddress,
+      abi: ABI,
+      functionName: "epochEndTime",
+    }),
+    publicClient.readContract({
+      address: contractAddress,
+      abi: ABI,
+      functionName: "epochEndBlock",
+    }),
+    publicClient.getBlockNumber(),
+  ]);
   const epochData = await publicClient.readContract({
     address: contractAddress,
     abi: ABI,
@@ -303,6 +334,8 @@ async function readKeeperEligibility(
   return {
     epoch,
     endTime,
+    epochEndBlock: BigInt(epochEndBlockRaw as bigint | number),
+    headBlock,
     totalPool: epochData[0] as bigint,
     isResolved: Boolean(epochData[7]),
   };
@@ -326,14 +359,16 @@ async function readKeeperNonce(
   publicClient: KeeperPublicClient,
   accountAddress: `0x${string}`,
 ): Promise<KeeperNonceObservation> {
-  const latestNonce = await publicClient.getTransactionCount({
-    address: accountAddress,
-    blockTag: "latest",
-  });
-  const pendingNonce = await publicClient.getTransactionCount({
-    address: accountAddress,
-    blockTag: "pending",
-  });
+  const [latestNonce, pendingNonce] = await Promise.all([
+    publicClient.getTransactionCount({
+      address: accountAddress,
+      blockTag: "latest",
+    }),
+    publicClient.getTransactionCount({
+      address: accountAddress,
+      blockTag: "pending",
+    }),
+  ]);
   return { latestNonce, pendingNonce };
 }
 
@@ -438,13 +473,17 @@ function shouldSendAlert(key: string, cooldownMs = ALERT_COOLDOWN_MS) {
   return true;
 }
 
+function escapeTelegramMarkdown(text: string): string {
+  return text.replace(/([_*[\]`])/g, "\\$1");
+}
+
 async function sendTelegramAlert(text: string, key: string, cooldownMs = ALERT_COOLDOWN_MS) {
   if (!isAlertingEnabled()) return;
   if (!shouldSendAlert(key, cooldownMs)) return;
 
   const body = new URLSearchParams({
     chat_id: ALERT_CHAT_ID,
-    text: `*${ALERT_PREFIX}*\n${text}`,
+    text: `*${escapeTelegramMarkdown(ALERT_PREFIX)}*\n${text}`,
     parse_mode: "Markdown",
     disable_web_page_preview: "true",
   });
@@ -517,10 +556,13 @@ function isSkippableResolveError(message: string) {
     message.includes("alreadyresolved") ||
     message.includes("timernotended") ||
     message.includes("canonlyresolvecurrent") ||
+    message.includes("unexpectedepoch") ||
     message.includes("revealblocknotreached") ||
     message.includes("resolvealreadycommitted") ||
+    message.includes("revealwindowstillactive") ||
     message.includes("revealwindowexpired") ||
-    message.includes("resolvenotcommitted")
+    message.includes("resolvenotcommitted") ||
+    message.includes("solostandingepochcannotresolve")
   );
 }
 
@@ -579,14 +621,37 @@ async function tryResolveEpochAction(options: {
     walletClient,
   } = options;
 
-  const est = await publicClient.estimateContractGas({
-    account: accountAddress,
-    address: contractAddress,
+  const data = encodeFunctionData({
     abi: ABI,
     functionName: action,
     args: [epoch],
   });
-  const fees = await publicClient.estimateFeesPerGas();
+  const lineaEstimate = await estimateLineaGasAndFees({
+    publicClient: publicClient as unknown as PublicClient,
+    account: accountAddress,
+    to: contractAddress,
+    abi: ABI as unknown as Abi,
+    functionName: action,
+    args: [epoch],
+  }).catch(() => null);
+  const est = lineaEstimate && lineaEstimate.gasLimit > 0n
+    ? lineaEstimate.gasLimit
+    : await publicClient.estimateContractGas({
+        account: accountAddress,
+        address: contractAddress,
+        abi: ABI,
+        functionName: action,
+        args: [epoch],
+      });
+  const fees =
+    lineaEstimate &&
+    lineaEstimate.baseFeePerGas !== undefined &&
+    lineaEstimate.priorityFeePerGas !== undefined
+      ? {
+          maxFeePerGas: lineaEstimate.baseFeePerGas * 2n + lineaEstimate.priorityFeePerGas,
+          maxPriorityFeePerGas: lineaEstimate.priorityFeePerGas,
+        }
+      : await publicClient.estimateFeesPerGas();
   const { latestNonce, pendingNonce } = await readAgreedKeeperNonce(
     agreementClients,
     accountAddress,
@@ -618,11 +683,6 @@ async function tryResolveEpochAction(options: {
       `keeper_insufficient_funds balance=${keeperBalance.toString()} requiredMaxCost=${requiredMaxCost.toString()} estimatedGas=${est.toString()}`,
     );
   }
-  const data = encodeFunctionData({
-    abi: ABI,
-    functionName: action,
-    args: [epoch],
-  });
   const transactionBase = {
     chainId: APP_CHAIN.id,
     data,
@@ -704,6 +764,7 @@ async function tryResolveEpochAction(options: {
 }
 
 async function startKeeperBot() {
+  installDbProcessShutdownHandlers();
   assertProductionRuntimeConfig("bot");
   const keeperFinalityBlocks = parseRequiredRuntimeFinalityBlocks(
     process.env.INDEXER_FINALITY_BLOCKS,
@@ -781,6 +842,7 @@ async function startKeeperBot() {
   }
 
   let nextLoopDelayMs = 2500;
+  let observedBlockExpiry: { epoch: bigint; atSec: number } | null = null;
   while (true) {
     nextLoopDelayMs = 2500;
     try {
@@ -788,12 +850,35 @@ async function startKeeperBot() {
         agreementClients,
         contractAddress,
       );
-      const { epoch, endTime, isResolved, totalPool } = eligibility;
+      const { epoch, endTime, epochEndBlock, headBlock, isResolved, totalPool } = eligibility;
 
       const now = Math.floor(Date.now() / 1000);
-      const secondsLeft = Number(endTime) - now;
+      const isBlockClosed =
+        epochEndBlock !== undefined &&
+        headBlock !== undefined &&
+        headBlock >= epochEndBlock;
+      if (isBlockClosed) {
+        if (!observedBlockExpiry || observedBlockExpiry.epoch !== epoch) {
+          observedBlockExpiry = { epoch, atSec: now };
+        }
+      } else if (observedBlockExpiry && observedBlockExpiry.epoch !== epoch) {
+        observedBlockExpiry = null;
+      }
+      const effectiveEndTime =
+        observedBlockExpiry && observedBlockExpiry.epoch === epoch
+          ? Math.min(Number(endTime), observedBlockExpiry.atSec)
+          : Number(endTime);
+      const secondsLeft = effectiveEndTime - now;
       const overdue = -secondsLeft;
-      if (!isResolved && totalPool > 0n && secondsLeft <= 5 && secondsLeft >= -2) {
+      const blocksLeft =
+        epochEndBlock !== undefined && headBlock !== undefined && epochEndBlock > headBlock
+          ? Number(epochEndBlock - headBlock)
+          : null;
+      if (
+        !isResolved &&
+        totalPool > 0n &&
+        ((secondsLeft <= 5 && secondsLeft >= -2) || (blocksLeft !== null && blocksLeft <= 2))
+      ) {
         nextLoopDelayMs = 400;
       }
 
@@ -819,19 +904,57 @@ async function startKeeperBot() {
               pendingResolve = savePendingResolve(null);
               await delay(1500);
               continue;
-            } else if (pending.retryAt && Date.now() < pending.retryAt) {
-              process.stdout.write(`\rEpoch #${epoch.toString()} | resolve reverted | retry deferred   `);
-              await delay(1500);
-              continue;
-            } else if (pending.retryAt) {
-              console.warn(`\nResolve retry window reached for epoch ${pending.epoch.toString()}.`);
-              pendingResolve = savePendingResolve(null);
             } else {
-              const retryAt = Date.now() + PENDING_RESOLVE_REVERT_RETRY_MS;
-              console.warn(`\nResolve tx reverted for epoch ${pending.epoch.toString()}; retry deferred until ${new Date(retryAt).toISOString()}.`);
-              pendingResolve = savePendingResolve({ ...pending, retryAt });
-              await delay(1500);
-              continue;
+              let epochAlreadySettled =
+                epoch > pending.epoch || (epoch === pending.epoch && isResolved);
+              if (!epochAlreadySettled) {
+                const latestEligibility = await readAgreedKeeperEligibility(
+                  agreementClients,
+                  contractAddress,
+                );
+                epochAlreadySettled =
+                  latestEligibility.epoch > pending.epoch ||
+                  (latestEligibility.epoch === pending.epoch && latestEligibility.isResolved);
+              }
+              if (epochAlreadySettled) {
+                console.log(
+                  `\nResolve tx reverted for epoch ${pending.epoch.toString()}, but epoch is already settled on-chain. Clearing pending state.`,
+                );
+                pendingResolve = savePendingResolve(null);
+                await delay(400);
+                continue;
+              }
+              const nextStep = await readAgreedKeeperResolveStep(
+                agreementClients,
+                contractAddress,
+                pending.epoch,
+              );
+              if (
+                nextStep.step === "already_resolved" ||
+                nextStep.step === "solo_standing_paused" ||
+                (pending.action && nextStep.step !== pending.action && nextStep.step !== "wait_reveal")
+              ) {
+                console.log(
+                  `\nResolve tx reverted for epoch ${pending.epoch.toString()}, transitioning immediately (${pending.action ?? "unknown"} -> ${nextStep.step}).`,
+                );
+                pendingResolve = savePendingResolve(null);
+                await delay(400);
+                continue;
+              }
+              if (pending.retryAt && Date.now() < pending.retryAt) {
+                process.stdout.write(`\rEpoch #${epoch.toString()} | resolve reverted | retry deferred   `);
+                await delay(1500);
+                continue;
+              } else if (pending.retryAt) {
+                console.warn(`\nResolve retry window reached for epoch ${pending.epoch.toString()}.`);
+                pendingResolve = savePendingResolve(null);
+              } else {
+                const retryAt = Date.now() + PENDING_RESOLVE_REVERT_RETRY_MS;
+                console.warn(`\nResolve tx reverted for epoch ${pending.epoch.toString()}; retry deferred until ${new Date(retryAt).toISOString()}.`);
+                pendingResolve = savePendingResolve({ ...pending, retryAt });
+                await delay(1500);
+                continue;
+              }
             }
           } else {
             const { latestNonce, pendingNonce } = await readAgreedKeeperNonce(
@@ -839,6 +962,23 @@ async function startKeeperBot() {
               account.address,
             );
             if (latestNonce > pending.nonce || pendingNonce > pending.nonce) {
+              if (latestNonce > pending.nonce) {
+                const latestEligibility = await readAgreedKeeperEligibility(
+                  agreementClients,
+                  contractAddress,
+                );
+                if (
+                  latestEligibility.epoch > pending.epoch ||
+                  (latestEligibility.epoch === pending.epoch && latestEligibility.isResolved)
+                ) {
+                  console.log(
+                    `\nNonce ${pending.nonce} already consumed and epoch ${pending.epoch.toString()} settled. Clearing pending state.`,
+                  );
+                  pendingResolve = savePendingResolve(null);
+                  await delay(400);
+                  continue;
+                }
+              }
               process.stdout.write(
                 `\rEpoch #${epoch.toString()} | resolve nonce observed without canonical receipt | ${pending.hash.slice(0, 10)}...   `,
               );
@@ -872,7 +1012,9 @@ async function startKeeperBot() {
         }
       }
 
-      const shouldResolve = secondsLeft <= -GRACE_SECONDS && !isResolved && totalPool > 0n;
+      const blockReady =
+        epochEndBlock === undefined || headBlock === undefined || headBlock > epochEndBlock;
+      const shouldResolve = secondsLeft <= -GRACE_SECONDS && blockReady && !isResolved && totalPool > 0n;
 
       if (shouldResolve) {
         const resolveStep = await readAgreedKeeperResolveStep(
@@ -883,6 +1025,12 @@ async function startKeeperBot() {
         if (resolveStep.step === "already_resolved") {
           process.stdout.write(`\rEpoch #${epoch.toString()} | already resolved   `);
           await delay(400);
+          continue;
+        }
+        if (resolveStep.step === "solo_standing_paused") {
+          nextLoopDelayMs = 5000;
+          process.stdout.write(`\rEpoch #${epoch.toString()} | solo standing order paused (balance protected)   `);
+          await delay(nextLoopDelayMs);
           continue;
         }
         if (resolveStep.step === "wait_reveal") {
@@ -918,7 +1066,7 @@ async function startKeeperBot() {
             await delay(1500);
           } else {
             await sendTelegramAlert(
-              `resolve tx error on epoch \`${epoch.toString()}\`\n\`${safeErr}\``,
+              `resolve tx error on epoch \`${epoch.toString()}\`\n\`${escapeTelegramMarkdown(safeErr)}\``,
               "resolve-tx-error",
             );
             throw txErr;

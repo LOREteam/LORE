@@ -1,6 +1,6 @@
 const WEI_PER_ETH = 10n ** 18n;
 const SIX_DECIMAL_SCALE = 1_000_000n;
-const MINING_GAS_BUFFER_PERCENT = 180n;
+const MINING_GAS_BUFFER_PERCENT = 125n;
 
 export function formatNativeWeiSixDecimals(rawValue: bigint): string {
   const value = rawValue < 0n ? 0n : rawValue;
@@ -18,6 +18,11 @@ export function assertSufficientNativeGasBalance(balance: bigint, requiredCost: 
   const have = formatNativeWeiSixDecimals(balance);
   const need = formatNativeWeiSixDecimals(requiredCost);
   throw new Error(`Not enough ETH for gas: need ~${need} ETH, have ${have} ETH.`);
+}
+
+export function getDynamicPlaceBatchMinGas(tileCount: number, isPiggyback = false): bigint {
+  const clampedTiles = BigInt(Math.max(1, Math.min(25, Math.trunc(tileCount))));
+  return 140_000n + clampedTiles * 12_000n + (isPiggyback ? 110_000n : 0n);
 }
 
 export function getBufferedMiningGasLimit(

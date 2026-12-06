@@ -24,7 +24,12 @@ import { applyNoStoreHeaders } from "../../_lib/responseHeaders";
 import { isAuthorizedHealthDiagnosticsRequest } from "../_lib/diagnosticsAuth";
 import { enforceSharedRateLimit } from "../../_lib/sharedRateLimit";
 import { dbPath } from "../../../../server/db";
-import { getMetaJson, getRecentRewardClaims } from "../../../../server/storage";
+import {
+  getJackpotSyncSummary,
+  getMetaJson,
+  getRecentRewardClaims,
+  getStoredEpochIdsUpTo,
+} from "../../../../server/storage";
 import {
   getIndexerFinalityTargetBlock,
   getIndexerTargetLagBlocks,
@@ -66,20 +71,6 @@ const DEPLOY_BLOCK = getConfiguredDeployBlock(
 );
 const MAX_SAFE_INTEGER_BIGINT = BigInt(Number.MAX_SAFE_INTEGER);
 const dataSyncHealthCache = createRouteCache<DataSyncHealthResponse>(1);
-
-type EpochRow = {
-  winningTile: number;
-  rewardPool: string;
-  isDailyJackpot?: boolean;
-  isWeeklyJackpot?: boolean;
-};
-
-type JackpotRow = {
-  epoch: string;
-  kind: "daily" | "weekly";
-  amount?: string;
-  blockNumber?: string;
-};
 
 type SyncTrendSample = {
   ts: number;
@@ -396,7 +387,7 @@ function safeDiskFreeBytes(filePath: string) {
 
 async function buildDataSyncHealthPayload() {
   const now = Date.now();
-  const [head, chainEpochRaw, surgePoolRaw, grandPoolRaw, dbEpochMeta, dbLastIndexed, dbRepairCursor, dbEpochsRaw, dbJackpotsRaw] =
+  const [head, chainEpochRaw, dbEpochMeta, dbLastIndexed, dbRepairCursor] =
     await Promise.all([
       publicClient.getBlockNumber(),
       publicClient.readContract({
@@ -404,24 +395,10 @@ async function buildDataSyncHealthPayload() {
         abi: READ_ABI,
         functionName: "currentEpoch",
       }),
-      publicClient.readContract({
-        address: CONTRACT_ADDRESS,
-        abi: READ_ABI,
-        functionName: "surgeJackpotPool",
-      }),
-      publicClient.readContract({
-        address: CONTRACT_ADDRESS,
-        abi: READ_ABI,
-        functionName: "grandJackpotPool",
-      }),
       fetchStorageJson<number>("gamedata/_meta/currentEpoch"),
       fetchStorageJson<string>("gamedata/_meta/lastIndexedBlock"),
       fetchStorageJson<string>("gamedata/_meta/repairCursorBlock"),
-      fetchStorageJson<Record<string, EpochRow>>("gamedata/epochs"),
-      fetchStorageJson<Record<string, JackpotRow>>("gamedata/jackpots"),
     ]);
-  void surgePoolRaw;
-  void grandPoolRaw;
   const indexerRunStatus = getMetaJson<IndexerRunStatus>("indexerRunStatus");
   const indexerRepairStatus = getMetaJson<IndexerRepairStatus>("indexerRepairStatus");
   const indexerReconcileStatus = getMetaJson<IndexerReconcileStatus>("indexerReconcileStatus");
@@ -436,12 +413,9 @@ async function buildDataSyncHealthPayload() {
   const lagBlocks = dbLastIndexedBlock !== null ? safeNonNegativeBigintDelta(head, dbLastIndexedBlock) : null;
   const lagToFinalityTargetBlocks = getIndexerTargetLagBlocks(dbLastIndexedBlock, finalityTargetBlock);
 
-  const dbEpochs = dbEpochsRaw.ok && dbEpochsRaw.data ? dbEpochsRaw.data : {};
   const maxEpochToCheck = chainCurrentEpoch !== null ? Math.max(0, chainCurrentEpoch - 1) : 0;
   const presentEpochs = new Set<number>(
-    Object.keys(dbEpochs)
-      .map((key) => parseStoredEpochNumber(key))
-      .filter((epoch): epoch is number => epoch !== null && epoch <= maxEpochToCheck),
+    maxEpochToCheck > 0 ? getStoredEpochIdsUpTo(maxEpochToCheck) : [],
   );
 
   const {
@@ -451,32 +425,24 @@ async function buildDataSyncHealthPayload() {
     missingLatest: missingLatestEpochs,
   } = summarizeEpochCoverage(presentEpochs, maxEpochToCheck);
 
-  const dbJackpots = dbJackpotsRaw.ok && dbJackpotsRaw.data ? Object.values(dbJackpotsRaw.data) : [];
-  const latestDailyRow = dbJackpots
-    .filter((j) => j && j.kind === "daily")
-    .sort((a, b) => (parseStoredEpochNumber(b.epoch) ?? 0) - (parseStoredEpochNumber(a.epoch) ?? 0))[0] ?? null;
-  const latestWeeklyRow = dbJackpots
-    .filter((j) => j && j.kind === "weekly")
-    .sort((a, b) => (parseStoredEpochNumber(b.epoch) ?? 0) - (parseStoredEpochNumber(a.epoch) ?? 0))[0] ?? null;
-  const lastDailyEpoch = latestDailyRow ? parseStoredEpochNumber(latestDailyRow.epoch) : 0;
-  const lastWeeklyEpoch = latestWeeklyRow ? parseStoredEpochNumber(latestWeeklyRow.epoch) : 0;
+  const jackpotSummary = getJackpotSyncSummary();
+  const latestDailyRow = jackpotSummary.latestDaily;
+  const latestWeeklyRow = jackpotSummary.latestWeekly;
+  const lastDailyEpoch =
+    jackpotSummary.latestDailyEpochWithFlag ??
+    (latestDailyRow ? parseStoredEpochNumber(latestDailyRow.epoch) : 0);
+  const lastWeeklyEpoch =
+    jackpotSummary.latestWeeklyEpochWithFlag ??
+    (latestWeeklyRow ? parseStoredEpochNumber(latestWeeklyRow.epoch) : 0);
   const lastDailyAmount = latestDailyRow?.amount ?? formatUnits(0n, 18);
   const lastWeeklyAmount = latestWeeklyRow?.amount ?? formatUnits(0n, 18);
 
-  const dbJackpotKeys = new Set<string>(
-    dbJackpots
-      .filter((j) => j && (j.kind === "daily" || j.kind === "weekly"))
-      .map((j) => `${j.kind}_${j.epoch}`),
-  );
-  const jackpotBlocks = dbJackpots
-    .map((row) => parseStoredBlockNumber(row.blockNumber))
-    .filter((value): value is bigint => value !== null && value > 0n);
-  const latestStoredJackpotBlock = jackpotBlocks.length > 0
-    ? jackpotBlocks.reduce((max, value) => (value > max ? value : max), 0n)
+  const latestStoredJackpotBlock = jackpotSummary.latestStoredJackpotBlock
+    ? parseStoredBlockNumber(jackpotSummary.latestStoredJackpotBlock)
     : null;
 
-  const hasLatestDailyInDb = lastDailyEpoch === null ? false : lastDailyEpoch > 0 ? dbJackpotKeys.has(`daily_${lastDailyEpoch}`) : true;
-  const hasLatestWeeklyInDb = lastWeeklyEpoch === null ? false : lastWeeklyEpoch > 0 ? dbJackpotKeys.has(`weekly_${lastWeeklyEpoch}`) : true;
+  const hasLatestDailyInDb = jackpotSummary.hasLatestDailyInDb;
+  const hasLatestWeeklyInDb = jackpotSummary.hasLatestWeeklyInDb;
   const rewardClaimBlocks = recentRewardClaims
     .map((row) => parseStoredBlockNumber(row.blockNumber))
     .filter((value): value is bigint => value !== null && value > 0n);
@@ -562,7 +528,7 @@ async function buildDataSyncHealthPayload() {
   const jackpotServingMode = deriveServingMode({
     lagBlocks,
     recoveryThreshold: JACKPOT_RECOVERY_BLOCK_LAG,
-    storedCount: dbJackpots.length,
+    storedCount: jackpotSummary.totalStored,
   });
   const recentWinsServingMode = deriveServingMode({
     lagBlocks,
@@ -683,7 +649,7 @@ async function buildDataSyncHealthPayload() {
         lastWeeklyEpoch,
         lastWeeklyAmount,
         hasLatestWeeklyInDb,
-        totalStored: dbJackpots.length,
+        totalStored: jackpotSummary.totalStored,
         servingMode: jackpotServingMode,
       },
       recentWins: {
@@ -765,22 +731,24 @@ async function buildDataSyncHealthPayload() {
 }
 
 function toHealthResponse(authorized: boolean, payload: DataSyncHealthResponse) {
-  return applyNoStoreHeaders(NextResponse.json(
-    authorized ? payload : redactHealthResponse(payload),
-  ));
+  return applyNoStoreHeaders(
+    NextResponse.json(authorized ? payload : redactHealthResponse(payload)),
+  );
 }
 
 function toHealthErrorResponse(authorized: boolean, err: unknown) {
   const privateError = describeSafeRouteError(err).message;
-  return applyNoStoreHeaders(NextResponse.json(
-    {
-      status: "error",
-      error: authorized ? privateError : "Internal error",
-    },
-    {
-      status: 500,
-    },
-  ));
+  return applyNoStoreHeaders(
+    NextResponse.json(
+      {
+        status: "error",
+        error: authorized ? privateError : "Internal error",
+      },
+      {
+        status: 500,
+      },
+    ),
+  );
 }
 
 function scheduleDataSyncRefresh() {

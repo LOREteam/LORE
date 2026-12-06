@@ -12,6 +12,10 @@ const V11_SEPOLIA_EXCLUDED_ADDRESSES = [
   "0xf38f9bfafbf03eb6ae9ba35e905d6d947de98fba",
   "0x985c71613bb73fac5653c253a8ba37cd0ec8ab9a",
   "0x9fd7501d426c72fd8eeb6cc4f765547877e05e82",
+  "0x427a8bf3661d9786b16630061675b28f1c454515",
+  "0x5447fbc8db5f9a0ad749acb1562b7458769b40c6",
+  "0x7ac83443b19c1673358ee994ad3e945757c43647",
+  "0x935d811157e8d789794f64ec5efcccedef4c2ffb",
 ];
 
 const V11_SPEC = {
@@ -34,6 +38,7 @@ const EXPECTED_KEYS = [
   "deployBlock",
   "deploymentStatus",
   "deploymentTransactionHash",
+  "epochBlocks",
   "epochBoundBetSelector",
   "epochBoundBetsRequired",
   "epochDurationSeconds",
@@ -90,8 +95,11 @@ export function parseV11MainnetDeploymentManifest(raw) {
   if (value.lineaTokenAddress !== V11_MAINNET_LINEA_TOKEN_ADDRESS) {
     throw new Error("V11 Mainnet deployment manifest lineaTokenAddress is invalid");
   }
-  if (!Number.isSafeInteger(value.epochDurationSeconds) || value.epochDurationSeconds < 15 || value.epochDurationSeconds > 300) {
+  if (!Number.isSafeInteger(value.epochDurationSeconds) || value.epochDurationSeconds < 30 || value.epochDurationSeconds > 300) {
     throw new Error("V11 Mainnet deployment manifest epochDurationSeconds is invalid");
+  }
+  if (!Number.isSafeInteger(value.epochBlocks) || value.epochBlocks < 5 || value.epochBlocks > 600) {
+    throw new Error("V11 Mainnet deployment manifest epochBlocks is invalid");
   }
   if (!/^[a-f0-9]{40}$/.test(value.sourceArtifactGitSha)) {
     throw new Error("V11 Mainnet deployment manifest sourceArtifactGitSha is invalid");
@@ -272,6 +280,7 @@ export function verifyV11MainnetDeploymentManifest({
     initialOwner: manifest.initialOwner,
     treasuryRecipient: manifest.treasuryRecipient,
     epochDurationSeconds: manifest.epochDurationSeconds,
+    epochBlocks: manifest.epochBlocks,
     lineaTokenAddress: manifest.lineaTokenAddress,
     sourceArtifactGitSha: manifest.sourceArtifactGitSha,
     deploymentManifestSha256: sha256(raw),

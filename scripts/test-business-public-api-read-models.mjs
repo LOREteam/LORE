@@ -4,9 +4,11 @@ import { tmpdir } from "node:os";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import * as publicReadModelPolicyModule from "../app/api/_lib/publicReadModelPolicy.ts";
+import * as rpcLogRangeModule from "../app/api/_lib/rpcLogRange.ts";
 import { runIsolatedBusinessLogicChild } from "./business-logic-isolated-runner.mjs";
 
 const policy = publicReadModelPolicyModule.default ?? publicReadModelPolicyModule;
+const rpcLogRange = rpcLogRangeModule.default ?? rpcLogRangeModule;
 const {
   RECENT_WINS_RECOVERY_POLICY,
   buildPublicReadModelFailure,
@@ -716,13 +718,37 @@ function assertResponsePolicy(createResponse, buildFailure, sanitizeName) {
 export function runPublicApiReadModelTests() {
   assert.deepEqual(RECENT_WINS_RECOVERY_POLICY, {
     logScanChunk: 10_000n,
-    logScanMinChunk: 2_000n,
+    logScanMinChunk: 50n,
     maxBlocks: 100_000n,
     maxRpcCalls: 12,
     maxLogs: 250,
     maxTimeMs: 5_000,
   });
   assert.equal(Object.isFrozen(RECENT_WINS_RECOVERY_POLICY), true);
+
+  const freeTierDrpcError = Object.assign(new Error("InvalidInputRpcError"), {
+    cause: { details: "ranges over 100 blocks are not supported on free plan" },
+  });
+  assert.equal(rpcLogRange.isRpcLogRangeLimitError(freeTierDrpcError), true);
+  assert.equal(rpcLogRange.extractExplicitProviderMaxBlockRange(freeTierDrpcError, 50n), 100n);
+  assert.deepEqual(
+    rpcLogRange.resolveReducedRpcLogChunk({
+      currentChunk: 10_000n,
+      maxChunk: 10_000n,
+      minChunk: 50n,
+      error: freeTierDrpcError,
+    }),
+    { nextChunk: 100n, nextMaxChunk: 100n },
+  );
+  assert.deepEqual(
+    rpcLogRange.resolveReducedRpcLogChunk({
+      currentChunk: 100n,
+      maxChunk: 100n,
+      minChunk: 50n,
+      error: new Error("query returned more than 10000 results"),
+    }),
+    { nextChunk: 50n, nextMaxChunk: 100n },
+  );
 
   assertEpochPolicy(parsePublicRewardsEpochs);
   assertSnapshotFreshnessPolicy(isFreshPublicReadModelSnapshot);

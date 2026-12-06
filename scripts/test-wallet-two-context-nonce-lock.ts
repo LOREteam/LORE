@@ -496,6 +496,7 @@ const server = createServer((request, response) => {
     response.end([
       `export const APP_CHAIN = { id: ${CHAIN_ID} };`,
       `export const APP_NETWORK = "mainnet";`,
+      `export const CONTRACT_ADDRESS = ${JSON.stringify(SPENDER)};`,
       `export const GAME_ABI = [];`,
       `export const TOKEN_ABI = [];`,
     ].join("\n"));

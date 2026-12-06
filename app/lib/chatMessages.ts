@@ -16,7 +16,7 @@ export function normalizeChatMessageAvatar(value: unknown) {
 }
 
 export function sortChatMessagesAsc(messages: ChatMessage[]) {
-  return [...messages].sort((a, b) => {
+  return messages.toSorted((a, b) => {
     if (a.timestamp !== b.timestamp) return a.timestamp - b.timestamp;
     return a.id.localeCompare(b.id);
   });

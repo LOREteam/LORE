@@ -1,4 +1,5 @@
 import { parseUnits } from "viem";
+import { MIN_BET_PER_TILE_LINEA } from "../constants";
 import { log } from "../logger";
 import { delay, normalizeDecimalInput, validateBetAmount } from "../utils";
 import {
@@ -49,7 +50,7 @@ export async function runManualMineAttempt(options: RunManualMineAttemptOptions)
     prepareBetConfirmation,
     source,
   } = options;
-  const validationError = validateBetAmount(betAmountStr);
+  const validationError = validateBetAmount(betAmountStr, MIN_BET_PER_TILE_LINEA);
   if (validationError) throw new Error(validationError);
   const normalized = normalizeDecimalInput(betAmountStr.trim());
   const singleAmountRaw = parseUnits(normalized, 18);

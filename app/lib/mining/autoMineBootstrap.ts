@@ -1,6 +1,6 @@
 import { encodeFunctionData, maxUint256 } from "viem";
 import type { PublicClient } from "viem";
-import { APP_CHAIN_ID, CONTRACT_ADDRESS, LINEA_TOKEN_ADDRESS, TOKEN_ABI } from "../constants";
+import { APP_CHAIN_ID, CONTRACT_ADDRESS, GAME_ABI, LINEA_TOKEN_ADDRESS, TOKEN_ABI } from "../constants";
 import { log } from "../logger";
 import {
   clearVerifiedPendingMiningApprovalState,
@@ -113,7 +113,7 @@ export async function prepareAutoMineBootstrap({
   waitReceipt,
   writeApprove,
 }: PrepareAutoMineBootstrapOptions) {
-  const initBalance = await readWithNetworkRetry({
+  const [initBalance, vaultBal] = await readWithNetworkRetry({
     actionLabel: "reading initial balance",
     initialMs: networkInitialMs,
     isActive: autoMineActive,
@@ -121,20 +121,35 @@ export async function prepareAutoMineBootstrap({
     maxMs: maxNetworkMs,
     onProgress,
     read: async () =>
-      (await withMiningRpcTimeout(publicClient.readContract({
-        address: LINEA_TOKEN_ADDRESS,
-        abi: TOKEN_ABI,
-        functionName: "balanceOf",
-        args: [actorAddress],
-      }), "bootstrap.balanceOf")) as bigint,
+      Promise.all([
+        withMiningRpcTimeout(publicClient.readContract({
+          address: LINEA_TOKEN_ADDRESS,
+          abi: TOKEN_ABI,
+          functionName: "balanceOf",
+          args: [actorAddress],
+        }), "bootstrap.balanceOf") as Promise<bigint>,
+        withMiningRpcTimeout(publicClient.readContract({
+          address: CONTRACT_ADDRESS,
+          abi: GAME_ABI,
+          functionName: "vaultBalance",
+          args: [actorAddress],
+        }), "bootstrap.vaultBalance").catch(() => 0n) as Promise<bigint>,
+      ]),
     shouldRetry: isNetworkError,
   });
 
-  if (initBalance < roundCost) {
-    const have = formatLineaWeiOneDecimal(initBalance);
+  const effectiveBalance = initBalance + vaultBal;
+  if (effectiveBalance < roundCost) {
+    const have = formatLineaWeiOneDecimal(effectiveBalance);
     const need = formatLineaWeiOneDecimal(roundCost);
     await onCannotStart(`Cannot start: need ${need} LINEA per round, have ${have} LINEA`);
     return false;
+  }
+
+  // Vault funds are consumed first on-chain; only wallet shortfall requires ERC-20 allowance.
+  const requiredAllowance = absoluteTotal > vaultBal ? absoluteTotal - vaultBal : 0n;
+  if (requiredAllowance === 0n) {
+    return true;
   }
 
   const approvalAgreementClients = createPendingMiningAgreementClients();
@@ -162,7 +177,7 @@ export async function prepareAutoMineBootstrap({
     if (deadline === null) return false;
     while (autoMineActive() && Date.now() < deadline) {
       try {
-        if ((await readAllowance()) >= absoluteTotal) {
+        if ((await readAllowance()) >= requiredAllowance) {
           clearApprovalState();
           refetchAllowance();
           return true;
@@ -215,7 +230,7 @@ export async function prepareAutoMineBootstrap({
     pendingApprovalState = migrated;
   }
 
-  if (await readAllowance() >= absoluteTotal) {
+  if (await readAllowance() >= requiredAllowance) {
     clearApprovalState();
     refetchAllowance();
     return true;

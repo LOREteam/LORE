@@ -27,32 +27,59 @@ export async function findLatestCanonicalCheckpoint(
   checkpoints: IndexerBlockCheckpoint[],
   readCanonicalBlockHash: (blockNumber: bigint) => Promise<string>,
 ): Promise<IndexerBlockCheckpoint | null> {
-  const ordered = [...checkpoints].sort((left, right) => {
-    const leftBlock = parseCheckpointBlockNumber(left.blockNumber);
-    const rightBlock = parseCheckpointBlockNumber(right.blockNumber);
-    return leftBlock === rightBlock ? 0 : leftBlock > rightBlock ? -1 : 1;
-  });
+  if (checkpoints.length === 0) return null;
 
-  for (const checkpoint of ordered) {
+  const normalized = checkpoints.map((checkpoint) => {
     const blockNumber = parseCheckpointBlockNumber(checkpoint.blockNumber);
     const storedHash = normalizeBlockHash(checkpoint.blockHash);
     if (storedHash === null) {
       throw new Error(`invalid stored indexer checkpoint hash at block ${blockNumber}`);
     }
-    const canonicalHash = normalizeBlockHash(await readCanonicalBlockHash(blockNumber));
+    return { blockNumber, storedHash };
+  });
+
+  // Sort newest -> oldest; canonical blocks form a contiguous suffix from some index onward.
+  const ordered = normalized.sort((left, right) =>
+    left.blockNumber === right.blockNumber ? 0 : left.blockNumber > right.blockNumber ? -1 : 1,
+  );
+
+  const checkEntry = async (entry: { blockNumber: bigint; storedHash: string }) => {
+    const canonicalHash = normalizeBlockHash(await readCanonicalBlockHash(entry.blockNumber));
     if (canonicalHash === null) {
-      throw new Error(`invalid canonical block hash response at block ${blockNumber}`);
+      throw new Error(`invalid canonical block hash response at block ${entry.blockNumber}`);
     }
-    if (canonicalHash === storedHash) {
-      return {
-        blockNumber: blockNumber.toString(),
-        blockHash: storedHash,
-      };
+    return canonicalHash === entry.storedHash;
+  };
+
+  if (await checkEntry(ordered[0])) {
+    return {
+      blockNumber: ordered[0].blockNumber.toString(),
+      blockHash: ordered[0].storedHash,
+    };
+  }
+
+  let lo = 1;
+  let hi = ordered.length - 1;
+  let bestIndex = -1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >>> 1;
+    if (await checkEntry(ordered[mid])) {
+      bestIndex = mid;
+      hi = mid - 1;
+    } else {
+      lo = mid + 1;
     }
   }
 
-  return null;
+  if (bestIndex === -1) return null;
+  const best = ordered[bestIndex];
+  return {
+    blockNumber: best.blockNumber.toString(),
+    blockHash: best.storedHash,
+  };
 }
+
+const LOG_BLOCK_VERIFY_CONCURRENCY = 6;
 
 export async function verifyCanonicalLogBlockHashes(
   logs: CanonicalLogReference[],
@@ -74,13 +101,29 @@ export async function verifyCanonicalLogBlockHashes(
     hashesByBlock.set(log.blockNumber, blockHash);
   }
 
-  for (const [blockNumber, logBlockHash] of hashesByBlock) {
-    const canonicalHash = normalizeBlockHash(await readCanonicalBlockHash(blockNumber));
-    if (canonicalHash === null) {
-      throw new Error(`invalid canonical block hash response at block ${blockNumber}`);
+  const blockHashCache = new Map<bigint, Promise<string>>();
+  const readCachedCanonicalHash = (blockNumber: bigint) => {
+    let pending = blockHashCache.get(blockNumber);
+    if (!pending) {
+      pending = readCanonicalBlockHash(blockNumber);
+      blockHashCache.set(blockNumber, pending);
     }
-    if (canonicalHash !== logBlockHash) {
-      throw new Error(`non-canonical log block detected at block ${blockNumber}`);
-    }
+    return pending;
+  };
+
+  const entries = [...hashesByBlock.entries()];
+  for (let offset = 0; offset < entries.length; offset += LOG_BLOCK_VERIFY_CONCURRENCY) {
+    const batch = entries.slice(offset, offset + LOG_BLOCK_VERIFY_CONCURRENCY);
+    await Promise.all(
+      batch.map(async ([blockNumber, logBlockHash]) => {
+        const canonicalHash = normalizeBlockHash(await readCachedCanonicalHash(blockNumber));
+        if (canonicalHash === null) {
+          throw new Error(`invalid canonical block hash response at block ${blockNumber}`);
+        }
+        if (canonicalHash !== logBlockHash) {
+          throw new Error(`non-canonical log block detected at block ${blockNumber}`);
+        }
+      }),
+    );
   }
 }

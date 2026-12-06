@@ -1,7 +1,7 @@
 "use client";
 
 import { useMemo } from "react";
-import { useReadContract } from "wagmi";
+import { useBlockNumber, useReadContract } from "wagmi";
 import { APP_CHAIN_ID, CONTRACT_ADDRESS, GAME_ABI, LINEA_TOKEN_ADDRESS, TOKEN_ABI } from "../lib/constants";
 
 interface UseGameGridReadsOptions {
@@ -15,6 +15,24 @@ interface UseGameGridReadsOptions {
   epochEndInterval: number;
   liveGridInterval: number;
   gridEpochInterval: number;
+}
+
+export function getGameGridReadQueryFlags({
+  liveContractReadsEnabled,
+  isRevealing,
+  resolvedCurrentEpoch,
+  gridDisplayEpochBigInt,
+}: {
+  liveContractReadsEnabled: boolean;
+  isRevealing: boolean;
+  resolvedCurrentEpoch?: bigint;
+  gridDisplayEpochBigInt: bigint | null;
+}) {
+  return {
+    epochQueriesEnabled: liveContractReadsEnabled && !!resolvedCurrentEpoch,
+    tileQueryEnabled: (liveContractReadsEnabled || isRevealing) && !!gridDisplayEpochBigInt,
+    gridEpochQueryEnabled: (liveContractReadsEnabled || isRevealing) && !!gridDisplayEpochBigInt,
+  };
 }
 
 export function useGameGridReads({
@@ -31,22 +49,42 @@ export function useGameGridReads({
 }: UseGameGridReadsOptions) {
   const chainId = APP_CHAIN_ID;
 
-  const { data: epochEndTime, refetch: refetchEpochEndTime } = useReadContract({
+  const { epochQueriesEnabled, tileQueryEnabled, gridEpochQueryEnabled } = getGameGridReadQueryFlags({
+    liveContractReadsEnabled,
+    isRevealing,
+    resolvedCurrentEpoch,
+    gridDisplayEpochBigInt,
+  });
+
+  const { data: epochEndTimeData, refetch: refetchEpochEndTime } = useReadContract({
     address: CONTRACT_ADDRESS,
     abi: GAME_ABI,
     functionName: "epochEndTime",
     chainId,
-    query: { enabled: liveContractReadsEnabled && !!resolvedCurrentEpoch, refetchInterval: epochEndInterval },
+    query: { enabled: epochQueriesEnabled, refetchInterval: epochEndInterval },
   });
 
-  const { data: tileData, refetch: refetchTileData } = useReadContract({
+  const { data: epochEndBlockData, refetch: refetchEpochEndBlock } = useReadContract({
+    address: CONTRACT_ADDRESS,
+    abi: GAME_ABI,
+    functionName: "epochEndBlock",
+    chainId,
+    query: { enabled: epochQueriesEnabled, refetchInterval: epochEndInterval },
+  });
+
+  const { data: currentBlockData } = useBlockNumber({
+    chainId,
+    query: { enabled: epochQueriesEnabled, refetchInterval: epochEndInterval },
+  });
+
+  const { data: tileDataRaw, refetch: refetchTileData } = useReadContract({
     address: CONTRACT_ADDRESS,
     abi: GAME_ABI,
     functionName: "getTileData",
     args: gridDisplayEpochBigInt ? [gridDisplayEpochBigInt] : undefined,
     chainId,
     query: {
-      enabled: liveContractReadsEnabled && !!gridDisplayEpochBigInt,
+      enabled: tileQueryEnabled,
       refetchInterval: isPageVisible ? liveGridInterval : 30_000,
     },
   });
@@ -84,41 +122,39 @@ export function useGameGridReads({
     },
   });
 
-  useReadContract({
-    address: CONTRACT_ADDRESS,
-    abi: GAME_ABI,
-    functionName: "epochEndTime",
-    chainId,
-    query: { enabled: liveContractReadsEnabled && !!prefetchEpoch && isPageVisible, refetchInterval: 0 },
-  });
-
   const gridAndCurrentAreSame =
     gridDisplayEpochBigInt != null &&
     resolvedCurrentEpoch != null &&
     gridDisplayEpochBigInt === resolvedCurrentEpoch;
 
-  const { data: gridEpochData, refetch: refetchGridEpochData } = useReadContract({
+  const { data: gridEpochDataRaw, refetch: refetchGridEpochData } = useReadContract({
     address: CONTRACT_ADDRESS,
     abi: GAME_ABI,
     functionName: "epochs",
     args: gridDisplayEpochBigInt ? [gridDisplayEpochBigInt] : undefined,
     chainId,
-    query: { enabled: liveContractReadsEnabled && !!gridDisplayEpochBigInt, refetchInterval: gridEpochInterval },
+    query: {
+      enabled: gridEpochQueryEnabled,
+      refetchInterval: gridEpochInterval,
+    },
   });
 
-  const { data: separateCurrentEpochData } = useReadContract({
+  const separateCurrentEpochQueryEnabled =
+    liveContractReadsEnabled && !!resolvedCurrentEpoch && !gridAndCurrentAreSame;
+
+  const { data: separateCurrentEpochDataRaw } = useReadContract({
     address: CONTRACT_ADDRESS,
     abi: GAME_ABI,
     functionName: "epochs",
     args: resolvedCurrentEpoch ? [resolvedCurrentEpoch] : undefined,
     chainId,
     query: {
-      enabled: liveContractReadsEnabled && !!resolvedCurrentEpoch && !gridAndCurrentAreSame,
+      enabled: separateCurrentEpochQueryEnabled,
       refetchInterval: isPageVisible ? liveGridInterval : 20000,
     },
   });
 
-  const { data: currentAllowance, refetch: refetchAllowance } = useReadContract({
+  const { data: currentAllowanceData, refetch: refetchAllowance } = useReadContract({
     address: LINEA_TOKEN_ADDRESS,
     abi: TOKEN_ABI,
     functionName: "allowance",
@@ -127,10 +163,23 @@ export function useGameGridReads({
     query: { enabled: !!walletAddress },
   });
 
+  const epochEndTime = epochQueriesEnabled ? epochEndTimeData : undefined;
+  const epochEndBlockRaw = epochQueriesEnabled ? epochEndBlockData : undefined;
+  const currentBlockRaw = epochQueriesEnabled ? currentBlockData : undefined;
+  const tileData = tileQueryEnabled ? tileDataRaw : undefined;
+  const gridEpochData = gridEpochQueryEnabled ? gridEpochDataRaw : undefined;
+  const separateCurrentEpochData = separateCurrentEpochQueryEnabled
+    ? separateCurrentEpochDataRaw
+    : undefined;
+  const currentAllowance = walletAddress ? currentAllowanceData : undefined;
+
   return useMemo(
     () => ({
       epochEndTime,
       refetchEpochEndTime,
+      epochEndBlockRaw,
+      refetchEpochEndBlock,
+      currentBlockRaw,
       tileData,
       refetchTileData,
       gridAndCurrentAreSame,
@@ -143,6 +192,9 @@ export function useGameGridReads({
     [
       epochEndTime,
       refetchEpochEndTime,
+      epochEndBlockRaw,
+      refetchEpochEndBlock,
+      currentBlockRaw,
       tileData,
       refetchTileData,
       gridAndCurrentAreSame,

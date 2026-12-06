@@ -11,21 +11,35 @@ import {
   LINEA_TOKEN_ADDRESS,
 } from "../lib/constants";
 import {
-  assertKeeperFeeBudget,
+  assertNormalFeeBudget,
   getFallbackFeeOverrides,
   getKeeperFeeOverrides,
   getLineaFeeOverrides,
   isLineaFeePolicyError,
 } from "../lib/lineaFees";
-import { recordLineaEstimateGasShadow } from "../lib/lineaEstimateGasShadow";
+import { estimateLineaGasAndFees, recordLineaEstimateGasShadow } from "../lib/lineaEstimateGasShadow";
 import { log } from "../lib/logger";
-import { assertSufficientNativeGasBalance, getBufferedMiningGasLimit } from "../lib/miningGasPolicy";
+import {
+  assertSufficientNativeGasBalance,
+  getBufferedMiningGasLimit,
+  getDynamicPlaceBatchMinGas,
+} from "../lib/miningGasPolicy";
 import type { GasOverrides } from "./useMining.types";
 import { isEstimateGasOutOfGasError, isMissingTokenGetterError, isNetworkError, withMiningRpcTimeout } from "./useMining.shared";
 
 type FeeEstimate = Awaited<ReturnType<PublicClient["estimateFeesPerGas"]>>;
 const FEE_ESTIMATE_CACHE_TTL_MS = 3_000;
-const APPROVAL_GAS_LIMIT = 90_000n;
+const APPROVAL_GAS_LIMIT = 65_000n;
+
+function popcountMask(maskValue: unknown): number {
+  let x = typeof maskValue === "bigint" ? Number(maskValue & 0x1ffffffn) : Number(maskValue ?? 0) & 0x1ffffff;
+  let count = 0;
+  while (x > 0) {
+    count += x & 1;
+    x >>= 1;
+  }
+  return count;
+}
 
 interface UseMiningRuntimeHelpersOptions {
   getActorAddress: () => string | null;
@@ -91,12 +105,13 @@ export function useMiningRuntimeHelpers({
     return pending;
   }, [publicClientRef]);
 
-  const getBumpedFees = useCallback(async (percent: bigint = gasBumpBase) => {
+  const getBumpedFees = useCallback(async (percent: bigint = gasBumpBase, attempt = 0) => {
     if (!publicClientRef.current) return getFallbackFeeOverrides(APP_CHAIN_ID, "normal");
     try {
       const fees = await readFeeEstimate("estimateFeesPerGas");
       if (!fees) return getFallbackFeeOverrides(APP_CHAIN_ID, "normal");
-      return getLineaFeeOverrides(fees, APP_CHAIN_ID, percent, percent);
+      const priorityBump = attempt > 0 || percent > gasBumpBase ? percent : 100n;
+      return getLineaFeeOverrides(fees, APP_CHAIN_ID, percent, priorityBump);
     } catch (err) {
       log.warn("AutoMine", "fee estimation failed, letting wallet decide", err);
     }
@@ -116,21 +131,23 @@ export function useMiningRuntimeHelpers({
   }, [publicClientRef, readFeeEstimate]);
 
   const getApproveFees = useCallback(async (attempt = 0) => {
-    if (!publicClientRef.current) return getFallbackFeeOverrides(APP_CHAIN_ID, "keeper");
+    if (!publicClientRef.current) return getFallbackFeeOverrides(APP_CHAIN_ID, "normal");
     try {
       const fees = await readFeeEstimate("estimateApproveFeesPerGas");
-      if (!fees) return getFallbackFeeOverrides(APP_CHAIN_ID, "keeper");
-      const maxFeeBump = 130n + BigInt(attempt) * 25n;
-      const priorityBump = 125n + BigInt(attempt) * 20n;
-      const feeOverrides = getKeeperFeeOverrides(fees, APP_CHAIN_ID, maxFeeBump, priorityBump);
-      assertKeeperFeeBudget(feeOverrides, APPROVAL_GAS_LIMIT, APP_CHAIN_ID, "approval");
+      if (!fees) return getFallbackFeeOverrides(APP_CHAIN_ID, "normal");
+      const maxFeeBump = 105n + BigInt(attempt) * 15n;
+      const priorityBump = attempt > 0 ? 105n + BigInt(attempt) * 10n : 100n;
+      const feeOverrides = getLineaFeeOverrides(fees, APP_CHAIN_ID, maxFeeBump, priorityBump);
+      assertNormalFeeBudget(feeOverrides, APPROVAL_GAS_LIMIT, APP_CHAIN_ID);
       return feeOverrides;
     } catch (err) {
       if (isLineaFeePolicyError(err)) throw err;
       log.warn("Approve", "approve fee estimation failed, falling back", err);
     }
-    return getFallbackFeeOverrides(APP_CHAIN_ID, "keeper");
+    return getFallbackFeeOverrides(APP_CHAIN_ID, "normal");
   }, [publicClientRef, readFeeEstimate]);
+
+  const verifiedContractTokenKeyRef = useRef<string | null>(null);
 
   const assertContractTokenMatches = useCallback(async () => {
     const pc = publicClientRef.current;
@@ -141,6 +158,11 @@ export function useMiningRuntimeHelpers({
         tokenGetterWarningShownRef.current = true;
         log.warn("AutoMine", "token preflight disabled for configured contract profile");
       }
+      return;
+    }
+
+    const tokenVerificationKey = `${APP_CHAIN_ID}:${CONTRACT_ADDRESS.toLowerCase()}:${LINEA_TOKEN_ADDRESS.toLowerCase()}`;
+    if (verifiedContractTokenKeyRef.current === tokenVerificationKey) {
       return;
     }
 
@@ -163,6 +185,7 @@ export function useMiningRuntimeHelpers({
     if (deployedToken.toLowerCase() !== LINEA_TOKEN_ADDRESS.toLowerCase()) {
       throw new Error(`Contract token mismatch: expected ${LINEA_TOKEN_ADDRESS}, got ${deployedToken}`);
     }
+    verifiedContractTokenKeyRef.current = tokenVerificationKey;
   }, [publicClientRef, tokenGetterWarningShownRef]);
 
   const getRequiredNativeCost = useCallback(
@@ -205,13 +228,45 @@ export function useMiningRuntimeHelpers({
 
   const estimateGas = useCallback(
     async (functionName: string, args: readonly unknown[], bufferExtra: bigint) => {
+      const dynamicBatchMin =
+        functionName === "placeBatchBetsBitmapForEpoch" || functionName === "reinvestBetsBitmapForEpoch"
+          ? getDynamicPlaceBatchMinGas(popcountMask(args[1]))
+          : minGasPlaceBet;
       const minGas =
         functionName === "placeBatchBetsBitmapForEpoch" || functionName === "reinvestBetsBitmapForEpoch"
-          ? minGasPlaceBatch
+          ? (dynamicBatchMin < minGasPlaceBatch ? dynamicBatchMin : minGasPlaceBatch)
           : minGasPlaceBet;
       const pc = publicClientRef.current;
       const actorAddress = getActorAddress();
       if (!pc || !actorAddress) return minGas;
+
+      if (typeof (pc as unknown as { request?: unknown }).request === "function") {
+        const lineaEst = await withMiningRpcTimeout(
+          estimateLineaGasAndFees({
+            publicClient: pc,
+            account: actorAddress as `0x${string}`,
+            to: CONTRACT_ADDRESS,
+            abi: GAME_ABI as Abi,
+            functionName,
+            args,
+          }),
+          `linea_estimateGas:${functionName}`,
+        ).catch(() => null);
+        if (lineaEst && lineaEst.gasLimit > 0n) {
+          if (lineaEst.baseFeePerGas !== undefined && lineaEst.priorityFeePerGas !== undefined) {
+            feeEstimateCacheRef.current = {
+              expiresAt: Date.now() + FEE_ESTIMATE_CACHE_TTL_MS,
+              promise: null,
+              value: {
+                maxFeePerGas: lineaEst.baseFeePerGas * 2n + lineaEst.priorityFeePerGas,
+                maxPriorityFeePerGas: lineaEst.priorityFeePerGas,
+              } as FeeEstimate,
+            };
+          }
+          return getBufferedMiningGasLimit(lineaEst.gasLimit, minGas, bufferExtra);
+        }
+      }
+
       try {
         const est = await withMiningRpcTimeout(pc.estimateContractGas({
           account: actorAddress as `0x${string}`,

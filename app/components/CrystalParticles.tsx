@@ -3,15 +3,15 @@
 import React, { useEffect, useRef } from "react";
 import { useReducedMotion } from "../hooks/useReducedMotion";
 
-const PARTICLE_COUNT = 22;
-const MOBILE_PARTICLE_COUNT = 10;
-const FRAME_INTERVAL_MS = 50;
+const PARTICLE_COUNT = 34;
+const MOBILE_PARTICLE_COUNT = 14;
+const FRAME_INTERVAL_MS = 45;
 const COLORS = [
-  "rgba(139, 92, 246, 0.6)",   // violet
-  "rgba(167, 139, 250, 0.5)",  // lavender
-  "rgba(34, 211, 238, 0.4)",   // cyan
-  "rgba(192, 132, 252, 0.3)",  // light purple
-  "rgba(99, 102, 241, 0.35)",  // indigo
+  "rgba(167, 139, 250, 0.72)",  // luminous violet
+  "rgba(34, 211, 238, 0.56)",   // electric cyan
+  "rgba(251, 191, 36, 0.48)",   // molten gold spark
+  "rgba(216, 180, 254, 0.45)",  // crystal lavender
+  "rgba(129, 140, 248, 0.5)",   // cosmic indigo
 ];
 
 interface Particle {
@@ -182,8 +182,8 @@ export const CrystalParticles = React.memo(function CrystalParticles() {
     <canvas
       ref={canvasRef}
       aria-hidden="true"
-      className="fixed inset-0 pointer-events-none z-0"
-      style={{ opacity: 0.6 }}
+      className="fixed inset-0 pointer-events-none z-0 transform-gpu"
+      style={{ opacity: 0.68 }}
     />
   );
 });

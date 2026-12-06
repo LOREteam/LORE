@@ -190,7 +190,7 @@ export async function GET(request: Request) {
       finishRouteMetric(metric, 200);
       return jsonNoStore(staleCache);
     }
-    failRouteMetric(metric, 500);
-    return jsonNoStore({ wins: [], error: "fetch failed" }, 500);
+    failRouteMetric(metric, 503);
+    return jsonNoStore({ wins: [], error: "Upstream RPC unavailable" }, 503);
   }
 }

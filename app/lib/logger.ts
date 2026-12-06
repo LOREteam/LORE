@@ -38,9 +38,10 @@ function safeJsonStringify(value: unknown, space?: number) {
   return JSON.stringify(value, jsonReplacer, space) ?? "null";
 }
 
-function clampLogString(value: string): string {
-  if (value.length <= MAX_LOG_STRING_LENGTH) return value;
-  return `${value.slice(0, MAX_LOG_STRING_LENGTH)}...<truncated>`;
+function clampLogString(value: unknown): string {
+  const safeValue = typeof value === "string" ? value : String(value ?? "");
+  if (safeValue.length <= MAX_LOG_STRING_LENGTH) return safeValue;
+  return `${safeValue.slice(0, MAX_LOG_STRING_LENGTH)}...<truncated>`;
 }
 
 function clampSupportLogValue(value: unknown, depth = 0): unknown {

@@ -1,10 +1,13 @@
-import { NextRequest } from "next/server";
+import { NextRequest, NextResponse } from "next/server";
 import { createRouteCache } from "../_lib/routeCache";
 import { logRouteError } from "../_lib/routeError";
 import { applyNoStoreHeaders } from "../_lib/responseHeaders";
+import { acquireResponseConcurrencySlot } from "../_lib/responseConcurrencyBudget";
+import { getClientIdentity } from "../_lib/clientIdentity";
+import { setLiveStreamSubscriberCount, touchOnlinePresence } from "../_lib/onlinePresence";
 import { enforceSharedRateLimit } from "../_lib/sharedRateLimit";
 import {
-  getLiveStatePayloadWithSnapshotFallback,
+  getSharedLiveStatePayload,
   type LiveStatePayload,
 } from "../live-state/shared";
 
@@ -15,19 +18,49 @@ const STREAM_HEARTBEAT_INTERVAL_MS = 15_000;
 const STREAM_MAX_LIFETIME_MS = 5 * 60_000;
 const SHARED_SNAPSHOT_TTL_MS = 1_500;
 const SHARED_SNAPSHOT_CACHE_KEY = "sse-live-state";
+const STREAM_GLOBAL_BUDGET_KEY = "api-live-stream-global";
+const MAX_CONCURRENT_SSE_STREAMS_GLOBAL = 250;
+const MAX_CONCURRENT_SSE_STREAMS_PER_CLIENT = 6;
 
-const sharedStreamCache = createRouteCache<LiveStatePayload>(2);
-let sharedInflight: Promise<LiveStatePayload> | null = null;
+type SerializedLiveFrame = {
+  signature: string;
+  frameBytes: Uint8Array;
+};
 
-async function readSharedLiveState(): Promise<LiveStatePayload> {
+type StreamSubscriber = {
+  lastSignature: string;
+  expiresAt: number;
+  enqueue: (bytes: Uint8Array) => boolean;
+  close: () => void;
+};
+
+const sharedEncoder = new TextEncoder();
+const HEARTBEAT_FRAME_BYTES = sharedEncoder.encode(": heartbeat\n\n");
+const sharedStreamCache = createRouteCache<SerializedLiveFrame>(2);
+let sharedInflight: Promise<SerializedLiveFrame> | null = null;
+const activeSubscribers = new Set<StreamSubscriber>();
+let sharedPollTimer: ReturnType<typeof setInterval> | null = null;
+let sharedHeartbeatTimer: ReturnType<typeof setInterval> | null = null;
+let sharedBroadcastInFlight = false;
+
+function serializeLiveStateFrame(payload: LiveStatePayload): SerializedLiveFrame {
+  const fullJson = JSON.stringify(payload);
+  const fetchedAtTokenIndex = fullJson.lastIndexOf(',"fetchedAt":');
+  const signature = fetchedAtTokenIndex > 0 ? fullJson.slice(0, fetchedAtTokenIndex) : fullJson;
+  const frameBytes = sharedEncoder.encode(`event: live-state\ndata: ${fullJson}\n\n`);
+  return { signature, frameBytes };
+}
+
+async function readSharedLiveFrame(): Promise<SerializedLiveFrame> {
   const now = Date.now();
   const cached = sharedStreamCache.getFresh(SHARED_SNAPSHOT_CACHE_KEY, now);
   if (cached) return cached;
   if (!sharedInflight) {
-    sharedInflight = getLiveStatePayloadWithSnapshotFallback()
+    sharedInflight = getSharedLiveStatePayload(SHARED_SNAPSHOT_TTL_MS)
       .then((payload) => {
-        sharedStreamCache.set(SHARED_SNAPSHOT_CACHE_KEY, payload, SHARED_SNAPSHOT_TTL_MS);
-        return payload;
+        const frame = serializeLiveStateFrame(payload);
+        sharedStreamCache.set(SHARED_SNAPSHOT_CACHE_KEY, frame, SHARED_SNAPSHOT_TTL_MS);
+        return frame;
       })
       .finally(() => {
         sharedInflight = null;
@@ -36,10 +69,67 @@ async function readSharedLiveState(): Promise<LiveStatePayload> {
   return sharedInflight;
 }
 
-function getPayloadSignature(payload: LiveStatePayload): string {
-  const { fetchedAt, ...rest } = payload;
-  void fetchedAt;
-  return JSON.stringify(rest);
+function stopSharedBroadcasterIfIdle() {
+  if (activeSubscribers.size > 0) return;
+  if (sharedPollTimer) {
+    clearInterval(sharedPollTimer);
+    sharedPollTimer = null;
+  }
+  if (sharedHeartbeatTimer) {
+    clearInterval(sharedHeartbeatTimer);
+    sharedHeartbeatTimer = null;
+  }
+}
+
+async function broadcastSharedSnapshot() {
+  if (activeSubscribers.size === 0 || sharedBroadcastInFlight) return;
+  sharedBroadcastInFlight = true;
+  try {
+    const frame = await readSharedLiveFrame();
+    const now = Date.now();
+    for (const subscriber of [...activeSubscribers]) {
+      if (now >= subscriber.expiresAt) {
+        subscriber.close();
+        continue;
+      }
+      if (subscriber.lastSignature === frame.signature) continue;
+      if (subscriber.enqueue(frame.frameBytes)) {
+        subscriber.lastSignature = frame.signature;
+      }
+    }
+  } catch (err) {
+    logRouteError("api/live-stream", err, { phase: "broadcast-snapshot" });
+  } finally {
+    sharedBroadcastInFlight = false;
+    stopSharedBroadcasterIfIdle();
+  }
+}
+
+function broadcastSharedHeartbeat() {
+  if (activeSubscribers.size === 0) {
+    stopSharedBroadcasterIfIdle();
+    return;
+  }
+  const now = Date.now();
+  for (const subscriber of [...activeSubscribers]) {
+    if (now >= subscriber.expiresAt) {
+      subscriber.close();
+      continue;
+    }
+    subscriber.enqueue(HEARTBEAT_FRAME_BYTES);
+  }
+  stopSharedBroadcasterIfIdle();
+}
+
+function ensureSharedBroadcasterStarted() {
+  if (!sharedPollTimer) {
+    sharedPollTimer = setInterval(() => {
+      void broadcastSharedSnapshot();
+    }, STREAM_POLL_INTERVAL_MS);
+  }
+  if (!sharedHeartbeatTimer) {
+    sharedHeartbeatTimer = setInterval(broadcastSharedHeartbeat, STREAM_HEARTBEAT_INTERVAL_MS);
+  }
 }
 
 export async function GET(request: NextRequest) {
@@ -52,23 +142,61 @@ export async function GET(request: NextRequest) {
     return applyNoStoreHeaders(rateLimited);
   }
 
-  const encoder = new TextEncoder();
-  let cleanup = () => {};
+  const releaseGlobalSlot = acquireResponseConcurrencySlot(
+    STREAM_GLOBAL_BUDGET_KEY,
+    MAX_CONCURRENT_SSE_STREAMS_GLOBAL,
+  );
+  if (!releaseGlobalSlot) {
+    return applyNoStoreHeaders(
+      NextResponse.json(
+        { error: "Live stream capacity is busy", retryAfter: 3 },
+        { status: 503, headers: { "Retry-After": "3" } },
+      ),
+    );
+  }
+
+  const baseKey = getClientIdentity(request).key;
+  const clientKey = `api-live-stream-client:${baseKey}`;
+  const releaseClientSlot = acquireResponseConcurrencySlot(
+    clientKey,
+    MAX_CONCURRENT_SSE_STREAMS_PER_CLIENT,
+  );
+  if (!releaseClientSlot) {
+    releaseGlobalSlot();
+    return applyNoStoreHeaders(
+      NextResponse.json(
+        { error: "Too many concurrent live streams", retryAfter: 3 },
+        { status: 429, headers: { "Retry-After": "3" } },
+      ),
+    );
+  }
+
+  let slotsReleased = false;
+  const releaseSlots = () => {
+    if (slotsReleased) return;
+    slotsReleased = true;
+    releaseClientSlot();
+    releaseGlobalSlot();
+  };
+
+  let cleanup = releaseSlots;
 
   const stream = new ReadableStream<Uint8Array>({
     async start(controller) {
       let closed = false;
-      let lastSignature = "";
-      let pollTimer: ReturnType<typeof setInterval> | null = null;
-      let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
-      let maxLifetimeTimer: ReturnType<typeof setTimeout> | null = null;
+      let subscriber: StreamSubscriber | null = null;
 
       const closeStream = () => {
         if (closed) return;
         closed = true;
-        if (pollTimer) clearInterval(pollTimer);
-        if (heartbeatTimer) clearInterval(heartbeatTimer);
-        if (maxLifetimeTimer) clearTimeout(maxLifetimeTimer);
+        request.signal.removeEventListener("abort", closeStream);
+        if (subscriber) {
+          activeSubscribers.delete(subscriber);
+          setLiveStreamSubscriberCount(activeSubscribers.size);
+          subscriber = null;
+          stopSharedBroadcasterIfIdle();
+        }
+        releaseSlots();
         try {
           controller.close();
         } catch {
@@ -76,42 +204,57 @@ export async function GET(request: NextRequest) {
         }
       };
 
-      cleanup = closeStream;
-      request.signal.addEventListener("abort", closeStream, { once: true });
-
-      const pushSnapshot = async (force = false) => {
-        if (closed || request.signal.aborted) return;
+      const safeEnqueue = (bytes: Uint8Array): boolean => {
+        if (closed || request.signal.aborted) {
+          closeStream();
+          return false;
+        }
         try {
-          const payload = await readSharedLiveState();
-          if (closed || request.signal.aborted) return;
-          const signature = getPayloadSignature(payload);
-          if (!force && signature === lastSignature) return;
-          lastSignature = signature;
-          controller.enqueue(
-            encoder.encode(`event: live-state\ndata: ${JSON.stringify(payload)}\n\n`),
-          );
-        } catch (err) {
-          logRouteError("api/live-stream", err, { phase: "push-snapshot" });
+          controller.enqueue(bytes);
+          return true;
+        } catch {
+          closeStream();
+          return false;
         }
       };
 
-      await pushSnapshot(true);
-      if (closed || request.signal.aborted) return;
+      cleanup = closeStream;
+      if (request.signal.aborted) {
+        closeStream();
+        return;
+      }
+      request.signal.addEventListener("abort", closeStream, { once: true });
 
-      pollTimer = setInterval(() => {
-        void pushSnapshot(false);
-      }, STREAM_POLL_INTERVAL_MS);
-
-      heartbeatTimer = setInterval(() => {
-        if (closed || request.signal.aborted) return;
-        try {
-          controller.enqueue(encoder.encode(": heartbeat\n\n"));
-        } catch {
+      let initialSignature = "";
+      try {
+        const initialFrame = await readSharedLiveFrame();
+        if (closed || request.signal.aborted) {
           closeStream();
+          return;
         }
-      }, STREAM_HEARTBEAT_INTERVAL_MS);
+        if (!safeEnqueue(initialFrame.frameBytes)) {
+          return;
+        }
+        initialSignature = initialFrame.signature;
+      } catch (err) {
+        logRouteError("api/live-stream", err, { phase: "initial-snapshot" });
+      }
 
-      maxLifetimeTimer = setTimeout(closeStream, STREAM_MAX_LIFETIME_MS);
+      if (closed || request.signal.aborted) {
+        closeStream();
+        return;
+      }
+
+      subscriber = {
+        lastSignature: initialSignature,
+        expiresAt: Date.now() + STREAM_MAX_LIFETIME_MS,
+        enqueue: safeEnqueue,
+        close: closeStream,
+      };
+      activeSubscribers.add(subscriber);
+      setLiveStreamSubscriberCount(activeSubscribers.size);
+      touchOnlinePresence(baseKey);
+      ensureSharedBroadcasterStarted();
     },
     cancel() {
       cleanup();

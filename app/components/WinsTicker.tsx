@@ -12,8 +12,8 @@ function shortenAddr(addr: string) {
 
 function jackpotLabel(kind: RecentWin["jackpotKind"]) {
   if (kind === "daily-weekly") return "S+G";
-  if (kind === "daily") return "Surge (2h)";
-  if (kind === "weekly") return "Grand (72h)";
+  if (kind === "daily") return "Surge";
+  if (kind === "weekly") return "Grand";
   return null;
 }
 
@@ -62,30 +62,30 @@ function WinItem({ w }: { w: RecentWin }) {
   const jackpot = jackpotLabel(w.jackpotKind);
   const userLabel = shortenAddr(w.user);
   const chipClass = jackpot
-    ? "border-amber-300/24 bg-amber-300/8 shadow-[inset_0_1px_0_rgba(255,255,255,0.06),0_0_16px_rgba(251,191,36,0.08)]"
-    : "";
+    ? "border-amber-400/50 bg-[#2a2015]/94"
+    : "border-[#454a54]/50 bg-[#1b1d21]/94";
 
   return (
     <span
-      className={`chain-feed-chip flex h-[1.45rem] w-[14.75rem] shrink-0 items-center gap-1.5 overflow-hidden rounded-full border px-2 font-sans leading-none ${chipClass}`}
+      className={`chain-feed-chip flex h-6 max-w-[calc(100vw-3.5rem)] sm:max-w-[19.5rem] shrink-0 items-center gap-1.5 overflow-hidden whitespace-nowrap rounded-lg border px-2 font-sans leading-none ${chipClass}`}
       title={`Epoch #${w.epoch}, +${w.amount} LINEA, ${userLabel}`}
     >
-      <span className={`h-1.5 w-1.5 rounded-full ${jackpot ? "bg-amber-300 shadow-[0_0_8px_rgba(251,191,36,0.65)]" : "bg-emerald-400/85 shadow-[0_0_7px_rgba(52,211,153,0.45)]"}`} />
-      <span className="lore-hud max-w-[5.25rem] shrink truncate rounded-full border border-violet-300/10 bg-violet-300/6 px-1.5 py-0.5 text-[8px] font-black uppercase tracking-[0.08em] text-violet-200/80">
+      <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${jackpot ? "bg-amber-300" : "bg-emerald-400"}`} />
+      <span className="lore-nums min-w-0 max-w-[4.75rem] shrink truncate text-xs font-semibold text-[#f3ece1]">
         #{w.epoch}
       </span>
       {w.tileId && (
-        <span className="lore-hud shrink-0 rounded-full border border-cyan-300/10 bg-cyan-300/7 px-1.5 py-0.5 text-[8px] font-black uppercase tracking-[0.08em] text-cyan-200/85">
+        <span className="lore-nums shrink-0 text-xs font-semibold text-amber-200">
           T{w.tileId}
         </span>
       )}
-      <span className="lore-hud-number min-w-0 flex-1 truncate text-[10.5px] font-black tabular-nums text-emerald-200">
+      <span className="lore-nums min-w-0 shrink truncate text-xs font-bold tabular-nums text-emerald-300">
         +{compactAmount(w.amount)}
       </span>
-      <span className="shrink-0 text-[8px] font-black uppercase tracking-[0.08em] text-slate-500">LINEA</span>
-      <span className="hidden w-[4.2rem] shrink-0 font-mono text-[9px] font-semibold text-slate-400 sm:inline">{userLabel}</span>
+      <span className="shrink-0 text-xs font-medium text-[#dfd4c3]">LINEA</span>
+      <span className="hidden shrink-0 lore-nums text-xs font-medium text-[#e5d8c5] sm:inline">{userLabel}</span>
       {jackpot && (
-        <span className="shrink-0 rounded-full border border-amber-300/24 bg-amber-300/12 px-1 py-0.5 text-[7px] font-black uppercase tracking-[0.09em] text-amber-200">
+        <span className="shrink-0 rounded bg-amber-500/25 px-1.5 py-0.5 text-[11px] font-bold text-amber-100">
           {jackpot}
         </span>
       )}
@@ -96,37 +96,47 @@ function WinItem({ w }: { w: RecentWin }) {
 export const WinsTicker = memo(function WinsTicker({
   wins,
   reducedMotion = false,
+  emptyLabel,
 }: {
   wins: RecentWin[];
   reducedMotion?: boolean;
+  emptyLabel?: string;
 }) {
   const visibleWins = wins.slice(0, MAX_VISIBLE_FEED_WINS);
 
   return (
     <div
-      className={`chain-feed relative h-8 w-full self-center border border-violet-500/10 bg-surface-raised/80 leading-none backdrop-blur-sm ${
-        reducedMotion ? "overflow-x-auto overflow-y-hidden" : "overflow-hidden"
+      className={`chain-feed relative flex h-7 w-full items-center self-center leading-none ${
+        reducedMotion
+          ? "overflow-x-auto overflow-y-hidden no-scrollbar"
+          : "overflow-x-auto overflow-y-hidden no-scrollbar sm:overflow-hidden"
       }`}
     >
       {visibleWins.length > 0 ? (
-        <>
-          <div className="absolute inset-0 flex items-center justify-center px-2 sm:hidden">
-            <WinItem w={visibleWins[0]} />
-          </div>
-          <div
-            className={`absolute inset-y-0 left-0 hidden min-w-max items-center gap-1.5 whitespace-nowrap pr-2 sm:flex ${
-              reducedMotion ? "" : "animate-ticker"
-            }`}
-            style={reducedMotion ? undefined : { animationDuration: "96s" }}
-          >
-            {[...visibleWins, ...visibleWins].map((w, i) => (
-              <WinItem key={`ticker-${i < visibleWins.length ? "a" : "b"}-${w.epoch}-${w.user}-${i}`} w={w} />
+        reducedMotion ? (
+          <div className="flex min-w-max items-center gap-1.5 whitespace-nowrap pl-2.5 pr-2">
+            {visibleWins.map((w, i) => (
+              <WinItem key={`ticker-static-${w.epoch}-${w.user}-${i}`} w={w} />
             ))}
           </div>
-        </>
+        ) : (
+          <>
+            <div className="flex min-w-max items-center gap-1.5 whitespace-nowrap pl-2.5 pr-2 sm:hidden">
+              {visibleWins.map((w, i) => (
+                <WinItem key={`ticker-mobile-${w.epoch}-${w.user}-${i}`} w={w} />
+              ))}
+            </div>
+            <div className="hidden min-w-max items-center gap-1.5 whitespace-nowrap pl-1 pr-2 sm:flex animate-ticker">
+              {[...visibleWins, ...visibleWins].map((w, i) => (
+                <WinItem key={`ticker-${i < visibleWins.length ? "a" : "b"}-${w.epoch}-${w.user}-${i}`} w={w} />
+              ))}
+            </div>
+          </>
+        )
       ) : (
-        <span className="absolute inset-y-0 left-0 inline-flex items-center px-2.5 leading-none whitespace-nowrap text-[10px] text-slate-500">
-          Waiting for winners&hellip;
+        <span className="lore-display lore-stone-text inline-flex items-center gap-2 pl-2.5 pr-2.5 leading-none whitespace-nowrap text-[11.5px] font-semibold tracking-[0.04em] text-[#e6d5b8]">
+          <span className="h-1.5 w-1.5 rounded-full bg-amber-300/85" aria-hidden="true" />
+          {emptyLabel ?? <>Waiting for winners&hellip;</>}
         </span>
       )}
     </div>

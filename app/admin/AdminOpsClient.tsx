@@ -54,6 +54,10 @@ type DataSyncHealth = {
     lagToFinalityTargetBlocks?: number | null;
     diskFreeBytes?: number | null;
   };
+  contract?: {
+    headBlock?: string | null;
+    finalityTargetBlock?: string | null;
+  };
   epochs?: {
     storedCount?: number;
     missingCount?: number;
@@ -656,7 +660,10 @@ export default function AdminOpsClient() {
           phase: dataSyncHealth?.catchUp?.phase ?? null,
           lagBlocks: dataSyncHealth?.storage?.lagBlocks ?? null,
           lagToFinalityTargetBlocks: dataSyncHealth?.storage?.lagToFinalityTargetBlocks ?? null,
-          finalityTargetBlock: dataSyncHealth?.storage?.finalityTargetBlock ?? null,
+          finalityTargetBlock:
+            dataSyncHealth?.contract?.finalityTargetBlock ??
+            dataSyncHealth?.storage?.finalityTargetBlock ??
+            null,
           indexerFinalityBlocks: dataSyncHealth?.env?.indexerFinalityBlocks ?? null,
           currentEpochMeta: dataSyncHealth?.storage?.currentEpochMeta ?? null,
           lastIndexedBlock: dataSyncHealth?.storage?.lastIndexedBlock ?? null,
@@ -912,18 +919,14 @@ export default function AdminOpsClient() {
           }),
         );
       } catch (personalSignError) {
-        signature = String(
-          await provider.request({
-            method: "eth_sign",
-            params: [normalizedWallet, messageHex],
-          }),
-        );
         const safePersonalSignError = sanitizeSupportLogPayload(
           personalSignError instanceof Error ? personalSignError.message : String(personalSignError),
         );
-        console.warn(
-          "[admin-auth] personal_sign fallbacked to eth_sign:",
-          safePersonalSignError,
+        console.warn("[admin-auth] personal_sign failed:", safePersonalSignError);
+        throw new Error(
+          personalSignError instanceof Error && personalSignError.message
+            ? personalSignError.message
+            : "Admin signature request was rejected or failed in your wallet.",
         );
       }
 
@@ -1359,9 +1362,9 @@ export default function AdminOpsClient() {
               <div>Last indexed block: <b>{dataSyncHealth?.storage?.lastIndexedBlock ?? "null"}</b></div>
               <div>Repair cursor: <b>{dataSyncHealth?.storage?.repairCursorBlock ?? "null"}</b></div>
               <div>Lag blocks: <b>{fmtNumber(dataSyncHealth?.storage?.lagBlocks)}</b></div>
-              <div>Head block: <b>{opsData?.storage.headBlock ?? dataSyncHealth?.storage?.headBlock ?? "..."}</b></div>
+              <div>Head block: <b>{opsData?.storage.headBlock ?? dataSyncHealth?.contract?.headBlock ?? dataSyncHealth?.storage?.headBlock ?? "..."}</b></div>
               <div>Finality blocks: <b>{opsData?.storage.finalityBlocks ?? dataSyncHealth?.env?.indexerFinalityBlocks ?? "..."}</b></div>
-              <div>Finality target: <b>{opsData?.storage.targetBlock ?? dataSyncHealth?.storage?.finalityTargetBlock ?? "..."}</b></div>
+              <div>Finality target: <b>{opsData?.storage.targetBlock ?? dataSyncHealth?.contract?.finalityTargetBlock ?? dataSyncHealth?.storage?.finalityTargetBlock ?? "..."}</b></div>
               <div>Lag to finality target: <b>{fmtNumber(dataSyncHealth?.storage?.lagToFinalityTargetBlocks)}</b></div>
               <div>Disk free: <b>{fmtGib(dataSyncHealth?.storage?.diskFreeBytes)}</b></div>
               <div>Last processed run: <b>{opsData?.storage.lastProcessedBlock ?? "..."}</b></div>

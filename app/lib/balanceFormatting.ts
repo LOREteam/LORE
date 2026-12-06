@@ -50,3 +50,39 @@ export function formatBalanceFixed(balance: WagmiBalanceLike, fractionDigits: nu
   }
   return formatScaledUnitsFixed(balance.value * 10n ** BigInt(fractionDigits - decimals), fractionDigits);
 }
+
+/** Exact floor-truncated decimal text (never rounds up). Returns null when the truncated value is zero. */
+export function formatUnitsFloor(valueWei: bigint, decimals = 18, maxFractionDigits = 6): string | null {
+  if (valueWei <= 0n) return null;
+  const keepDigits = Math.max(0, Math.min(decimals, Math.trunc(maxFractionDigits)));
+  const divisor = 10n ** BigInt(decimals - keepDigits);
+  const scaled = valueWei / divisor;
+  if (scaled <= 0n) return null;
+  if (keepDigits === 0) return scaled.toString();
+  const padded = scaled.toString().padStart(keepDigits + 1, "0");
+  const whole = padded.slice(0, -keepDigits);
+  const fraction = padded.slice(-keepDigits).replace(/0+$/, "");
+  return fraction ? `${whole}.${fraction}` : whole;
+}
+
+export function computeMaxWithdrawableEth(
+  ethBalanceWei: bigint | null | undefined,
+  reserveWei: bigint,
+  maxFractionDigits = 6,
+): { amount: string | null; belowReserve: boolean } {
+  if (typeof ethBalanceWei !== "bigint" || ethBalanceWei < 0n) return { amount: null, belowReserve: false };
+  if (ethBalanceWei <= reserveWei) return { amount: null, belowReserve: true };
+  const amount = formatUnitsFloor(ethBalanceWei - reserveWei, 18, maxFractionDigits);
+  return { amount, belowReserve: amount === null };
+}
+
+export function computeMaxPerTileWei(
+  tokenBalanceWei: bigint | null | undefined,
+  selectedTilesCount: number,
+  decimals = 18,
+  maxFractionDigits = 4,
+): string | null {
+  if (typeof tokenBalanceWei !== "bigint" || tokenBalanceWei <= 0n) return null;
+  const divisor = BigInt(Math.max(1, Math.floor(selectedTilesCount) || 1));
+  return formatUnitsFloor(tokenBalanceWei / divisor, decimals, maxFractionDigits);
+}

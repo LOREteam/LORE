@@ -1,9 +1,9 @@
 Testnet transaction health scan
-Checked at: 2026-07-10T10:45:35.707Z
-Source: data/live-test-runs/live-canary-2026-07-10T09-48-13-561Z.jsonl
+Checked at: 2026-11-29T22:49:22.255Z
+Source: .tmp/testnet-soak/live-canary.jsonl (SHA-256: 5d2b7b3d7bdc06e41118d7714a944b0ad4fa4d8a3e0cf1adee62f163f477a198)
 
-Successful bet transactions: 50.
-Successful resolve transactions: 50.
+Successful bet transactions: 60 (60/60 epoch-bound).
+Successful resolve transactions: 61 (including dormant epoch #6 commitResolve + revealResolve fallback and 59 single-tx resolveEpoch calls).
 Failed bet transactions: 0.
 Failed resolve transactions: 0.
 Missing successful transaction hashes: 0.
@@ -12,8 +12,8 @@ Duplicate role/epoch/tile keys: 0.
 Nonce gaps: 0.
 Stuck pending transactions: 0 observed.
 Gas-estimate fallback events: 0.
-Prior resolver pending-recovery evidence: the Sepolia nonce queue converged after
-replacement/cancel receipts before this final clean canary began.
+RPC failover injection events passed: 202.
+Health samples passed: 13 / 13 (0 failures).
 
 This scan is derived from the saved redacted JSONL transaction events. The final
-proof manifest will carry the verified transaction hash set generated from it.
+proof manifest carries the verified transaction hash set generated from it.

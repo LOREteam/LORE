@@ -55,7 +55,7 @@ export function createChatSignatureRpcWitnesses(options: {
   transportForUrl?: ChatSignatureTransportFactory;
 }): readonly ChatSignatureRpcWitness[] {
   const transportForUrl = options.transportForUrl ??
-    ((url: string) => http(url, { timeout: 20_000, retryCount: 0 }));
+    ((url: string) => http(url, { timeout: 5_000, retryCount: 0 }));
   const seenHosts = new Set<string>();
   const witnesses: ChatSignatureRpcWitness[] = [];
 

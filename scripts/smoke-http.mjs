@@ -470,22 +470,12 @@ export const HTTP_SMOKE_CHECKS = [
     },
   },
   {
-    name: "admin-owner-bad",
+    name: "admin-owner-removed",
     path: "/api/admin/check-owner?address=not-an-address",
-    expectedStatus: 400,
-    assert: async (response, body) => {
-      if (!response.headers.get("content-type")?.includes("application/json")) {
-        throw new Error("expected json");
-      }
-      if (!response.headers.get("cache-control")?.includes("no-store")) {
-        throw new Error("admin owner check responses must be no-store");
-      }
-      const json = JSON.parse(body);
-      if (json.error !== "Invalid address" || json.isOwner !== false) {
-        throw new Error("admin owner check invalid-address response has unexpected shape");
-      }
-      if (Object.prototype.hasOwnProperty.call(json, "owner")) {
-        throw new Error("admin owner check invalid-address response leaked owner");
+    expectedStatus: 404,
+    assert: async (_response, body) => {
+      if (body.includes("isOwner")) {
+        throw new Error("removed check-owner endpoint unexpectedly returned owner check payload");
       }
     },
   },

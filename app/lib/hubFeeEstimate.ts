@@ -15,7 +15,6 @@ export function normalizeHubFeeEstimateTiles(selectedTilesKey: string, gridSize:
 }
 
 export function buildHubFeeEstimatePlan({
-  requiresEpochBoundBets: _requiresEpochBoundBets,
   gridDisplayEpoch,
   selectedTiles,
   amount,

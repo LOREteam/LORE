@@ -43,11 +43,11 @@ under [`docs/archive/`](archive/).
 - [x] Formally verify all `7` `solc 0.8.36` compiler advisories against SHA-256-checked
       `contracts/LineaOreV11.sol`, compiled OpenZeppelin imports, and generated `#utility.yul`
       (`proof:contract-compiler-advisories:v11:summary` passes fail-closed with `0` applicable bugs).
-- [x] Upgrade and verify **LineaOreV11 (V11.1)** provenance (`contracts/LineaOreV11.compilation.json`
-      via `check-contract-compilation-provenance.mjs --target=v11`, `15623` runtime bytes,
-      `15570` executable bytes, live Linea Sepolia `0x04Ea2A646699Ca02dfc87bF3aEcE1900687B0EE0`
-      @ block `33890447`), retiring V9/V10 contracts and archiving historical Sepolia targets
-      (including prior V11.0 `0xf38f9bfafbf03eb6ae9ba35e905d6d947de98fba`).
+- [x] Upgrade and verify **LineaOreV11 (V11.2, configurable block-anchored `epochBlocks`)** provenance (`contracts/LineaOreV11.compilation.json`
+      via `check-contract-compilation-provenance.mjs --target=v11`, `16564` runtime bytes,
+      `16511` executable bytes, live Linea Sepolia `0x5447fbc8db5f9a0ad749acb1562b7458769b40c6`
+      @ block `33913826`, `epochBlocks = 10`), retiring V9/V10 contracts and archiving historical Sepolia targets
+      (including V11.2 30-block `0x427a8bf3661d9786b16630061675b28f1c454515`, V11.1 `0x04ea2a646699ca02dfc87bf3aece1900687b0ee0`, and prior V11.0 `0xf38f9bfafbf03eb6ae9ba35e905d6d947de98fba`).
 - [x] Prepare Mainnet deploy script & manifest (`scripts/deploy-v11-mainnet.ts`,
       `config/lineaV11MainnetDeploymentManifest.json`, `scripts/verify-v11-mainnet-deployment-manifest.mjs`,
       and `scripts/test-v11-mainnet-deployment-manifest.mjs`).
@@ -78,7 +78,7 @@ under [`docs/archive/`](archive/).
 - [x] Bind `scripts/live-round-canary.ts`, `v11-runtime-identity.ts`,
       `verify-v11-sepolia-deployment-manifest.mjs`, and `analyze-live-canary-proof.mjs`
       to [`config/lineaV11SepoliaDeploymentManifest.json`](../config/lineaV11SepoliaDeploymentManifest.json)
-      (`0x04Ea2A646699Ca02dfc87bF3aEcE1900687B0EE0`, `33890447`), migrate V10 script/gate/doc
+      (`0x5447fbc8db5f9a0ad749acb1562b7458769b40c6`, `33913826`), migrate V10 script/gate/doc
       references to V11, fix `smoke-live-state-recovery.mjs` (`8/8` PASS), harden `indexer.ts`
       for `100`-block dRPC slicing & common head agreement, and re-pass `typecheck`, `eslint`,
       `test:p1-hardening:all`, `test:logic`, and `test:contract:v11`.
@@ -293,9 +293,12 @@ Detailed criteria are in [`testnet-hardening-plan.md`](testnet-hardening-plan.md
       with emergency commit-reveal fallback); external VRF redesign remains deferred.
 - [x] Require epoch-bound V11 bitmap mode in managed frontend, canary, and sign-off gates
       (`NEXT_PUBLIC_CONTRACT_REQUIRES_EPOCH_BOUND_BETS=1`, selector `0xd2815478`).
-- [x] Bind active Sepolia verification to `0x04Ea2A646699Ca02dfc87bF3aEcE1900687B0EE0`
-      at block `33890447` (`15623` B runtime), and maintain Mainnet pre-deploy readiness in
+- [x] Bind active Sepolia verification to `0x5447fbc8db5f9a0ad749acb1562b7458769b40c6`
+      at block `33913826` (`epochBlocks = 10`, `16564` B runtime), and maintain Mainnet pre-deploy readiness in
       `config/lineaV11MainnetDeploymentManifest.json` (`chainId: 59144`).
+
+- [x] **V11.4 Pre-Mainnet Standing Order Limit Upgrade (100 → 1,000 rounds) & Bytecode Optimization:**
+      Raised `MAX_STANDING_EPOCHS` in `contracts/LineaOreV11.sol` from `100` to `1000` (`public constant`), added `MAX_AUTO_SETTLE_EPOCHS = 250` chunking + overwrite protection, `uint16` schedule-delta overflow guard, `getTileData` single-pass unpack, and EIP-170 deduplication (`23,981` B runtime, `595` B headroom, `0` compiler advisories, local EVM 1,000-round + 250-settle verified). Deployed to Linea Sepolia (`0x935d811157e8d789794f64ec5efcccedef4c2ffb`, block `34069356`, tx `0x7709009f402a59227b251a6a26f4d7c5bf8d4599658ad5c69f65150dcb2c9f56`); frontend defaults `MAX_STANDING_EPOCHS` to `1000` (overridable via `NEXT_PUBLIC_MAX_STANDING_EPOCHS`). Mainnet deploy remains pending.
 
 ## External and live blockers
 

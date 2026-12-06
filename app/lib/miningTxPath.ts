@@ -2,7 +2,7 @@
 
 import { createPublicClient, encodeFunctionData, getAddress, http, maxUint256 } from "viem";
 import { getStableLineaReadRpcs } from "../../config/publicConfig";
-import { APP_CHAIN, APP_NETWORK, GAME_ABI, TOKEN_ABI } from "./constants";
+import { APP_CHAIN, APP_NETWORK, CONTRACT_ADDRESS, GAME_ABI, TOKEN_ABI } from "./constants";
 import {
   acquireEoaNonceLockLease,
   withEoaNonceLock,
@@ -114,7 +114,8 @@ export interface PendingMiningApprovalState {
   ts: number;
 }
 
-const STORAGE_KEY = "lineaore:mining-tx-path:v1";
+export const MINING_TX_PATH_STORAGE_KEY = `lineaore:mining-tx-path:v1:${APP_CHAIN.id}:${CONTRACT_ADDRESS.toLowerCase()}`;
+const STORAGE_KEY = MINING_TX_PATH_STORAGE_KEY;
 const PENDING_TX_STORAGE_PREFIX = "lineaore:pending-mining-tx:v2";
 const PENDING_APPROVAL_STORAGE_PREFIX = "lineaore:pending-mining-approval:v1";
 export const MINING_TX_PATH_EVENT = "lineaore:mining-tx-path";
@@ -193,10 +194,11 @@ export function parsePendingMiningFinalityBlocks(value?: string | null): bigint 
 function configuredPendingMiningFinalityBlocks() {
   const configured = process.env.NEXT_PUBLIC_MINING_TX_FINALITY_BLOCKS;
   if (configured !== undefined) return parsePendingMiningFinalityBlocks(configured);
-  // Browser-side receipt finality must never silently collapse to zero. These
-  // conservative per-network defaults remain overridable by a positive public
-  // deployment value; malformed explicit configuration fails closed.
-  return APP_NETWORK === "mainnet" ? 64n : 2n;
+  // Browser-side receipt finality must never silently collapse to zero. Linea
+  // has ~2s blocks with single-sequencer soft finality, so 2 blocks (~4s) keeps
+  // interactive 60s-epoch betting responsive instead of locking wallets for 128s,
+  // while remaining overridable via NEXT_PUBLIC_MINING_TX_FINALITY_BLOCKS.
+  return APP_NETWORK === "mainnet" ? 2n : 2n;
 }
 
 function tryPendingTxStorageKey(chainId: number, contract: string, actor: string) {
@@ -1210,11 +1212,28 @@ export async function waitForPendingMiningReceiptAgreement(
       throw new PendingMiningTxSafetyError("Pending mining receipt changed during confirmation.");
     }
   }
-  if (lateReceipts[0].status === "reverted") {
-    if (!await hasAgreedPendingMiningReceiptFinality(clients, lateReceipts[0], finalityBlocks)) return "pending";
+  const deadline = Date.now() + timeout;
+  let finalized = await hasAgreedPendingMiningReceiptFinality(clients, lateReceipts[0], finalityBlocks);
+  while (!finalized && Date.now() < deadline) {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) break;
+    await new Promise((resolve) => setTimeout(resolve, Math.min(500, remaining)));
+    finalized = await hasAgreedPendingMiningReceiptFinality(clients, lateReceipts[0], finalityBlocks);
+  }
+  if (!finalized) return "pending";
+
+  const stableReceipts = await Promise.all(clients.map((client) => readOptionalReceipt(client, hash)));
+  if (!stableReceipts[0] || !stableReceipts[1]) {
+    throw new PendingMiningTxSafetyError("Pending mining receipt RPC origins disagree.");
+  }
+  const stableFingerprints = stableReceipts.map((receipt) => receiptFingerprint(receipt!, hash));
+  if (!stableFingerprints[0] || stableFingerprints[0] !== fingerprints[0] || stableFingerprints[1] !== fingerprints[0]) {
+    throw new PendingMiningTxSafetyError("Pending mining receipt changed during confirmation.");
+  }
+  if (stableReceipts[0].status === "reverted") {
     throw new Error(`Transaction reverted (hash: ${hash})`);
   }
-  return await hasAgreedPendingMiningReceiptFinality(clients, lateReceipts[0], finalityBlocks) ? "confirmed" : "pending";
+  return "confirmed";
 }
 
 export async function recoverPendingMiningTx(

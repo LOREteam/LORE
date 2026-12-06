@@ -36,15 +36,18 @@ import {
   acquireResolveLock,
   APP_CHAIN,
   assertBootstrapKeeperBudgetReady,
+  BOOTSTRAP_GAME_ABI,
   BOOTSTRAP_RESOLVE_ABI,
   BOOTSTRAP_RPC_UNAVAILABLE_RETRY_MS,
   CONTRACT_ADDRESS,
   getBootstrapAgreementClients,
+  getBootstrapBroadcastClient,
   getBootstrapKeeperAccount,
   getResolveNoopReason,
   isAuthorizedBootstrapRequest,
   isLocalDevBootstrapRequest,
   isRpcReadRetryableError,
+  releaseResolveLock,
   reserveBootstrapKeeperDailyBudget,
   RESOLVE_OPERATION_LOCK_TTL_MS,
   RESOLVE_THROTTLE_MS,
@@ -100,12 +103,26 @@ class BootstrapPendingResolveRecordError extends Error {
   }
 }
 
-function hasUnexpectedRequestBody(request: Request) {
+async function hasUnexpectedRequestBody(request: Request) {
   const contentLength = request.headers.get("content-length")?.trim();
   if (contentLength) {
     if (!ZERO_CONTENT_LENGTH_RE.test(contentLength)) return true;
+    if (request.body === null) return false;
   }
-  return request.body !== null;
+  if (request.body === null) return false;
+  const reader = request.body.getReader();
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) return false;
+      if (value && value.byteLength > 0) {
+        await reader.cancel().catch(() => undefined);
+        return true;
+      }
+    }
+  } catch {
+    return true;
+  }
 }
 
 function json(payload: Record<string, unknown>, init?: ResponseInit) {
@@ -203,7 +220,8 @@ function assertBootstrapPendingResolveIntegrity(
 type V11BootstrapResolveStep =
   | BootstrapResolveActionName
   | "wait_reveal"
-  | "already_resolved";
+  | "already_resolved"
+  | "solo_standing_paused";
 
 async function readBootstrapResolveStep(
   client: BootstrapPublicClient,
@@ -213,7 +231,7 @@ async function readBootstrapResolveStep(
   revealBlock: bigint;
   headBlock: bigint;
 }> {
-  const [epochData, headBlock] = await Promise.all([
+  const [epochData, headBlock, epochEndBlockRaw, soloPausedRaw] = await Promise.all([
     client.readContract({
       address: CONTRACT_ADDRESS,
       abi: BOOTSTRAP_RESOLVE_ABI,
@@ -236,14 +254,27 @@ async function readBootstrapResolveStep(
       ]
     >,
     client.getBlockNumber(),
+    client.readContract({
+      address: CONTRACT_ADDRESS,
+      abi: BOOTSTRAP_RESOLVE_ABI,
+      functionName: "epochEndBlock",
+    }) as Promise<bigint | number>,
+    client
+      .readContract({
+        address: CONTRACT_ADDRESS,
+        abi: BOOTSTRAP_GAME_ABI,
+        functionName: "isSoloStandingPaused",
+      })
+      .catch(() => false),
   ]);
   const revealBlock = BigInt(epochData[4]);
   const resolveCommitted = Boolean(epochData[6]);
   const resolved = Boolean(epochData[7]);
-  const lastBetBlock = BigInt(epochData[11] ?? 0);
   if (resolved) return { step: "already_resolved", revealBlock, headBlock };
+  if (Boolean(soloPausedRaw)) return { step: "solo_standing_paused", revealBlock: 0n, headBlock };
   if (!resolveCommitted) {
-    const fastTarget = lastBetBlock + 1n;
+    // V11.2 block-anchored 1-tx resolve: entropy block is epochEndBlock + 1 (strictly after betting closes).
+    const fastTarget = BigInt(epochEndBlockRaw) + 1n;
     if (headBlock <= fastTarget) {
       return { step: "wait_reveal", revealBlock: fastTarget, headBlock };
     }
@@ -278,12 +309,12 @@ function readAgreedBootstrapResolveStep(
 async function readBootstrapEligibility(
   client: BootstrapPublicClient,
 ): Promise<KeeperEligibilityObservation> {
-  const epoch = await client.readContract({
-    address: CONTRACT_ADDRESS,
-    abi: BOOTSTRAP_RESOLVE_ABI,
-    functionName: "currentEpoch",
-  }) as bigint;
-  const [endTime, epochData] = await Promise.all([
+  const [epoch, endTime, epochEndBlockRaw, headBlock] = await Promise.all([
+    client.readContract({
+      address: CONTRACT_ADDRESS,
+      abi: BOOTSTRAP_RESOLVE_ABI,
+      functionName: "currentEpoch",
+    }) as Promise<bigint>,
     client.readContract({
       address: CONTRACT_ADDRESS,
       abi: BOOTSTRAP_RESOLVE_ABI,
@@ -292,28 +323,34 @@ async function readBootstrapEligibility(
     client.readContract({
       address: CONTRACT_ADDRESS,
       abi: BOOTSTRAP_RESOLVE_ABI,
-      functionName: "epochs",
-      args: [epoch],
-    }) as Promise<
-      readonly [
-        bigint,
-        bigint,
-        bigint,
-        bigint,
-        bigint | number,
-        bigint | number,
-        boolean,
-        boolean,
-        boolean,
-        boolean,
-        `0x${string}`,
-        bigint,
-      ]
-    >,
+      functionName: "epochEndBlock",
+    }) as Promise<bigint | number>,
+    client.getBlockNumber(),
   ]);
+  const epochData = (await client.readContract({
+    address: CONTRACT_ADDRESS,
+    abi: BOOTSTRAP_RESOLVE_ABI,
+    functionName: "epochs",
+    args: [epoch],
+  })) as readonly [
+    bigint,
+    bigint,
+    bigint,
+    bigint,
+    bigint | number,
+    bigint | number,
+    boolean,
+    boolean,
+    boolean,
+    boolean,
+    `0x${string}`,
+    bigint,
+  ];
   return {
     epoch,
     endTime,
+    epochEndBlock: BigInt(epochEndBlockRaw),
+    headBlock,
     totalPool: epochData[0],
     isResolved: Boolean(epochData[7]),
   };
@@ -446,7 +483,7 @@ async function confirmBootstrapSubmission(
 }
 
 async function broadcastSignedResolve(
-  publicClient: BootstrapPublicClient,
+  publicClient: Pick<BootstrapPublicClient, "sendRawTransaction">,
   record: BootstrapPendingResolveRecord,
   expectedSigner: `0x${string}`,
   expectedEpoch: bigint,
@@ -546,6 +583,7 @@ async function confirmedResolveResponse(
 
 async function resumePendingResolve(
   clients: BootstrapAgreementClients,
+  broadcastClient: Pick<BootstrapPublicClient, "sendRawTransaction">,
   record: BootstrapPendingResolveRecord,
   expectedSigner: `0x${string}`,
   expectedEpoch: bigint,
@@ -570,7 +608,7 @@ async function resumePendingResolve(
   }
 
   await broadcastSignedResolve(
-    clients[0],
+    broadcastClient,
     record,
     expectedSigner,
     expectedEpoch,
@@ -590,7 +628,7 @@ export async function POST(request: Request) {
   if (!isAuthorizedBootstrapRequest(request)) {
     return json({ ok: false, reason: "bootstrap_unauthorized" }, { status: 403 });
   }
-  if (hasUnexpectedRequestBody(request)) {
+  if (await hasUnexpectedRequestBody(request)) {
     return json({ ok: false, reason: "bootstrap_body_not_supported" }, { status: 413 });
   }
 
@@ -642,7 +680,11 @@ export async function POST(request: Request) {
     const totalPool = eligibility.totalPool;
     const isResolved = eligibility.isResolved;
     const nowSec = BigInt(Math.floor(Date.now() / 1000));
-    const isExpired = nowSec >= eligibility.endTime;
+    const isBlockExpired =
+      eligibility.epochEndBlock !== undefined &&
+      eligibility.headBlock !== undefined &&
+      eligibility.headBlock >= eligibility.epochEndBlock;
+    const isExpired = nowSec >= eligibility.endTime || isBlockExpired;
 
     if (pendingRecord) {
       const storedEpoch = BigInt(pendingRecord.epoch);
@@ -655,6 +697,13 @@ export async function POST(request: Request) {
           pendingRecord,
           { waitForReceipt: false },
         );
+        if (
+          confirmation.receipt &&
+          !confirmation.finalized &&
+          !FINAL_STATES.has(pendingRecord.state)
+        ) {
+          return pendingResolveResponse(pendingRecord);
+        }
         if (!confirmation.receipt || !confirmation.finalized) {
           throw new BootstrapPendingResolveRecordError(
             confirmation.receipt
@@ -694,23 +743,28 @@ export async function POST(request: Request) {
       });
     }
 
-    if (!(await acquireResolveLock(currentEpoch))) {
-      return json({
-        ok: true,
-        action: "noop",
-        reason: "bootstrap_resolve_throttled",
-        currentEpoch: currentEpoch.toString(),
-        retryAfter: Math.max(1, Math.ceil(RESOLVE_OPERATION_LOCK_TTL_MS / 1000)),
-      });
-    }
-
     if (pendingRecord && PENDING_STATES.has(pendingRecord.state)) {
-      return await resumePendingResolve(
-        clients,
-        pendingRecord,
-        account.address,
-        currentEpoch,
-      );
+      if (!(await acquireResolveLock(currentEpoch))) {
+        return json({
+          ok: true,
+          action: "noop",
+          reason: "bootstrap_resolve_throttled",
+          currentEpoch: currentEpoch.toString(),
+          retryAfter: Math.max(1, Math.ceil(RESOLVE_OPERATION_LOCK_TTL_MS / 1000)),
+        });
+      }
+      try {
+        const broadcastClient = getBootstrapBroadcastClient();
+        return await resumePendingResolve(
+          clients,
+          broadcastClient,
+          pendingRecord,
+          account.address,
+          currentEpoch,
+        );
+      } finally {
+        await releaseResolveLock();
+      }
     }
 
     const nonceObservation = await readAgreedBootstrapNonce(
@@ -742,6 +796,14 @@ export async function POST(request: Request) {
         currentEpoch: currentEpoch.toString(),
       });
     }
+    if (resolveStep.step === "solo_standing_paused") {
+      return json({
+        ok: true,
+        action: "noop",
+        reason: "solo_standing_paused",
+        currentEpoch: currentEpoch.toString(),
+      });
+    }
     if (resolveStep.step === "wait_reveal") {
       return json({
         ok: true,
@@ -753,157 +815,173 @@ export async function POST(request: Request) {
         retryAfter: 2,
       });
     }
-    const resolveAction = resolveStep.step;
 
-    const publicClient = clients[0];
-    const gasEstimate = await publicClient.estimateContractGas({
-      account: account.address,
-      address: CONTRACT_ADDRESS,
-      abi: BOOTSTRAP_RESOLVE_ABI,
-      functionName: resolveAction,
-      args: [currentEpoch],
-    });
-    await recordLineaEstimateGasShadow({
-      publicClient,
-      account: account.address,
-      to: CONTRACT_ADDRESS,
-      abi: BOOTSTRAP_RESOLVE_ABI,
-      functionName: resolveAction,
-      args: [currentEpoch],
-      baselineGas: gasEstimate,
-      tag: "bootstrap-resolve",
-    });
-    const keeperBalance = await publicClient.getBalance({ address: account.address });
-    const feeBumpSteps = [{ maxFeeBumpPercent: 115n, priorityBumpPercent: 100n }] as const;
-    for (const bumpStep of feeBumpSteps) {
-      const fees = await publicClient.estimateFeesPerGas();
-      const estimatedFeeOverrides = getKeeperFeeOverrides(
-        fees,
-        APP_CHAIN.id,
-        bumpStep.maxFeeBumpPercent,
-        bumpStep.priorityBumpPercent,
-      );
-      const gas = (
-        gasEstimate * RESOLVE_GAS_BUFFER_PERCENT + 99n
-      ) / 100n;
-      const requiredMaxCost = assertKeeperFeeBudget(
-        estimatedFeeOverrides,
-        gas,
-        APP_CHAIN.id,
-        "keeper",
-      );
+    if (!(await acquireResolveLock(currentEpoch))) {
+      return json({
+        ok: true,
+        action: "noop",
+        reason: "bootstrap_resolve_throttled",
+        currentEpoch: currentEpoch.toString(),
+        retryAfter: Math.max(1, Math.ceil(RESOLVE_OPERATION_LOCK_TTL_MS / 1000)),
+      });
+    }
 
-      if (keeperBalance < requiredMaxCost) {
-        return json({
-          ok: true,
-          action: "noop",
-          reason: "keeper_insufficient_funds",
-          retryAfter: Math.max(1, Math.ceil(INSUFFICIENT_FUNDS_RETRY_MS / 1000)),
-        });
-      }
-      if (!estimatedFeeOverrides) {
-        throw new Error("keeper_fee_estimate_unavailable");
-      }
+    try {
+      const resolveAction = resolveStep.step;
 
-      const data = encodeFunctionData({
+      const publicClient = clients[0];
+      const broadcastClient = getBootstrapBroadcastClient();
+      const gasEstimate = await publicClient.estimateContractGas({
+        account: account.address,
+        address: CONTRACT_ADDRESS,
         abi: BOOTSTRAP_RESOLVE_ABI,
         functionName: resolveAction,
         args: [currentEpoch],
       });
-      const transactionBase = {
-        chainId: APP_CHAIN.id,
-        data,
-        gas,
-        nonce: latestNonce,
-        to: CONTRACT_ADDRESS,
-        value: 0n,
-      } as const;
-      const signingIntentHash = keccak256(toHex([
-        `bootstrap-${resolveAction}:v1`,
-        APP_CHAIN.id.toString(),
-        account.address.toLowerCase(),
-        CONTRACT_ADDRESS.toLowerCase(),
-        currentEpoch.toString(),
-        data.toLowerCase(),
-        gas.toString(),
-        latestNonce.toString(),
-        estimatedFeeOverrides.gasPrice?.toString() ?? "",
-        estimatedFeeOverrides.maxFeePerGas?.toString() ?? "",
-        estimatedFeeOverrides.maxPriorityFeePerGas?.toString() ?? "",
-      ].join("|")));
-      await reserveBootstrapKeeperDailyBudget({
-        chainId: APP_CHAIN.id,
-        contractAddress: CONTRACT_ADDRESS,
-        signerAddress: account.address,
-        nonce: latestNonce,
-        epoch: currentEpoch,
-        signingIntentHash,
-        reservedMaxCostWei: requiredMaxCost,
-        policy: BOOTSTRAP_KEEPER_DAILY_BUDGET_POLICY,
-      });
-      let serializedTransaction: Hex;
-      if (estimatedFeeOverrides.gasPrice !== undefined) {
-        serializedTransaction = await account.signTransaction({
-          ...transactionBase,
-          gasPrice: estimatedFeeOverrides.gasPrice,
-          type: "legacy",
-        });
-      } else if (
-        estimatedFeeOverrides.maxFeePerGas !== undefined &&
-        estimatedFeeOverrides.maxPriorityFeePerGas !== undefined
-      ) {
-        serializedTransaction = await account.signTransaction({
-          ...transactionBase,
-          maxFeePerGas: estimatedFeeOverrides.maxFeePerGas,
-          maxPriorityFeePerGas: estimatedFeeOverrides.maxPriorityFeePerGas,
-          type: "eip1559",
-        });
-      } else {
-        throw new Error("keeper_fee_estimate_incomplete");
-      }
-
-      const hash = keccak256(serializedTransaction);
-      const signedRecord: BootstrapPendingResolveRecord = {
-        epoch: currentEpoch.toString(),
-        action: resolveAction,
-        signer: account.address,
-        nonce: latestNonce,
-        hash,
-        serializedTransaction,
-        signedAt: Date.now(),
-        state: "signed",
-      };
-      await assertBootstrapPendingResolveIntegrity(
-        signedRecord,
-        account.address,
-        currentEpoch,
-      );
-      savePendingResolveRecord(signedRecord);
-      await broadcastSignedResolve(
+      await recordLineaEstimateGasShadow({
         publicClient,
-        signedRecord,
-        account.address,
-        currentEpoch,
-      );
-      const submittedRecord = savePendingResolveRecord({
-        ...signedRecord,
-        state: "submitted",
+        account: account.address,
+        to: CONTRACT_ADDRESS,
+        abi: BOOTSTRAP_RESOLVE_ABI,
+        functionName: resolveAction,
+        args: [currentEpoch],
+        baselineGas: gasEstimate,
+        tag: "bootstrap-resolve",
       });
-      const confirmation = await confirmBootstrapSubmission(
-        clients,
-        submittedRecord,
-      );
-      if (!confirmation.receipt || !confirmation.finalized) {
-        return pendingResolveResponse(submittedRecord);
-      }
-      return confirmedResolveResponse(
-        clients,
-        submittedRecord,
-        confirmation.receipt,
-      );
-    }
+      const keeperBalance = await publicClient.getBalance({ address: account.address });
+      const feeBumpSteps = [{ maxFeeBumpPercent: 115n, priorityBumpPercent: 100n }] as const;
+      for (const bumpStep of feeBumpSteps) {
+        const fees = await publicClient.estimateFeesPerGas();
+        const estimatedFeeOverrides = getKeeperFeeOverrides(
+          fees,
+          APP_CHAIN.id,
+          bumpStep.maxFeeBumpPercent,
+          bumpStep.priorityBumpPercent,
+        );
+        const gas = (
+          gasEstimate * RESOLVE_GAS_BUFFER_PERCENT + 99n
+        ) / 100n;
+        const requiredMaxCost = assertKeeperFeeBudget(
+          estimatedFeeOverrides,
+          gas,
+          APP_CHAIN.id,
+          "keeper",
+        );
 
-    throw new Error("resolve_failed");
+        if (keeperBalance < requiredMaxCost) {
+          return json({
+            ok: true,
+            action: "noop",
+            reason: "keeper_insufficient_funds",
+            retryAfter: Math.max(1, Math.ceil(INSUFFICIENT_FUNDS_RETRY_MS / 1000)),
+          });
+        }
+        if (!estimatedFeeOverrides) {
+          throw new Error("keeper_fee_estimate_unavailable");
+        }
+
+        const data = encodeFunctionData({
+          abi: BOOTSTRAP_RESOLVE_ABI,
+          functionName: resolveAction,
+          args: [currentEpoch],
+        });
+        const transactionBase = {
+          chainId: APP_CHAIN.id,
+          data,
+          gas,
+          nonce: latestNonce,
+          to: CONTRACT_ADDRESS,
+          value: 0n,
+        } as const;
+        const signingIntentHash = keccak256(toHex([
+          `bootstrap-${resolveAction}:v1`,
+          APP_CHAIN.id.toString(),
+          account.address.toLowerCase(),
+          CONTRACT_ADDRESS.toLowerCase(),
+          currentEpoch.toString(),
+          data.toLowerCase(),
+          gas.toString(),
+          latestNonce.toString(),
+          estimatedFeeOverrides.gasPrice?.toString() ?? "",
+          estimatedFeeOverrides.maxFeePerGas?.toString() ?? "",
+          estimatedFeeOverrides.maxPriorityFeePerGas?.toString() ?? "",
+        ].join("|")));
+        await reserveBootstrapKeeperDailyBudget({
+          chainId: APP_CHAIN.id,
+          contractAddress: CONTRACT_ADDRESS,
+          signerAddress: account.address,
+          nonce: latestNonce,
+          epoch: currentEpoch,
+          signingIntentHash,
+          reservedMaxCostWei: requiredMaxCost,
+          policy: BOOTSTRAP_KEEPER_DAILY_BUDGET_POLICY,
+        });
+        let serializedTransaction: Hex;
+        if (estimatedFeeOverrides.gasPrice !== undefined) {
+          serializedTransaction = await account.signTransaction({
+            ...transactionBase,
+            gasPrice: estimatedFeeOverrides.gasPrice,
+            type: "legacy",
+          });
+        } else if (
+          estimatedFeeOverrides.maxFeePerGas !== undefined &&
+          estimatedFeeOverrides.maxPriorityFeePerGas !== undefined
+        ) {
+          serializedTransaction = await account.signTransaction({
+            ...transactionBase,
+            maxFeePerGas: estimatedFeeOverrides.maxFeePerGas,
+            maxPriorityFeePerGas: estimatedFeeOverrides.maxPriorityFeePerGas,
+            type: "eip1559",
+          });
+        } else {
+          throw new Error("keeper_fee_estimate_incomplete");
+        }
+
+        const hash = keccak256(serializedTransaction);
+        const signedRecord: BootstrapPendingResolveRecord = {
+          epoch: currentEpoch.toString(),
+          action: resolveAction,
+          signer: account.address,
+          nonce: latestNonce,
+          hash,
+          serializedTransaction,
+          signedAt: Date.now(),
+          state: "signed",
+        };
+        await assertBootstrapPendingResolveIntegrity(
+          signedRecord,
+          account.address,
+          currentEpoch,
+        );
+        savePendingResolveRecord(signedRecord);
+        await broadcastSignedResolve(
+          broadcastClient,
+          signedRecord,
+          account.address,
+          currentEpoch,
+        );
+        const submittedRecord = savePendingResolveRecord({
+          ...signedRecord,
+          state: "submitted",
+        });
+        const confirmation = await confirmBootstrapSubmission(
+          clients,
+          submittedRecord,
+        );
+        if (!confirmation.receipt || !confirmation.finalized) {
+          return pendingResolveResponse(submittedRecord);
+        }
+        return confirmedResolveResponse(
+          clients,
+          submittedRecord,
+          confirmation.receipt,
+        );
+      }
+
+      throw new Error("resolve_failed");
+    } finally {
+      await releaseResolveLock();
+    }
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     if (

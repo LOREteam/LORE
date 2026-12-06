@@ -1,10 +1,10 @@
 Testnet auto-miner session summary
-Checked at: 2026-07-10T10:45:35.707Z
-Source: data/live-test-runs/live-canary-2026-07-10T09-48-13-561Z.jsonl
+Checked at: 2026-11-29T22:49:22.255Z
+Source: .tmp/testnet-soak/live-canary.jsonl (runId: c505dd62acfeb4f8fa8fad54307e167f)
 
-Auto-miner session: 50 successful rounds across 50 unique epochs (1857-1906).
-Elapsed wall-clock evidence: 3,391,757 ms.
-Roles: AUTOMINER_A=17, AUTOMINER_B=17, AUTOMINER_C=16.
-Modes: single=13, bitmap=13, sameAmount=12, arrays=12.
-All events used target RPC label sepolia-publicnode-broadcast.
-No failed auto-miner bet events were recorded.
+Canary soak session: 60 successful rounds across 60 unique epochs (7-66), including 40 successful auto-miner rounds across 40 unique epochs.
+Elapsed wall-clock evidence: 3,121,194 ms.
+Roles: MANUAL=20, AUTOMINER_A=20, AUTOMINER_B=20.
+Modes: bitmap=60 (100% epoch-bound placeBatchBetsBitmapForEpoch, MIN_BET_PER_TILE=1 LINEA, V11.2 10-block epochs).
+All events used target RPC label local-production-like-sepolia.
+No failed bet events were recorded.

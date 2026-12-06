@@ -1,13 +1,15 @@
 "use client";
 
 import React from "react";
-import Image from "next/image";
 import { parseUnits } from "viem";
 import { usePublicClient } from "wagmi";
-import type { AutoMinePhase } from "../hooks/useMining.types";
+import type { AutoMinePhase, ManualBetLifecycleStage } from "../hooks/useMining.types";
+import type { RecentWin } from "../hooks/useRecentWins";
 import type { RewardScanVerificationState } from "../lib/types";
+import { formatLineaWeiAmountDisplay } from "../lib/tokenAmountMath";
 import { useManualBetForm } from "../hooks/useManualBetForm";
 import { useDemoHubSimulation } from "../hooks/useDemoMode";
+import { useSound } from "../hooks/useSound";
 import { getMiningHourBannerPresentation, getMiningHourStatus, type MiningHourConfig } from "../lib/miningHour";
 import {
   APP_CHAIN_ID,
@@ -50,6 +52,9 @@ interface HubContentProps {
   readOnlyReason?: string | null;
   chatOpen: boolean;
   formattedBalance: string | null;
+  tokenBalanceWei?: bigint | null;
+  currentAllowance?: bigint | null;
+  manualBetStage?: ManualBetLifecycleStage | null;
   walletAuthenticated: boolean;
   walletConnected: boolean;
   embeddedWalletSyncing: boolean;
@@ -97,7 +102,61 @@ interface HubContentProps {
   hasMyWinningBet: boolean;
   alreadyBetInCurrentRound?: boolean;
   rolloverAmount?: number;
+  recentWins?: RecentWin[];
+  demoSimulation?: ReturnType<typeof useDemoHubSimulation>;
+  actualCurrentEpoch?: bigint | null;
+  vaultProps?: import("./BatchOrderPanel").BatchAndVaultViewProps | null;
 }
+
+const MiningHourBanner = React.memo(function MiningHourBanner({
+  config,
+}: {
+  config: MiningHourConfig | null;
+}) {
+  const [nowMs, setNowMs] = React.useState<number>(() => Date.now());
+
+  React.useEffect(() => {
+    if (!config?.enabled) return;
+    setNowMs(Date.now());
+    const tick = window.setInterval(() => {
+      setNowMs(Date.now());
+    }, 1000);
+    return () => window.clearInterval(tick);
+  }, [config?.enabled]);
+
+  const banner = React.useMemo(
+    () => getMiningHourBannerPresentation(getMiningHourStatus(config, nowMs)),
+    [config, nowMs],
+  );
+
+  if (!banner) return null;
+
+  return (
+    <div
+      data-testid="mining-hour-banner"
+      className={`flex flex-wrap items-center gap-2 rounded-xl border px-3 py-1.5 text-xs ${
+        banner.phase === "live"
+          ? "border-emerald-400/35 bg-emerald-500/12 text-emerald-100"
+          : "border-amber-400/30 bg-amber-500/12 text-amber-100"
+      }`}
+    >
+      <span
+        className={`rounded-md px-2 py-0.5 text-xs font-bold ${
+          banner.phase === "live"
+            ? "bg-emerald-400/20 text-emerald-200"
+            : "bg-amber-400/20 text-amber-200"
+        }`}
+      >
+        {banner.badge}
+      </span>
+      <span className="font-semibold text-[#f3f1ee]">{banner.title}</span>
+      <span className="hidden text-slate-300 sm:inline">· {banner.bonusNote}</span>
+      <span className="lore-nums rounded bg-black/35 px-2 py-0.5 font-semibold text-[#f3f1ee]">
+        {banner.countdownText}
+      </span>
+    </div>
+  );
+});
 
 export const HubContent = React.memo(function HubContent({
   autoMinePhase,
@@ -105,6 +164,9 @@ export const HubContent = React.memo(function HubContent({
   readOnlyReason = null,
   chatOpen,
   formattedBalance,
+  tokenBalanceWei = null,
+  currentAllowance = null,
+  manualBetStage = null,
   walletAuthenticated,
   walletConnected,
   embeddedWalletSyncing,
@@ -152,11 +214,77 @@ export const HubContent = React.memo(function HubContent({
   hasMyWinningBet,
   alreadyBetInCurrentRound = false,
   rolloverAmount = 0,
+  recentWins = [],
+  demoSimulation,
+  actualCurrentEpoch = null,
+  vaultProps = null,
 }: HubContentProps) {
   const publicClient = usePublicClient({ chainId: APP_CHAIN_ID });
   const readOnlyPresentation = getHubReadOnlyPresentation(readOnlyReason);
-  const demo = useDemoHubSimulation();
+  const fallbackDemo = useDemoHubSimulation({ passive: Boolean(demoSimulation) });
+  const demo = demoSimulation ?? fallbackDemo;
+  const { play: playDemoSound } = useSound();
   const isDemoActive = demo.demoState.enabled;
+  const handleToggleDemoMode = React.useCallback(() => {
+    demo.setDemoEnabled(!demo.demoState.enabled);
+  }, [demo]);
+
+  const prevDemoRevealingRef = React.useRef(false);
+  React.useEffect(() => {
+    if (!isDemoActive) {
+      prevDemoRevealingRef.current = false;
+      return;
+    }
+    const justStarted = demo.isRevealing && !prevDemoRevealingRef.current;
+    prevDemoRevealingRef.current = demo.isRevealing;
+    if (!justStarted) return;
+    playDemoSound("reveal");
+    if (demo.hasMyWinningBet) playDemoSound("myWin");
+    else playDemoSound("win");
+  }, [demo.hasMyWinningBet, demo.isRevealing, isDemoActive, playDemoSound]);
+
+  const prevDemoTimeLeftRef = React.useRef<number | null>(null);
+  React.useEffect(() => {
+    if (!isDemoActive || demo.isRevealing) {
+      prevDemoTimeLeftRef.current = null;
+      return;
+    }
+    if (
+      prevDemoTimeLeftRef.current !== null &&
+      demo.timeLeft < prevDemoTimeLeftRef.current &&
+      demo.timeLeft > 0 &&
+      demo.timeLeft <= 5
+    ) {
+      playDemoSound("tick");
+    }
+    prevDemoTimeLeftRef.current = demo.timeLeft;
+  }, [demo.isRevealing, demo.timeLeft, isDemoActive, playDemoSound]);
+
+  const handlePlaceDemoBetWithSound = React.useCallback(
+    async (betAmountStr: string) => {
+      await demo.placeDemoBet(betAmountStr);
+      playDemoSound("bet");
+    },
+    [demo, playDemoSound],
+  );
+
+  React.useEffect(() => {
+    if (isDemoActive && isAutoMining) {
+      void handleAutoMineWithGuard(
+        runningParams?.betStr ?? "1",
+        runningParams?.blocks ?? 1,
+        runningParams?.rounds ?? 1,
+      );
+    }
+  }, [handleAutoMineWithGuard, isAutoMining, isDemoActive, runningParams]);
+
+  const effectiveHandleAutoMine = React.useCallback(
+    async (betStr: string, blocks: number, rounds: number) => {
+      if (isDemoActive) return;
+      await handleAutoMineWithGuard(betStr, blocks, rounds);
+    },
+    [handleAutoMineWithGuard, isDemoActive],
+  );
   const effectiveFormattedBalance = isDemoActive ? demo.demoState.balance.toFixed(2) : formattedBalance;
   const effectiveWalletConnected = isDemoActive ? true : walletConnected;
   const effectiveWalletAuthenticated = isDemoActive ? true : walletAuthenticated;
@@ -171,8 +299,14 @@ export const HubContent = React.memo(function HubContent({
   const effectiveHasMyWinningBet = isDemoActive ? demo.hasMyWinningBet : hasMyWinningBet;
   const effectiveIsAutoMining = isDemoActive ? false : isAutoMining;
   const effectiveIsPending = isDemoActive ? false : isPending;
+  const effectiveBalanceWei = isDemoActive
+    ? null
+    : vaultProps?.vaultBalanceWei !== undefined && vaultProps?.vaultBalanceWei !== null
+      ? (tokenBalanceWei ?? 0n) + vaultProps.vaultBalanceWei
+      : tokenBalanceWei;
   const manualBetForm = useManualBetForm({
     formattedBalance: effectiveFormattedBalance,
+    balanceWei: effectiveBalanceWei,
     walletConnected: effectiveWalletConnected,
     liveStateReady: effectiveLiveStateReady,
     readOnlyReason: readOnlyPresentation?.text ?? null,
@@ -181,55 +315,107 @@ export const HubContent = React.memo(function HubContent({
     isRevealing: effectiveIsRevealing,
     alreadyBetInCurrentRound: isDemoActive ? false : alreadyBetInCurrentRound,
     isAutoMining: effectiveIsAutoMining,
+    demoMode: isDemoActive,
   });
   const [feeEstimate, setFeeEstimate] = React.useState<string | null>(null);
   const [feeEstimateUnavailable, setFeeEstimateUnavailable] = React.useState(false);
   const [miningHourConfig, setMiningHourConfig] = React.useState<MiningHourConfig | null>(null);
-  const [miningHourNowMs, setMiningHourNowMs] = React.useState<number>(() => Date.now());
 
   React.useEffect(() => {
+    if (typeof window === "undefined") return;
     let active = true;
+    let currentController: AbortController | null = null;
+    let poll: number | null = null;
+    const isVisible = () => typeof document === "undefined" || document.visibilityState === "visible";
+
     const loadMiningHour = async () => {
+      if (!isVisible()) return;
+      currentController?.abort();
+      const controller = new AbortController();
+      currentController = controller;
       try {
-        const res = await fetch("/api/mining-hour", { cache: "no-store" });
+        const res = await fetch("/api/mining-hour", {
+          cache: "no-store",
+          signal: controller.signal,
+        });
         if (!res.ok) return;
         const payload = (await res.json()) as { config?: MiningHourConfig };
-        if (active && payload?.config) {
+        if (active && !controller.signal.aborted && payload?.config) {
           setMiningHourConfig(payload.config);
-          setMiningHourNowMs(Date.now());
         }
       } catch {
-        // ignore non-critical Mining Hour banner fetch failures
+        // ignore abort / non-critical Mining Hour banner fetch failures
       }
     };
-    void loadMiningHour();
-    const poll = window.setInterval(loadMiningHour, 60_000);
+
+    const syncPolling = () => {
+      if (!isVisible()) {
+        currentController?.abort();
+        if (poll !== null) {
+          window.clearInterval(poll);
+          poll = null;
+        }
+        return;
+      }
+      void loadMiningHour();
+      if (poll === null) {
+        poll = window.setInterval(() => {
+          void loadMiningHour();
+        }, 60_000);
+      }
+    };
+
+    syncPolling();
+    document.addEventListener("visibilitychange", syncPolling);
     return () => {
       active = false;
-      window.clearInterval(poll);
+      currentController?.abort();
+      if (poll !== null) {
+        window.clearInterval(poll);
+      }
+      document.removeEventListener("visibilitychange", syncPolling);
     };
   }, []);
-
-  React.useEffect(() => {
-    if (!miningHourConfig?.enabled) return;
-    const tick = window.setInterval(() => {
-      setMiningHourNowMs(Date.now());
-    }, 1000);
-    return () => window.clearInterval(tick);
-  }, [miningHourConfig?.enabled]);
-
-  const miningHourBanner = React.useMemo(
-    () => getMiningHourBannerPresentation(getMiningHourStatus(miningHourConfig, miningHourNowMs)),
-    [miningHourConfig, miningHourNowMs],
-  );
   const selectedTilesKey = effectiveSelectedTiles.join(",");
   const selectedTilesForEstimate = React.useMemo(
     () => normalizeHubFeeEstimateTiles(selectedTilesKey, GRID_SIZE),
     [selectedTilesKey],
   );
 
+  const needsFirstApproval = React.useMemo(() => {
+    if (isDemoActive || typeof currentAllowance !== "bigint" || effectiveSelectedTilesCount <= 0) return false;
+    if (manualBetForm.betAmountError !== null) return false;
+    try {
+      const amountWei = parseUnits((manualBetForm.betAmount || "0").replace(",", ".").trim(), 18);
+      const totalWei = amountWei * BigInt(effectiveSelectedTilesCount);
+      const vaultBal = vaultProps?.vaultBalanceWei ?? 0n;
+      const walletShortfall = totalWei > vaultBal ? totalWei - vaultBal : 0n;
+      return walletShortfall > 0n && currentAllowance < walletShortfall;
+    } catch {
+      return false;
+    }
+  }, [
+    currentAllowance,
+    effectiveSelectedTilesCount,
+    isDemoActive,
+    manualBetForm.betAmount,
+    manualBetForm.betAmountError,
+    vaultProps?.vaultBalanceWei,
+  ]);
+
   React.useEffect(() => {
-    if (isDemoActive || !publicClient || !walletAddress || !walletConnected || !liveStateReady || selectedTilesForEstimate.length === 0) {
+    if (
+      isDemoActive ||
+      !publicClient ||
+      !walletAddress ||
+      !walletConnected ||
+      !liveStateReady ||
+      selectedTilesForEstimate.length === 0 ||
+      needsFirstApproval ||
+      manualBetForm.manualInsufficient ||
+      alreadyBetInCurrentRound ||
+      Boolean(manualBetForm.betAmountError)
+    ) {
       setFeeEstimate(null);
       setFeeEstimateUnavailable(false);
       return;
@@ -274,10 +460,14 @@ export const HubContent = React.memo(function HubContent({
       window.clearTimeout(timer);
     };
   }, [
+    alreadyBetInCurrentRound,
     gridDisplayEpoch,
     isDemoActive,
     liveStateReady,
     manualBetForm.betAmount,
+    manualBetForm.betAmountError,
+    manualBetForm.manualInsufficient,
+    needsFirstApproval,
     publicClient,
     selectedTilesForEstimate,
     walletAddress,
@@ -286,121 +476,41 @@ export const HubContent = React.memo(function HubContent({
 
   const effectiveOnTileClick = isDemoActive ? demo.toggleTile : onTileClick;
   const effectiveOnQuickPickTiles = isDemoActive ? demo.quickPickTiles : onQuickPickTiles;
-  const effectiveHandleManualMine = isDemoActive ? demo.placeDemoBet : handleManualMineWithGuard;
+  const effectiveHandleManualMine = isDemoActive ? handlePlaceDemoBetWithSound : handleManualMineWithGuard;
   const effectiveShowSelectionOnGrid = isDemoActive ? !demo.isRevealing : showSelectionOnGrid;
+
+  const unclaimedRewardAmountDisplay = React.useMemo(() => {
+    if (isDemoActive || unclaimedWins.length === 0) return null;
+    const sumWei = unclaimedWins.reduce((acc, w) => {
+      try {
+        return acc + BigInt(w.amountWei);
+      } catch {
+        return acc;
+      }
+    }, 0n);
+    return sumWei > 0n ? formatLineaWeiAmountDisplay(sumWei) : null;
+  }, [isDemoActive, unclaimedWins]);
 
   return (
     <>
       <section
         aria-label="Mining game stage"
-        className="gameplay-stage relative overflow-hidden rounded-[1.35rem] border border-violet-300/14 bg-[#05040b]/58 p-1.5 shadow-[inset_0_1px_0_rgba(255,255,255,0.05),0_24px_80px_rgba(0,0,0,0.34)] max-[899px]:mb-20 min-[900px]:backdrop-blur-md"
+        className="gameplay-stage relative max-[899px]:mb-4 lg:flex lg:min-h-0 lg:flex-1 lg:flex-col"
       >
-        <Image
-          src="/jackpot-og-weekly-painted.png"
-          alt=""
-          fill
-          priority
-          sizes="100vw"
-          quality={85}
-          className="pointer-events-none object-cover"
-          style={{ objectPosition: "center 42%" }}
-          aria-hidden="true"
-        />
-        <div className="pointer-events-none absolute inset-0 bg-[linear-gradient(180deg,rgba(5,4,11,0.74),rgba(5,4,11,0.86))]" />
         {readOnlyPresentation && (
           <div
             data-testid={readOnlyPresentation.testId}
-            className="relative z-10 mb-1.5 rounded-xl border border-amber-300/24 bg-amber-400/10 px-3 py-2 text-[10px] font-bold uppercase tracking-[0.08em] text-amber-100"
+            className="relative z-10 mb-2 shrink-0 rounded-xl border border-amber-400/34 bg-amber-500/12 px-3.5 py-1.5 text-[13px] font-semibold text-amber-100"
           >
             {readOnlyPresentation.text}
           </div>
         )}
-        {(miningHourBanner || isDemoActive) && (
-          <div className="relative z-10 mb-1 flex flex-wrap items-center justify-between gap-1.5 px-0.5">
-            {miningHourBanner && (
-              <div
-                data-testid="mining-hour-banner"
-                className={`flex flex-wrap items-center gap-2 rounded-xl border px-2.5 py-1 text-[10px] ${
-                  miningHourBanner.phase === "live"
-                    ? "border-emerald-400/35 bg-emerald-500/12 text-emerald-100"
-                    : "border-violet-400/30 bg-violet-500/12 text-violet-100"
-                }`}
-              >
-                <span
-                  className={`rounded-md px-1.5 py-0.5 font-bold uppercase tracking-wider ${
-                    miningHourBanner.phase === "live"
-                      ? "bg-emerald-400/20 text-emerald-200"
-                      : "bg-violet-400/20 text-violet-200"
-                  }`}
-                >
-                  {miningHourBanner.badge}
-                </span>
-                <span className="font-bold text-white">{miningHourBanner.title}</span>
-                <span className="hidden text-gray-300 sm:inline">· {miningHourBanner.bonusNote}</span>
-                <span className="rounded bg-black/30 px-1.5 py-0.5 font-mono font-semibold text-white">
-                  {miningHourBanner.countdownText}
-                </span>
-              </div>
-            )}
-            {isDemoActive && (
-              <div
-                data-testid="demo-mode-banner"
-                className="flex flex-1 flex-wrap items-center justify-between gap-1.5 rounded-xl border border-cyan-300/30 bg-cyan-500/12 px-2.5 py-1 text-[10px] text-cyan-100"
-              >
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="rounded-md bg-cyan-400/20 px-1.5 py-0.5 font-bold uppercase tracking-wider text-cyan-200">
-                    Demo Mode · Virtual LINEA
-                  </span>
-                  <span className="font-mono font-semibold text-white">
-                    {demo.demoState.balance.toFixed(2)} LINEA
-                  </span>
-                  <span className="text-cyan-200/80">
-                    R#{demo.demoState.round} · {demo.isRevealing ? "Revealing..." : `${demo.timeLeft}s`}
-                  </span>
-                  {demo.lastResult && (
-                    <span className="rounded bg-black/30 px-1.5 py-0.5 font-mono text-[9.5px] text-gray-200">
-                      Last R#{demo.lastResult.round} (#{demo.lastResult.winningTileId + 1}):{" "}
-                      {demo.lastResult.totalStaked > 0
-                        ? demo.lastResult.won
-                          ? `+${demo.lastResult.payout.toFixed(2)} LINEA`
-                          : "Missed"
-                        : "No bet"}
-                    </span>
-                  )}
-                </div>
-                <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    data-testid="demo-reveal-now"
-                    onClick={demo.triggerReveal}
-                    disabled={demo.isRevealing}
-                    className="rounded-md border border-cyan-300/30 bg-cyan-400/15 px-2 py-0.5 text-[10px] font-semibold text-cyan-100 hover:bg-cyan-400/25 disabled:opacity-50"
-                  >
-                    Reveal Now
-                  </button>
-                  <button
-                    type="button"
-                    data-testid="demo-reset-balance"
-                    onClick={demo.resetDemoBalance}
-                    className="rounded-md border border-white/15 bg-white/5 px-2 py-0.5 text-[10px] font-semibold text-gray-200 hover:bg-white/10"
-                  >
-                    Reset 1,000
-                  </button>
-                  <button
-                    type="button"
-                    data-testid="demo-exit"
-                    onClick={() => demo.setDemoEnabled(false)}
-                    className="rounded-md border border-rose-300/30 bg-rose-500/15 px-2 py-0.5 text-[10px] font-semibold text-rose-100 hover:bg-rose-500/25"
-                  >
-                    Exit Demo
-                  </button>
-                </div>
-              </div>
-            )}
+        {miningHourConfig?.enabled && (
+          <div className="relative z-10 mb-1.5 flex shrink-0 flex-wrap items-center justify-between gap-2">
+            <MiningHourBanner config={miningHourConfig} />
           </div>
         )}
-        <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_44%_22%,rgba(167,139,250,0.12),transparent_38%),radial-gradient(circle_at_82%_78%,rgba(34,211,238,0.08),transparent_34%),linear-gradient(135deg,rgba(255,255,255,0.04),transparent_32%)]" />
-        <div className="relative z-10 grid grid-cols-1 gap-2 min-[900px]:grid-cols-12">
+        <div className="relative z-10 grid grid-cols-1 gap-2.5 min-[900px]:grid-cols-12 lg:min-h-0 lg:flex-1">
           <HubGameBoard
             gridDisplayEpoch={effectiveGridDisplayEpoch}
             coldBootDefaults={effectiveColdBootDefaults}
@@ -426,12 +536,12 @@ export const HubContent = React.memo(function HubContent({
             formattedBalance={effectiveFormattedBalance}
             formattedEthBalance={formattedEthBalance}
             lowEthBalance={isDemoActive ? false : lowEthBalance}
-            isDailyJackpot={isDailyJackpot}
-            isWeeklyJackpot={isWeeklyJackpot}
-            jackpotAmount={jackpotAmount}
-            jackpotFallbackAmount={jackpotFallbackAmount}
-            dailyJackpotFallbackAmount={dailyJackpotFallbackAmount}
-            weeklyJackpotFallbackAmount={weeklyJackpotFallbackAmount}
+            isDailyJackpot={isDemoActive ? false : isDailyJackpot}
+            isWeeklyJackpot={isDemoActive ? false : isWeeklyJackpot}
+            jackpotAmount={isDemoActive ? 0 : jackpotAmount}
+            jackpotFallbackAmount={isDemoActive ? 0 : jackpotFallbackAmount}
+            dailyJackpotFallbackAmount={isDemoActive ? 0 : dailyJackpotFallbackAmount}
+            weeklyJackpotFallbackAmount={isDemoActive ? 0 : weeklyJackpotFallbackAmount}
             hasMyWinningBet={effectiveHasMyWinningBet}
             unclaimedWins={unclaimedWins}
             rewardScanState={rewardScanState}
@@ -441,6 +551,9 @@ export const HubContent = React.memo(function HubContent({
             onScan={onScan}
             onClaim={onClaim}
             onClaimAll={onClaimAll}
+            recentWins={isDemoActive ? demo.recentWins : recentWins}
+            demoMode={isDemoActive}
+            onToggleDemo={handleToggleDemoMode}
           />
 
           <HubSidePanel
@@ -458,23 +571,47 @@ export const HubContent = React.memo(function HubContent({
             tileViewData={effectiveTileViewData}
             gridSelectedTiles={effectiveSelectedTiles}
             selectedTilesCount={effectiveSelectedTilesCount}
+            rolloverAmount={isDemoActive ? 0 : rolloverAmount}
             feeEstimate={isDemoActive ? null : feeEstimate}
             feeEstimateUnavailable={isDemoActive ? false : feeEstimateUnavailable}
+            needsApproval={isDemoActive ? false : needsFirstApproval}
+            manualBetStage={isDemoActive ? null : manualBetStage}
             isPending={effectiveIsPending}
             isRevealing={effectiveIsRevealing}
             isAnalyzing={isAnalyzing}
             isAutoMining={effectiveIsAutoMining}
+            walletAddress={walletAddress}
+            recentWins={isDemoActive ? demo.recentWins : recentWins}
             manualBetForm={manualBetForm}
             handleManualMineWithGuard={effectiveHandleManualMine}
             handleReinvestWithGuard={isDemoActive ? undefined : handleReinvestWithGuard}
             isReinvesting={isDemoActive ? false : isReinvesting}
             unclaimedRewardCount={isDemoActive ? 0 : unclaimedWins.length}
+            unclaimedRewardAmountDisplay={isDemoActive ? null : unclaimedRewardAmountDisplay}
+            alreadyBetInCurrentRound={isDemoActive ? false : alreadyBetInCurrentRound}
             onQuickPickTiles={effectiveOnQuickPickTiles}
-            autoMinePhase={autoMinePhase}
-            autoMineProgress={autoMineProgress}
-            runningParams={runningParams}
+            autoMinePhase={isDemoActive ? "idle" : autoMinePhase}
+            autoMineProgress={isDemoActive ? null : autoMineProgress}
+            runningParams={isDemoActive ? null : runningParams}
             lowEthBalance={isDemoActive ? false : lowEthBalance}
-            handleAutoMineWithGuard={handleAutoMineWithGuard}
+            handleAutoMineWithGuard={effectiveHandleAutoMine}
+            vaultProps={isDemoActive ? null : vaultProps}
+            actualCurrentEpoch={actualCurrentEpoch}
+            tokenBalanceWei={isDemoActive ? null : tokenBalanceWei}
+            demoControls={
+              isDemoActive
+                ? {
+                    balance: demo.demoState.balance,
+                    round: demo.demoState.round,
+                    timeLeft: demo.timeLeft,
+                    isRevealing: demo.isRevealing,
+                    lastResult: demo.lastResult,
+                    onRevealNow: demo.triggerReveal,
+                    onResetBalance: demo.resetDemoBalance,
+                    onExitDemo: () => demo.setDemoEnabled(false),
+                  }
+                : null
+            }
           />
         </div>
       </section>

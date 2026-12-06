@@ -44,7 +44,7 @@ function getTabMeta(tab: TabId) {
 
   if (tab === "rewards") {
     return {
-      label: "XP",
+      label: "Rewards",
       title: "Rewards & XP",
       icon: (
         <polygon
@@ -102,11 +102,14 @@ function getTabMeta(tab: TabId) {
 export function MobileTabNav({ activeTab, onTabChange }: MobileTabNavProps) {
   return (
     <div className="lg:hidden">
-      <div className="mobile-hud-nav fixed left-1.5 right-[3.875rem] z-[180] sm:left-4 sm:right-[5rem]">
-        <div className="no-scrollbar overflow-x-auto overscroll-x-contain">
+      <div className="mobile-hud-nav fixed left-1.5 right-[3.85rem] z-[180] sm:left-4 sm:right-[4.5rem]">
         <nav
           aria-label="Primary sections"
-          className="flex w-max min-w-full items-center justify-between gap-0.5 rounded-2xl border border-white/8 bg-[#070711]/90 p-0.5 shadow-[0_12px_30px_rgba(2,6,23,0.38)] backdrop-blur-xl sm:p-1"
+          className="hud-dock grid w-full grid-cols-6 gap-0.5 rounded-2xl border border-[#8c6b4d]/38 bg-[#120e17]/98 p-1 shadow-[0_-8px_24px_rgba(0,0,0,0.65)] backdrop-blur-md"
+          style={{
+            backgroundColor: "rgba(18, 14, 23, 0.98)",
+            borderColor: "rgba(140, 107, 77, 0.38)",
+          }}
         >
           {MOBILE_TABS.map((tab) => {
             const { label, title, icon } = getTabMeta(tab);
@@ -119,10 +122,10 @@ export function MobileTabNav({ activeTab, onTabChange }: MobileTabNavProps) {
                 aria-label={title}
                 aria-current={active ? "page" : undefined}
                 aria-pressed={active}
-                className={`group flex h-11 min-w-11 flex-1 shrink-0 items-center justify-center gap-1.5 rounded-xl border px-1 text-[9px] font-semibold uppercase tracking-[0.1em] transition-all duration-200 active:scale-95 focus-visible:ring-2 focus-visible:ring-violet-400 focus-visible:ring-offset-1 focus-visible:ring-offset-transparent sm:px-2 ${
+                className={`group flex min-h-11 h-11 w-full min-w-0 flex-col items-center justify-center gap-0.5 rounded-xl border px-0.5 text-[10.5px] sm:text-[11px] font-semibold tracking-tight leading-none transition-colors duration-150 active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300/85 focus-visible:ring-offset-1 focus-visible:ring-offset-[#120e17] ${
                   active
-                    ? "border-violet-400/35 bg-linear-to-r from-violet-500/26 via-violet-500/18 to-sky-500/18 text-violet-100 shadow-[0_0_0_1px_rgba(167,139,250,0.12),0_8px_18px_rgba(76,29,149,0.18)]"
-                    : "border-white/5 bg-white/2 text-slate-400 hover:border-white/10 hover:bg-white/4 hover:text-slate-200"
+                    ? "border-amber-300/45 bg-linear-to-b from-[#332419]/95 to-[#241929]/95 text-[#fff6e5] shadow-[inset_0_1px_0_rgba(255,232,198,0.16)]"
+                    : "border-transparent bg-transparent text-[#d5c7b4] hover:bg-[#f3ece1]/[0.06] hover:text-[#f3ece1]"
                 }`}
                 title={title}
               >
@@ -130,16 +133,15 @@ export function MobileTabNav({ activeTab, onTabChange }: MobileTabNavProps) {
                   viewBox="0 0 24 24"
                   fill="none"
                   aria-hidden="true"
-                  className={`h-4 w-4 shrink-0 transition-transform duration-200 ${active ? "scale-105" : "group-hover:scale-105"}`}
+                  className={`h-4 w-4 shrink-0 transition-colors ${active ? "text-amber-300" : "text-current"}`}
                 >
                   {icon}
                 </svg>
-                <span className="hidden whitespace-nowrap leading-none min-[430px]:inline">{label}</span>
+                <span className="max-w-full truncate whitespace-nowrap leading-none">{label}</span>
               </button>
             );
           })}
         </nav>
-        </div>
       </div>
     </div>
   );

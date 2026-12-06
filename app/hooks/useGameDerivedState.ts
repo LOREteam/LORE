@@ -18,6 +18,8 @@ import {
 interface UseGameDerivedStateOptions {
   chainId: number;
   effectiveJackpotInfoRaw: unknown;
+  effectiveSurgeActiveRounds?: number | null;
+  effectiveGrandActiveRounds?: number | null;
   effectiveRolloverPoolRaw: unknown;
   effectiveTileData: unknown;
   tokenBalanceFormatted?: string;
@@ -32,11 +34,16 @@ interface UseGameDerivedStateOptions {
   effectivePendingEpochDuration: unknown;
   effectivePendingEpochDurationEta: unknown;
   effectivePendingEpochDurationEffectiveFromEpoch: unknown;
+  effectiveEpochBlocks?: unknown;
+  effectivePendingEpochBlocks?: unknown;
+  effectivePendingEpochBlocksEta?: unknown;
 }
 
 export function useGameDerivedState({
   chainId,
   effectiveJackpotInfoRaw,
+  effectiveSurgeActiveRounds = null,
+  effectiveGrandActiveRounds = null,
   effectiveRolloverPoolRaw,
   effectiveTileData,
   tokenBalanceFormatted,
@@ -51,8 +58,18 @@ export function useGameDerivedState({
   effectivePendingEpochDuration,
   effectivePendingEpochDurationEta,
   effectivePendingEpochDurationEffectiveFromEpoch,
+  effectiveEpochBlocks,
+  effectivePendingEpochBlocks,
+  effectivePendingEpochBlocksEta,
 }: UseGameDerivedStateOptions) {
-  const jackpotInfo = useMemo(() => buildJackpotInfo(effectiveJackpotInfoRaw), [effectiveJackpotInfoRaw]);
+  const jackpotInfo = useMemo(
+    () =>
+      buildJackpotInfo(effectiveJackpotInfoRaw, {
+        surgeActiveRounds: effectiveSurgeActiveRounds,
+        grandActiveRounds: effectiveGrandActiveRounds,
+      }),
+    [effectiveJackpotInfoRaw, effectiveSurgeActiveRounds, effectiveGrandActiveRounds],
+  );
   const rolloverAmount = useMemo(() => buildRolloverAmount(effectiveRolloverPoolRaw), [effectiveRolloverPoolRaw]);
   const realTotalStaked = useMemo(
     () => buildRealTotalStaked(effectiveTileData, effectiveRolloverPoolRaw),
@@ -67,6 +84,7 @@ export function useGameDerivedState({
     [isRevealing, effectiveGridEpochData],
   );
 
+  const hasUserBetsArray = Array.isArray(userBetsAll);
   const { data: myWinningBetRaw } = useReadContract({
     address: CONTRACT_ADDRESS,
     abi: GAME_ABI,
@@ -77,7 +95,7 @@ export function useGameDerivedState({
         : undefined,
     chainId,
     query: {
-      enabled: !!gridDisplayEpochBigInt && !!walletAddress && winningTileId !== null,
+      enabled: !!gridDisplayEpochBigInt && !!walletAddress && winningTileId !== null && !hasUserBetsArray,
       refetchInterval: isPageVisible ? (isRevealing ? 750 : 5000) : 15000,
     },
   });
@@ -95,14 +113,20 @@ export function useGameDerivedState({
     [effectiveTileData, tileUserCounts, userBetsAll],
   );
   const hasMyWinningBet = useMemo(() => {
-    if (typeof myWinningBetRaw === "bigint") {
-      return myWinningBetRaw > 0n;
-    }
     if (winningTileId === null) {
       return false;
     }
+    if (Array.isArray(userBetsAll) && winningTileId >= 1 && winningTileId <= userBetsAll.length) {
+      const betOnWinningTile = userBetsAll[winningTileId - 1];
+      if (typeof betOnWinningTile === "bigint") {
+        return betOnWinningTile > 0n;
+      }
+    }
+    if (typeof myWinningBetRaw === "bigint") {
+      return myWinningBetRaw > 0n;
+    }
     return tileViewData.some((tile) => tile.tileId === winningTileId && tile.hasMyBet);
-  }, [myWinningBetRaw, tileViewData, winningTileId]);
+  }, [myWinningBetRaw, tileViewData, userBetsAll, winningTileId]);
   const epochDurationChange = useMemo(() => {
     return buildEpochDurationChange(
       effectiveEpochDurationSec,
@@ -116,17 +140,45 @@ export function useGameDerivedState({
     effectivePendingEpochDurationEta,
     effectivePendingEpochDurationEffectiveFromEpoch,
   ]);
+  const epochBlocksChange = useMemo(() => {
+    return buildEpochDurationChange(
+      effectiveEpochBlocks,
+      effectivePendingEpochBlocks,
+      effectivePendingEpochBlocksEta,
+      null,
+    );
+  }, [
+    effectiveEpochBlocks,
+    effectivePendingEpochBlocks,
+    effectivePendingEpochBlocksEta,
+  ]);
 
-  return {
-    jackpotInfo,
-    rolloverAmount,
-    realTotalStaked,
-    formattedLineaBalance,
-    winningTileId,
-    hasMyWinningBet,
-    currentEpochJackpotInfo,
-    jackpotAmount,
-    tileViewData,
-    epochDurationChange,
-  };
+  return useMemo(
+    () => ({
+      jackpotInfo,
+      rolloverAmount,
+      realTotalStaked,
+      formattedLineaBalance,
+      winningTileId,
+      hasMyWinningBet,
+      currentEpochJackpotInfo,
+      jackpotAmount,
+      tileViewData,
+      epochDurationChange,
+      epochBlocksChange,
+    }),
+    [
+      jackpotInfo,
+      rolloverAmount,
+      realTotalStaked,
+      formattedLineaBalance,
+      winningTileId,
+      hasMyWinningBet,
+      currentEpochJackpotInfo,
+      jackpotAmount,
+      tileViewData,
+      epochDurationChange,
+      epochBlocksChange,
+    ],
+  );
 }

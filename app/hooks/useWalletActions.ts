@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useMemo, useRef, useState } from "react";
-import { createPublicClient, encodeFunctionData, getAddress, http } from "viem";
+import { createPublicClient, encodeFunctionData, getAddress, http, isAddress } from "viem";
 import type { PublicClient } from "viem";
 import { useReadContract } from "wagmi";
 import type { useWriteContract } from "wagmi";
@@ -23,7 +23,7 @@ import { log } from "../lib/logger";
 import { isUserRejection, normalizeDecimalInput } from "../lib/utils";
 import { parsePositiveLineaAmountWei } from "../lib/tokenAmountMath";
 import { getExplorerTxUrl } from "../lib/explorerLinks";
-import { withEoaNonceLock } from "../lib/eoaNonceLock";
+import { acquireEoaNonceLockLease, withEoaNonceLock } from "../lib/eoaNonceLock";
 import {
   createWalletTransferIntent,
   getWalletTransferIntentErrorHash,
@@ -41,7 +41,13 @@ import {
   hasTrackedWalletTransferNonce,
 } from "../lib/walletTransferIntent";
 import { isSafeExternalWalletProviderContextError } from "../lib/externalWalletProviderContext";
-import { hasTrackedMiningNonce } from "../lib/miningTxPath";
+import {
+  clearVerifiedPendingMiningTxState,
+  createPendingMiningAgreementClients,
+  hasTrackedMiningNonce,
+  readPendingMiningTxState,
+  recoverAndClearPendingMiningTx,
+} from "../lib/miningTxPath";
 import {
   isAmbiguousPendingTxError,
   isSessionExpiredError,
@@ -59,6 +65,25 @@ type ExternalSendFn = (tx: { to: `0x${string}`; data?: `0x${string}`; value?: bi
 type WriteContractAsyncFn = ReturnType<typeof useWriteContract>["writeContractAsync"];
 type BalanceData = { value: bigint } | null | undefined;
 type ReceiptState = "confirmed" | "pending";
+
+export interface WalletTransferFeedback {
+  tone: "info" | "success" | "warning" | "danger";
+  message: string;
+  txHash?: `0x${string}`;
+}
+
+const FEEDBACK_TX_URL_RE = /https:\/\/(?:sepolia\.)?lineascan\.build\/tx\/(0x[0-9a-fA-F]{64})/;
+
+function buildTransferFeedback(message: string, tone: WalletTransferFeedback["tone"]): WalletTransferFeedback {
+  const match = message.match(FEEDBACK_TX_URL_RE);
+  if (!match) return { tone, message };
+  const cleaned = message
+    .replace(match[0], "")
+    .replace(/\s*\(\s*\)\s*/g, " ")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+  return { tone, message: cleaned, txHash: match[1] as `0x${string}` };
+}
 
 const RESOLVER_REWARD_LARGE_DISPLAY_WEI = 100n * 10n ** 18n;
 const TOKEN_TRANSFER_GAS_LIMIT = 120_000n;
@@ -196,6 +221,46 @@ export function assertPendingTxRepairNonceIsUntracked(
   }
 }
 
+export function resolveVaultAndClaimableTotalWei(
+  vaultBalanceRaw: unknown,
+  totalClaimableRaw: unknown,
+): { totalWei: bigint; vaultWei: bigint; pendingPayoutsWei: bigint } {
+  const vaultFromRead = typeof vaultBalanceRaw === "bigint" && vaultBalanceRaw >= 0n ? vaultBalanceRaw : 0n;
+  if (Array.isArray(totalClaimableRaw) && totalClaimableRaw.length >= 5) {
+    const vaultBal =
+      typeof totalClaimableRaw[0] === "bigint" && totalClaimableRaw[0] >= 0n ? totalClaimableRaw[0] : vaultFromRead;
+    const activeBetWin =
+      typeof totalClaimableRaw[1] === "bigint" && totalClaimableRaw[1] >= 0n ? totalClaimableRaw[1] : 0n;
+    const activeBetNearMiss =
+      typeof totalClaimableRaw[2] === "bigint" && totalClaimableRaw[2] >= 0n ? totalClaimableRaw[2] : 0n;
+    const standingWin =
+      typeof totalClaimableRaw[3] === "bigint" && totalClaimableRaw[3] >= 0n ? totalClaimableRaw[3] : 0n;
+    const standingNearMiss =
+      typeof totalClaimableRaw[4] === "bigint" && totalClaimableRaw[4] >= 0n ? totalClaimableRaw[4] : 0n;
+    const pendingPayoutsWei = activeBetWin + activeBetNearMiss + standingWin + standingNearMiss;
+    return {
+      totalWei: vaultBal + pendingPayoutsWei,
+      vaultWei: vaultBal,
+      pendingPayoutsWei,
+    };
+  }
+  return {
+    totalWei: vaultFromRead,
+    vaultWei: vaultFromRead,
+    pendingPayoutsWei: 0n,
+  };
+}
+
+export function hasSufficientEthForTokenWithdraw(
+  ethBalanceWei: bigint | undefined | null,
+  minEthWithdrawReserveWei: bigint,
+): boolean {
+  if (ethBalanceWei === undefined || ethBalanceWei === null) return true;
+  if (ethBalanceWei <= 0n) return false;
+  if (minEthWithdrawReserveWei > 0n && ethBalanceWei < minEthWithdrawReserveWei) return false;
+  return true;
+}
+
 export interface PendingTransactionStatus {
   latestNonce: number;
   pendingNonce: number;
@@ -247,22 +312,34 @@ export function useWalletActions({
   minEthWithdrawReserveWei,
   walletTransferReceiptClients = WALLET_TRANSFER_RECEIPT_CLIENTS ?? undefined,
 }: UseWalletActionsOptions) {
-  const [withdrawAmount, setWithdrawAmount] = useState("0.0");
-  const [withdrawEthAmount, setWithdrawEthAmount] = useState("0.0");
+  const [withdrawAmount, setWithdrawAmount] = useState("");
+  const [withdrawEthAmount, setWithdrawEthAmount] = useState("");
   const [depositEthAmount, setDepositEthAmount] = useState("0.001");
   const [depositTokenAmount, setDepositTokenAmount] = useState("10");
   const [isWithdrawing, setIsWithdrawing] = useState(false);
   const [isWithdrawingEth, setIsWithdrawingEth] = useState(false);
   const [isDepositingEth, setIsDepositingEth] = useState(false);
   const [isDepositingToken, setIsDepositingToken] = useState(false);
+  const [withdrawFeedback, setWithdrawFeedback] = useState<WalletTransferFeedback | null>(null);
+  const [depositFeedback, setDepositFeedback] = useState<WalletTransferFeedback | null>(null);
+  const notifyWithdraw = useCallback<NotifyFn>((message, tone = "info") => {
+    setWithdrawFeedback(buildTransferFeedback(message, tone));
+    notify(message, tone);
+  }, [notify]);
+  const notifyDeposit = useCallback<NotifyFn>((message, tone = "info") => {
+    setDepositFeedback(buildTransferFeedback(message, tone));
+    notify(message, tone);
+  }, [notify]);
   const walletTransferInFlightRef = useRef(false);
   const pendingTxRepairInFlightRef = useRef(false);
   const resolverClaimInFlightRef = useRef(false);
   const [pendingTransactionStatus, setPendingTransactionStatus] = useState<PendingTransactionStatus | null>(null);
   const [isRefreshingPendingTx, setIsRefreshingPendingTx] = useState(false);
   const [isCancellingPendingTx, setIsCancellingPendingTx] = useState(false);
+  const [isReconcilingPendingTx, setIsReconcilingPendingTx] = useState(false);
   const [isClaimingConnectedResolverRewards, setIsClaimingConnectedResolverRewards] = useState(false);
   const [isClaimingEmbeddedResolverRewards, setIsClaimingEmbeddedResolverRewards] = useState(false);
+  const miningAgreementClients = useMemo(() => createPendingMiningAgreementClients(), []);
 
   const normalizedConnectedWalletAddress = useMemo(() => {
     if (!connectedWalletAddress) return null;
@@ -294,13 +371,34 @@ export function useWalletActions({
   );
   activePendingRepairAddressRef.current = normalizedEmbeddedWalletAddress?.toLowerCase() ?? null;
 
+  const sameConnectedAndEmbeddedWallet = Boolean(
+    normalizedConnectedWalletAddress &&
+    normalizedEmbeddedWalletAddress &&
+    normalizedConnectedWalletAddress.toLowerCase() === normalizedEmbeddedWalletAddress.toLowerCase(),
+  );
+
   const {
     data: connectedResolverRewardsRaw,
     refetch: refetchConnectedResolverRewards,
   } = useReadContract({
     address: CONTRACT_ADDRESS,
     abi: GAME_ABI,
-    functionName: "pendingResolverRewards",
+    functionName: "vaultBalance",
+    args: normalizedConnectedWalletAddress ? [normalizedConnectedWalletAddress] : undefined,
+    chainId: APP_CHAIN_ID,
+    query: {
+      enabled: Boolean(normalizedConnectedWalletAddress),
+      refetchInterval: isPageVisible ? 30_000 : 120_000,
+    },
+  });
+
+  const {
+    data: connectedTotalClaimableRaw,
+    refetch: refetchConnectedTotalClaimable,
+  } = useReadContract({
+    address: CONTRACT_ADDRESS,
+    abi: GAME_ABI,
+    functionName: "getTotalClaimable",
     args: normalizedConnectedWalletAddress ? [normalizedConnectedWalletAddress] : undefined,
     chainId: APP_CHAIN_ID,
     query: {
@@ -315,17 +413,39 @@ export function useWalletActions({
   } = useReadContract({
     address: CONTRACT_ADDRESS,
     abi: GAME_ABI,
-    functionName: "pendingResolverRewards",
+    functionName: "vaultBalance",
     args: normalizedEmbeddedWalletAddress ? [normalizedEmbeddedWalletAddress] : undefined,
     chainId: APP_CHAIN_ID,
     query: {
-      enabled: Boolean(normalizedEmbeddedWalletAddress),
+      enabled: Boolean(normalizedEmbeddedWalletAddress) && !sameConnectedAndEmbeddedWallet,
       refetchInterval: isPageVisible ? 30_000 : 120_000,
     },
   });
 
-  const connectedResolverRewardsWei = connectedResolverRewardsRaw ?? 0n;
-  const embeddedResolverRewardsWei = embeddedResolverRewardsRaw ?? 0n;
+  const {
+    data: embeddedTotalClaimableRaw,
+    refetch: refetchEmbeddedTotalClaimable,
+  } = useReadContract({
+    address: CONTRACT_ADDRESS,
+    abi: GAME_ABI,
+    functionName: "getTotalClaimable",
+    args: normalizedEmbeddedWalletAddress ? [normalizedEmbeddedWalletAddress] : undefined,
+    chainId: APP_CHAIN_ID,
+    query: {
+      enabled: Boolean(normalizedEmbeddedWalletAddress) && !sameConnectedAndEmbeddedWallet,
+      refetchInterval: isPageVisible ? 30_000 : 120_000,
+    },
+  });
+
+  const connectedTotals = resolveVaultAndClaimableTotalWei(
+    connectedResolverRewardsRaw,
+    connectedTotalClaimableRaw,
+  );
+  const embeddedTotals = sameConnectedAndEmbeddedWallet
+    ? connectedTotals
+    : resolveVaultAndClaimableTotalWei(embeddedResolverRewardsRaw, embeddedTotalClaimableRaw);
+  const connectedResolverRewardsWei = connectedTotals.totalWei;
+  const embeddedResolverRewardsWei = embeddedTotals.totalWei;
 
   const formatResolverRewards = useCallback((value: bigint) => {
     if (value < 0n) return "0.0000";
@@ -350,13 +470,17 @@ export function useWalletActions({
   const waitForReceipt = useCallback(
     async (hash: `0x${string}`): Promise<ReceiptState> => {
       if (!publicClient) throw new Error("Transaction receipt verification is unavailable.");
+      const receiptClients: WalletTransferReceiptClients =
+        walletTransferReceiptClients === WALLET_TRANSFER_RECEIPT_CLIENTS && WALLET_TRANSFER_RECEIPT_CLIENTS
+          ? WALLET_TRANSFER_RECEIPT_CLIENTS
+          : [publicClient, publicClient];
       return waitForStableWalletTransferReceipt(
-        [publicClient, publicClient],
+        receiptClients,
         hash,
         TX_RECEIPT_TIMEOUT_MS,
       );
     },
-    [publicClient],
+    [publicClient, walletTransferReceiptClients],
   );
 
   const waitForTransferReceipt = useCallback(
@@ -651,7 +775,87 @@ export function useWalletActions({
   const refreshResolverRewardReads = useCallback(() => {
     void refetchConnectedResolverRewards();
     void refetchEmbeddedResolverRewards();
-  }, [refetchConnectedResolverRewards, refetchEmbeddedResolverRewards]);
+    if (Array.isArray(connectedTotalClaimableRaw)) {
+      void refetchConnectedTotalClaimable();
+    }
+    if (!sameConnectedAndEmbeddedWallet && Array.isArray(embeddedTotalClaimableRaw)) {
+      void refetchEmbeddedTotalClaimable();
+    }
+  }, [
+    connectedTotalClaimableRaw,
+    embeddedTotalClaimableRaw,
+    refetchConnectedResolverRewards,
+    refetchConnectedTotalClaimable,
+    refetchEmbeddedResolverRewards,
+    refetchEmbeddedTotalClaimable,
+    sameConnectedAndEmbeddedWallet,
+  ]);
+
+  const reconcilePendingMiningTx = useCallback(async () => {
+    const actor = normalizedEmbeddedWalletAddress ?? normalizedConnectedWalletAddress;
+    if (!actor) {
+      notify("Connect a wallet first before reconciling local mining state.", "warning");
+      return;
+    }
+    if (isReconcilingPendingTx) return;
+    setIsReconcilingPendingTx(true);
+    try {
+      const nonceStatus = await refreshPendingTransactionStatus();
+      let trackedState: ReturnType<typeof readPendingMiningTxState> = null;
+      let quarantineCorruption = false;
+      try {
+        trackedState = readPendingMiningTxState(APP_CHAIN_ID, CONTRACT_ADDRESS, actor);
+      } catch {
+        quarantineCorruption = true;
+      }
+
+      if (quarantineCorruption) {
+        if (typeof window !== "undefined" && nonceStatus && nonceStatus.nonceGap === 0) {
+          const storageKey = `lineaore:pending-mining-tx:v2:${APP_CHAIN_ID}:${CONTRACT_ADDRESS.toLowerCase()}:${actor.toLowerCase()}`;
+          window.localStorage?.removeItem(storageKey);
+          notify("Corrupt local mining state was cleared because on-chain nonce gap is 0.", "success");
+        } else {
+          notify("Local mining state is corrupted while an on-chain nonce may still be pending. Run Check first.", "warning");
+        }
+        return;
+      }
+
+      if (!trackedState) {
+        notify("No stuck local mining transaction state found.", "info");
+        return;
+      }
+
+      if (miningAgreementClients) {
+        const recovery = await recoverAndClearPendingMiningTx(miningAgreementClients, trackedState);
+        if (recovery === "confirmed" || recovery === "clear") {
+          notify("Pending mining transaction reconciled against chain state and cleared.", "success");
+          return;
+        }
+        if (recovery === "pending") {
+          notify("Transaction is still pending confirmation on-chain. Wait for finality before clearing.", "info");
+          return;
+        }
+      }
+
+      if (nonceStatus && nonceStatus.nonceGap === 0 && clearVerifiedPendingMiningTxState(trackedState)) {
+        notify("Quarantined mining transaction state cleared after verifying 0 nonce gap.", "success");
+        return;
+      }
+      notify("Transaction could not be cleared automatically while nonce gap > 0. Use Clear Stuck Tx if needed.", "warning");
+    } catch (err) {
+      log.warn("PendingTx", "reconcilePendingMiningTx failed", err);
+      notify("Could not reconcile local mining transaction state.", "danger");
+    } finally {
+      setIsReconcilingPendingTx(false);
+    }
+  }, [
+    isReconcilingPendingTx,
+    miningAgreementClients,
+    normalizedConnectedWalletAddress,
+    normalizedEmbeddedWalletAddress,
+    notify,
+    refreshPendingTransactionStatus,
+  ]);
 
   const estimateResolverRewardClaimGas = useCallback(
     async (account: `0x${string}`) => {
@@ -659,12 +863,12 @@ export function useWalletActions({
       await publicClient.simulateContract({
         address: CONTRACT_ADDRESS,
         abi: GAME_ABI,
-        functionName: "claimResolverRewards",
+        functionName: "claimAndWithdraw",
         account,
       });
       const data = encodeFunctionData({
         abi: GAME_ABI,
-        functionName: "claimResolverRewards",
+        functionName: "claimAndWithdraw",
       });
       try {
         const estimatedGas = await publicClient.estimateGas({
@@ -696,17 +900,40 @@ export function useWalletActions({
 
     setIsClaimingConnectedResolverRewards(true);
     try {
-      notify("Preparing resolver reward claim. Confirm the wallet prompt if it appears.", "info");
-      const gas = await estimateResolverRewardClaimGas(normalizedConnectedWalletAddress);
-      if (activeConnectedResolverAddressRef.current !== claimActor) return;
-      const hash = await writeContractAsync({
-        address: CONTRACT_ADDRESS,
-        abi: GAME_ABI,
-        functionName: "claimResolverRewards",
-        chainId: APP_CHAIN_ID,
-        gas,
-      });
-      claimTxHash = hash;
+      let hash: `0x${string}`;
+      let claimLease: { release: () => void } | null = null;
+      try {
+        claimLease = await acquireEoaNonceLockLease({ chainId: APP_CHAIN_ID, actor: claimActor });
+        notify("Preparing resolver reward claim. Confirm the wallet prompt if it appears.", "info");
+        const gas = await estimateResolverRewardClaimGas(normalizedConnectedWalletAddress);
+        if (activeConnectedResolverAddressRef.current !== claimActor) return;
+        const useExternalSender = Boolean(
+          !sameConnectedAndEmbeddedWallet &&
+          externalWalletAddress &&
+          externalWalletAddress.toLowerCase() === claimActor,
+        );
+        const data = encodeFunctionData({
+          abi: GAME_ABI,
+          functionName: "claimAndWithdraw",
+        });
+        hash = useExternalSender
+          ? await sendTransactionFromExternal({
+              to: CONTRACT_ADDRESS,
+              data,
+              gas,
+              expectedActor: normalizedConnectedWalletAddress,
+            })
+          : await writeContractAsync({
+              address: CONTRACT_ADDRESS,
+              abi: GAME_ABI,
+              functionName: "claimAndWithdraw",
+              chainId: APP_CHAIN_ID,
+              gas,
+            });
+        claimTxHash = hash;
+      } finally {
+        claimLease?.release();
+      }
       const receiptState = await waitForReceipt(hash);
       if (activeConnectedResolverAddressRef.current !== claimActor) return;
       if (receiptState === "pending") {
@@ -715,6 +942,9 @@ export function useWalletActions({
         return;
       }
       refreshResolverRewardReads();
+      if (sameConnectedAndEmbeddedWallet) {
+        void refetchEmbeddedTokenBalance();
+      }
       notify(formatTxStatusMessage("Resolver rewards claimed to the connected wallet.", hash), "success");
     } catch (err) {
       if (activeConnectedResolverAddressRef.current !== claimActor) return;
@@ -741,10 +971,14 @@ export function useWalletActions({
   }, [
     connectedResolverRewardsWei,
     estimateResolverRewardClaimGas,
+    externalWalletAddress,
     formatTxStatusMessage,
     normalizedConnectedWalletAddress,
     notify,
+    refetchEmbeddedTokenBalance,
     refreshResolverRewardReads,
+    sameConnectedAndEmbeddedWallet,
+    sendTransactionFromExternal,
     waitForReceipt,
     writeContractAsync,
   ]);
@@ -770,19 +1004,26 @@ export function useWalletActions({
 
     setIsClaimingEmbeddedResolverRewards(true);
     try {
-      notify("Preparing resolver reward claim.", "info");
-      const data = encodeFunctionData({
-        abi: GAME_ABI,
-        functionName: "claimResolverRewards",
-      });
-      const gas = await estimateResolverRewardClaimGas(normalizedEmbeddedWalletAddress);
-      if (activeEmbeddedResolverAddressRef.current !== claimActor) return;
-      const hash = await sendTransactionSilent({
-        to: CONTRACT_ADDRESS,
-        data,
-        gas,
-      });
-      claimTxHash = hash;
+      let hash: `0x${string}`;
+      let claimLease: { release: () => void } | null = null;
+      try {
+        claimLease = await acquireEoaNonceLockLease({ chainId: APP_CHAIN_ID, actor: claimActor });
+        notify("Preparing resolver reward claim.", "info");
+        const data = encodeFunctionData({
+          abi: GAME_ABI,
+          functionName: "claimAndWithdraw",
+        });
+        const gas = await estimateResolverRewardClaimGas(normalizedEmbeddedWalletAddress);
+        if (activeEmbeddedResolverAddressRef.current !== claimActor) return;
+        hash = await sendTransactionSilent({
+          to: CONTRACT_ADDRESS,
+          data,
+          gas,
+        });
+        claimTxHash = hash;
+      } finally {
+        claimLease?.release();
+      }
       const receiptState = await waitForReceipt(hash);
       if (activeEmbeddedResolverAddressRef.current !== claimActor) return;
       if (receiptState === "pending") {
@@ -791,6 +1032,7 @@ export function useWalletActions({
         return;
       }
       refreshResolverRewardReads();
+      void refetchEmbeddedTokenBalance();
       notify(formatTxStatusMessage("Resolver rewards claimed to the Privy wallet.", hash), "success");
     } catch (err) {
       if (activeEmbeddedResolverAddressRef.current !== claimActor) return;
@@ -821,33 +1063,53 @@ export function useWalletActions({
     normalizedEmbeddedWalletAddress,
     notify,
     onOpenWalletSettings,
+    refetchEmbeddedTokenBalance,
     refreshResolverRewardReads,
     sendTransactionSilent,
     waitForReceipt,
   ]);
 
-  const handleWithdrawToExternal = useCallback(async () => {
+  const handleWithdrawToExternal = useCallback(async (recipientOverride?: string) => {
     if (!embeddedWalletAddress) {
-      notify("Create the Privy wallet first.", "warning");
+      notifyWithdraw("Create the Privy wallet first.", "warning");
       onOpenWalletSettings();
       return;
     }
-    if (!externalWalletAddress) {
-      notify("External wallet is not connected.", "warning");
+    const rawDestination = recipientOverride?.trim() || externalWalletAddress || "";
+    if (!rawDestination) {
+      notifyWithdraw("Connect an external wallet or enter a valid Linea recipient address.", "warning");
+      return;
+    }
+    if (!isAddress(rawDestination)) {
+      notifyWithdraw("Invalid recipient address. Enter a valid 0x Linea address.", "warning");
+      return;
+    }
+    const destinationAddress = getAddress(rawDestination);
+    if (destinationAddress.toLowerCase() === getAddress(embeddedWalletAddress).toLowerCase()) {
+      notifyWithdraw("Recipient address must differ from your Privy wallet.", "warning");
       return;
     }
     if (!sendTransactionSilent) {
-      notify("Privy wallet is not ready yet.", "warning");
+      notifyWithdraw("Privy wallet is not ready yet.", "warning");
       return;
     }
     const normalized = normalizeDecimalInput(withdrawAmount);
     const amountWei = parsePositiveLineaAmountWei(normalized);
     if (!amountWei) {
-      notify("Invalid withdraw amount.", "warning");
+      notifyWithdraw("Invalid withdraw amount.", "warning");
       return;
     }
     if (embeddedTokenBalance?.value != null && amountWei > embeddedTokenBalance.value) {
-      notify("Insufficient LINEA balance.", "warning");
+      notifyWithdraw("Insufficient LINEA balance.", "warning");
+      return;
+    }
+    if (!hasSufficientEthForTokenWithdraw(embeddedEthBalance?.value, minEthWithdrawReserveWei)) {
+      notifyWithdraw(
+        minEthForGas > 0
+          ? `Keep at least ${minEthForGas} ETH in the Privy wallet for gas.`
+          : "Insufficient ETH in the Privy wallet for gas.",
+        "warning",
+      );
       return;
     }
     if (walletTransferInFlightRef.current) return;
@@ -861,22 +1123,22 @@ export function useWalletActions({
         actor: embeddedWalletAddress,
         chainId: APP_CHAIN_ID,
         asset: LINEA_TOKEN_ADDRESS,
-        destination: externalWalletAddress,
+        destination: destinationAddress,
         amountWei,
       });
       const data = encodeFunctionData({
         abi: TOKEN_ABI,
         functionName: "transfer",
-        args: [getAddress(externalWalletAddress), amountWei],
+        args: [destinationAddress, amountWei],
       });
-      notify("Preparing LINEA withdraw.", "info");
+      notifyWithdraw("Preparing LINEA withdraw.", "info");
       const hash = await sendTransactionSilent({
         to: LINEA_TOKEN_ADDRESS,
         data,
         gas: TOKEN_TRANSFER_GAS_LIMIT,
         transferIntent: {
           asset: LINEA_TOKEN_ADDRESS,
-          destination: getAddress(externalWalletAddress),
+          destination: destinationAddress,
           amountWei,
         },
       });
@@ -884,7 +1146,7 @@ export function useWalletActions({
       const receiptState = await waitForTransferReceipt(transferIntent, hash);
       transferTxHash = receiptState.hash;
       if (receiptState.status === "pending") {
-        notify(formatTxStatusMessage("LINEA withdraw submitted and is still pending confirmation.", receiptState.hash), "info");
+        notifyWithdraw(formatTxStatusMessage("LINEA withdraw submitted and is still pending confirmation.", receiptState.hash), "info");
         return;
       }
       if (!await resolveTransferIntent(transferIntent, receiptState.hash, "confirmed")) {
@@ -893,9 +1155,18 @@ export function useWalletActions({
           receiptState.hash,
         );
       }
-      setWithdrawAmount("0.0");
+      setWithdrawAmount("");
       void refetchEmbeddedTokenBalance();
-      notify(formatTxStatusMessage("LINEA sent to your external wallet.", receiptState.hash), "success");
+      if (walletTransfersEnabled && fetchWalletTransfers) {
+        void fetchWalletTransfers();
+      }
+      notifyWithdraw(
+        formatTxStatusMessage(
+          recipientOverride?.trim() ? "LINEA sent to recipient address." : "LINEA sent to your external wallet.",
+          receiptState.hash,
+        ),
+        "success",
+      );
     } catch (err) {
       const knownHash = err instanceof WalletTransactionRevertedError
         ? err.transactionHash
@@ -915,51 +1186,61 @@ export function useWalletActions({
           }
         } catch (resolutionError) {
           log.warn("Withdraw", "reverted LINEA transfer intent remains conservatively blocked", resolutionError);
-          notify(formatWalletTransferFailure(resolutionError, "LINEA"), "warning");
+          notifyWithdraw(formatWalletTransferFailure(resolutionError, "LINEA"), "warning");
           return;
         }
       }
       if (!isUserRejection(err)) {
         log.error("Withdraw", "failed", err);
         if (knownHash && isWalletTransferIntentError(err)) {
-          notify(formatTxStatusMessage(formatWalletTransferFailure(err, "LINEA"), knownHash), "warning");
+          notifyWithdraw(formatTxStatusMessage(formatWalletTransferFailure(err, "LINEA"), knownHash), "warning");
         } else if (knownHash && isAmbiguousPendingTxError(err)) {
-          notify(formatTxStatusMessage("LINEA withdraw submitted and is still pending confirmation.", knownHash), "warning");
+          notifyWithdraw(formatTxStatusMessage("LINEA withdraw submitted and is still pending confirmation.", knownHash), "warning");
         } else {
-          notify(formatWalletTransferFailure(err, "LINEA"), isWalletTransferIntentError(err) ? "warning" : "danger");
+          notifyWithdraw(formatWalletTransferFailure(err, "LINEA"), isWalletTransferIntentError(err) ? "warning" : "danger");
         }
       } else {
-        notify("LINEA withdraw rejected in wallet.", "info");
+        notifyWithdraw("LINEA withdraw rejected in wallet.", "info");
       }
     } finally {
       walletTransferInFlightRef.current = false;
       setIsWithdrawing(false);
     }
-  }, [embeddedTokenBalance, embeddedWalletAddress, externalWalletAddress, formatTxStatusMessage, notify, onOpenWalletSettings, refetchEmbeddedTokenBalance, resolveTransferIntent, sendTransactionSilent, waitForTransferReceipt, withdrawAmount]);
+  }, [embeddedEthBalance, embeddedTokenBalance, embeddedWalletAddress, externalWalletAddress, fetchWalletTransfers, formatTxStatusMessage, minEthForGas, minEthWithdrawReserveWei, notifyWithdraw, onOpenWalletSettings, refetchEmbeddedTokenBalance, resolveTransferIntent, sendTransactionSilent, waitForTransferReceipt, walletTransfersEnabled, withdrawAmount]);
 
-  const handleWithdrawEthToExternal = useCallback(async () => {
+  const handleWithdrawEthToExternal = useCallback(async (recipientOverride?: string) => {
     if (!embeddedWalletAddress) {
-      notify("Create a Privy wallet first.", "warning");
+      notifyWithdraw("Create a Privy wallet first.", "warning");
       onOpenWalletSettings();
       return;
     }
-    if (!externalWalletAddress) {
-      notify("External wallet is not connected.", "warning");
+    const rawDestination = recipientOverride?.trim() || externalWalletAddress || "";
+    if (!rawDestination) {
+      notifyWithdraw("Connect an external wallet or enter a valid Linea recipient address.", "warning");
+      return;
+    }
+    if (!isAddress(rawDestination)) {
+      notifyWithdraw("Invalid recipient address. Enter a valid 0x Linea address.", "warning");
+      return;
+    }
+    const destinationAddress = getAddress(rawDestination);
+    if (destinationAddress.toLowerCase() === getAddress(embeddedWalletAddress).toLowerCase()) {
+      notifyWithdraw("Recipient address must differ from your Privy wallet.", "warning");
       return;
     }
     if (!sendTransactionSilent) {
-      notify("Privy wallet is not ready yet.", "warning");
+      notifyWithdraw("Privy wallet is not ready yet.", "warning");
       return;
     }
     const normalized = normalizeDecimalInput(withdrawEthAmount);
     const amountWei = parsePositiveLineaAmountWei(normalized);
     if (!amountWei) {
-      notify("Invalid ETH withdraw amount.", "warning");
+      notifyWithdraw("Invalid ETH withdraw amount.", "warning");
       return;
     }
     if (embeddedEthBalance?.value != null) {
       if (amountWei > embeddedEthBalance.value) {
-        notify("Insufficient ETH balance.", "warning");
+        notifyWithdraw("Insufficient ETH balance.", "warning");
         return;
       }
       const spendableWei =
@@ -967,7 +1248,7 @@ export function useWalletActions({
           ? embeddedEthBalance.value - minEthWithdrawReserveWei
           : 0n;
       if (amountWei > spendableWei) {
-        notify(`Keep at least ${minEthForGas} ETH in the Privy wallet for gas.`, "warning");
+        notifyWithdraw(`Keep at least ${minEthForGas} ETH in the Privy wallet for gas.`, "warning");
         return;
       }
     }
@@ -982,19 +1263,19 @@ export function useWalletActions({
         actor: embeddedWalletAddress,
         chainId: APP_CHAIN_ID,
         asset: "native",
-        destination: externalWalletAddress,
+        destination: destinationAddress,
         amountWei,
       });
-      notify("Preparing ETH withdraw.", "info");
+      notifyWithdraw("Preparing ETH withdraw.", "info");
       const hash = await sendTransactionSilent({
-        to: getAddress(externalWalletAddress),
+        to: destinationAddress,
         value: amountWei,
       });
       transferTxHash = hash;
       const receiptState = await waitForTransferReceipt(transferIntent, hash);
       transferTxHash = receiptState.hash;
       if (receiptState.status === "pending") {
-        notify(formatTxStatusMessage("ETH withdraw submitted and is still pending confirmation.", receiptState.hash), "info");
+        notifyWithdraw(formatTxStatusMessage("ETH withdraw submitted and is still pending confirmation.", receiptState.hash), "info");
         return;
       }
       if (!await resolveTransferIntent(transferIntent, receiptState.hash, "confirmed")) {
@@ -1003,9 +1284,15 @@ export function useWalletActions({
           receiptState.hash,
         );
       }
-      setWithdrawEthAmount("0.0");
+      setWithdrawEthAmount("");
       void refetchEmbeddedEthBalance();
-      notify(formatTxStatusMessage("ETH sent to your external wallet.", receiptState.hash), "success");
+      notifyWithdraw(
+        formatTxStatusMessage(
+          recipientOverride?.trim() ? "ETH sent to recipient address." : "ETH sent to your external wallet.",
+          receiptState.hash,
+        ),
+        "success",
+      );
     } catch (err) {
       const knownHash = err instanceof WalletTransactionRevertedError
         ? err.transactionHash
@@ -1025,21 +1312,21 @@ export function useWalletActions({
           }
         } catch (resolutionError) {
           log.warn("Withdraw", "reverted ETH transfer intent remains conservatively blocked", resolutionError);
-          notify(formatWalletTransferFailure(resolutionError, "ETH"), "warning");
+          notifyWithdraw(formatWalletTransferFailure(resolutionError, "ETH"), "warning");
           return;
         }
       }
       if (!isUserRejection(err)) {
         log.error("Withdraw", "ETH withdraw failed", err);
         if (knownHash && isWalletTransferIntentError(err)) {
-          notify(formatTxStatusMessage(formatWalletTransferFailure(err, "ETH"), knownHash), "warning");
+          notifyWithdraw(formatTxStatusMessage(formatWalletTransferFailure(err, "ETH"), knownHash), "warning");
         } else if (knownHash && isAmbiguousPendingTxError(err)) {
-          notify(formatTxStatusMessage("ETH withdraw submitted and is still pending confirmation.", knownHash), "warning");
+          notifyWithdraw(formatTxStatusMessage("ETH withdraw submitted and is still pending confirmation.", knownHash), "warning");
         } else {
-          notify(formatWalletTransferFailure(err, "ETH"), isWalletTransferIntentError(err) ? "warning" : "danger");
+          notifyWithdraw(formatWalletTransferFailure(err, "ETH"), isWalletTransferIntentError(err) ? "warning" : "danger");
         }
       } else {
-        notify("ETH withdraw rejected in wallet.", "info");
+        notifyWithdraw("ETH withdraw rejected in wallet.", "info");
       }
     } finally {
       walletTransferInFlightRef.current = false;
@@ -1052,7 +1339,7 @@ export function useWalletActions({
     formatTxStatusMessage,
     minEthForGas,
     minEthWithdrawReserveWei,
-    notify,
+    notifyWithdraw,
     onOpenWalletSettings,
     refetchEmbeddedEthBalance,
     resolveTransferIntent,
@@ -1063,18 +1350,18 @@ export function useWalletActions({
 
   const handleDepositEthToEmbedded = useCallback(async () => {
     if (!embeddedWalletAddress) {
-      notify("Create a Privy wallet first.", "warning");
+      notifyDeposit("Create a Privy wallet first.", "warning");
       onOpenWalletSettings();
       return;
     }
     if (!externalWalletAddress) {
-      notify("Connect an external wallet first.", "warning");
+      notifyDeposit("Connect an external wallet first.", "warning");
       return;
     }
     const normalized = normalizeDecimalInput(depositEthAmount);
     const value = parsePositiveLineaAmountWei(normalized);
     if (!value) {
-      notify("Invalid ETH amount.", "warning");
+      notifyDeposit("Invalid ETH amount.", "warning");
       return;
     }
     if (walletTransferInFlightRef.current) return;
@@ -1091,7 +1378,7 @@ export function useWalletActions({
         amountWei: value,
       });
       setIsDepositingEth(true);
-      notify("Preparing ETH top-up. Confirm the wallet prompt if it appears.", "info");
+      notifyDeposit("Preparing ETH top-up. Confirm the wallet prompt if it appears.", "info");
       const hash = await sendTransactionFromExternal({
         to: getAddress(embeddedWalletAddress),
         value,
@@ -1101,7 +1388,7 @@ export function useWalletActions({
       const receiptState = await waitForTransferReceipt(transferIntent, hash);
       transferTxHash = receiptState.hash;
       if (receiptState.status === "pending") {
-        notify(formatTxStatusMessage("ETH transfer submitted and is still pending confirmation.", receiptState.hash), "info");
+        notifyDeposit(formatTxStatusMessage("ETH transfer submitted and is still pending confirmation.", receiptState.hash), "info");
         return;
       }
       if (!await resolveTransferIntent(transferIntent, receiptState.hash, "confirmed")) {
@@ -1111,7 +1398,7 @@ export function useWalletActions({
         );
       }
       void refetchEmbeddedEthBalance();
-      notify(formatTxStatusMessage("ETH transfer to the Privy wallet was sent.", receiptState.hash), "success");
+      notifyDeposit(formatTxStatusMessage("ETH transfer to the Privy wallet was sent.", receiptState.hash), "success");
     } catch (err) {
       const knownHash = err instanceof WalletTransactionRevertedError
         ? err.transactionHash
@@ -1131,21 +1418,21 @@ export function useWalletActions({
           }
         } catch (resolutionError) {
           log.warn("Deposit", "reverted ETH transfer intent remains conservatively blocked", resolutionError);
-          notify(formatWalletTransferFailure(resolutionError, "ETH"), "warning");
+          notifyDeposit(formatWalletTransferFailure(resolutionError, "ETH"), "warning");
           return;
         }
       }
       if (!isUserRejection(err)) {
         log.error("Deposit", "ETH transfer to Privy failed", err);
         if (knownHash && isWalletTransferIntentError(err)) {
-          notify(formatTxStatusMessage(formatWalletTransferFailure(err, "ETH"), knownHash), "warning");
+          notifyDeposit(formatTxStatusMessage(formatWalletTransferFailure(err, "ETH"), knownHash), "warning");
         } else if (knownHash && isAmbiguousPendingTxError(err)) {
-          notify(formatTxStatusMessage("ETH transfer submitted and is still pending confirmation.", knownHash), "warning");
+          notifyDeposit(formatTxStatusMessage("ETH transfer submitted and is still pending confirmation.", knownHash), "warning");
         } else {
-          notify(formatWalletTransferFailure(err, "ETH"), isWalletTransferIntentError(err) ? "warning" : "danger");
+          notifyDeposit(formatWalletTransferFailure(err, "ETH"), isWalletTransferIntentError(err) ? "warning" : "danger");
         }
       } else {
-        notify("ETH top-up rejected in wallet.", "info");
+        notifyDeposit("ETH top-up rejected in wallet.", "info");
       }
     } finally {
       walletTransferInFlightRef.current = false;
@@ -1156,7 +1443,7 @@ export function useWalletActions({
     embeddedWalletAddress,
     externalWalletAddress,
     formatTxStatusMessage,
-    notify,
+    notifyDeposit,
     onOpenWalletSettings,
     refetchEmbeddedEthBalance,
     resolveTransferIntent,
@@ -1166,22 +1453,23 @@ export function useWalletActions({
 
   const handleDepositTokenToEmbedded = useCallback(async () => {
     if (!embeddedWalletAddress) {
-      notify("Create a Privy wallet first.", "warning");
+      notifyDeposit("Create a Privy wallet first.", "warning");
       onOpenWalletSettings();
       return;
     }
     if (!externalWalletAddress) {
-      notify("Connect an external wallet first.", "warning");
+      notifyDeposit("Connect an external wallet first.", "warning");
       return;
     }
     const normalized = normalizeDecimalInput(depositTokenAmount);
     const amountWei = parsePositiveLineaAmountWei(normalized);
     if (!amountWei) {
-      notify("Invalid LINEA amount.", "warning");
+      notifyDeposit("Invalid LINEA amount.", "warning");
       return;
     }
     if (walletTransferInFlightRef.current) return;
     walletTransferInFlightRef.current = true;
+    setIsDepositingToken(true);
     let transferTxHash: `0x${string}` | null = null;
     let transferIntent: WalletTransferIntent | null = null;
 
@@ -1194,7 +1482,7 @@ export function useWalletActions({
           args: [getAddress(externalWalletAddress)],
         });
         if (amountWei > externalTokenBalance) {
-          notify("Insufficient LINEA balance in external wallet.", "warning");
+          notifyDeposit("Insufficient LINEA balance in external wallet.", "warning");
           return;
         }
       }
@@ -1210,8 +1498,7 @@ export function useWalletActions({
         destination: embeddedWalletAddress,
         amountWei,
       });
-      setIsDepositingToken(true);
-      notify("Preparing LINEA deposit. Confirm the wallet prompt if it appears.", "info");
+      notifyDeposit("Preparing LINEA deposit. Confirm the wallet prompt if it appears.", "info");
       const hash = await sendTransactionFromExternal({
         to: LINEA_TOKEN_ADDRESS,
         data,
@@ -1226,7 +1513,7 @@ export function useWalletActions({
       const receiptState = await waitForTransferReceipt(transferIntent, hash);
       transferTxHash = receiptState.hash;
       if (receiptState.status === "pending") {
-        notify(formatTxStatusMessage("LINEA transfer submitted and is still pending confirmation.", receiptState.hash), "info");
+        notifyDeposit(formatTxStatusMessage("LINEA transfer submitted and is still pending confirmation.", receiptState.hash), "info");
         return;
       }
       if (!await resolveTransferIntent(transferIntent, receiptState.hash, "confirmed")) {
@@ -1239,7 +1526,7 @@ export function useWalletActions({
       if (walletTransfersEnabled && fetchWalletTransfers) {
         void fetchWalletTransfers();
       }
-      notify(formatTxStatusMessage("LINEA transfer to the Privy wallet was sent.", receiptState.hash), "success");
+      notifyDeposit(formatTxStatusMessage("LINEA transfer to the Privy wallet was sent.", receiptState.hash), "success");
     } catch (err) {
       const knownHash = err instanceof WalletTransactionRevertedError
         ? err.transactionHash
@@ -1259,21 +1546,21 @@ export function useWalletActions({
           }
         } catch (resolutionError) {
           log.warn("Deposit", "reverted LINEA transfer intent remains conservatively blocked", resolutionError);
-          notify(formatWalletTransferFailure(resolutionError, "LINEA"), "warning");
+          notifyDeposit(formatWalletTransferFailure(resolutionError, "LINEA"), "warning");
           return;
         }
       }
       if (!isUserRejection(err)) {
         log.error("Deposit", "LINEA transfer to Privy failed", err);
         if (knownHash && isWalletTransferIntentError(err)) {
-          notify(formatTxStatusMessage(formatWalletTransferFailure(err, "LINEA"), knownHash), "warning");
+          notifyDeposit(formatTxStatusMessage(formatWalletTransferFailure(err, "LINEA"), knownHash), "warning");
         } else if (knownHash && isAmbiguousPendingTxError(err)) {
-          notify(formatTxStatusMessage("LINEA transfer submitted and is still pending confirmation.", knownHash), "warning");
+          notifyDeposit(formatTxStatusMessage("LINEA transfer submitted and is still pending confirmation.", knownHash), "warning");
         } else {
-          notify(formatWalletTransferFailure(err, "LINEA"), isWalletTransferIntentError(err) ? "warning" : "danger");
+          notifyDeposit(formatWalletTransferFailure(err, "LINEA"), isWalletTransferIntentError(err) ? "warning" : "danger");
         }
       } else {
-        notify("LINEA deposit rejected in wallet.", "info");
+        notifyDeposit("LINEA deposit rejected in wallet.", "info");
       }
     } finally {
       walletTransferInFlightRef.current = false;
@@ -1285,7 +1572,7 @@ export function useWalletActions({
     externalWalletAddress,
     fetchWalletTransfers,
     formatTxStatusMessage,
-    notify,
+    notifyDeposit,
     onOpenWalletSettings,
     publicClient,
     refetchEmbeddedTokenBalance,
@@ -1309,13 +1596,20 @@ export function useWalletActions({
       isWithdrawingEth,
       isDepositingEth,
       isDepositingToken,
+      withdrawFeedback,
+      depositFeedback,
       pendingTransactionStatus,
       isRefreshingPendingTx,
       isCancellingPendingTx,
+      isReconcilingPendingTx,
       connectedResolverRewards,
       connectedResolverRewardsWei,
+      connectedVaultBalanceWei: connectedTotals.vaultWei,
+      connectedPendingRewardsWei: connectedTotals.pendingPayoutsWei,
       embeddedResolverRewards,
       embeddedResolverRewardsWei,
+      embeddedVaultBalanceWei: embeddedTotals.vaultWei,
+      embeddedPendingRewardsWei: embeddedTotals.pendingPayoutsWei,
       isClaimingConnectedResolverRewards,
       isClaimingEmbeddedResolverRewards,
       handleWithdrawToExternal,
@@ -1324,6 +1618,7 @@ export function useWalletActions({
       handleDepositTokenToEmbedded,
       refreshPendingTransactionStatus,
       cancelPendingTransaction,
+      reconcilePendingMiningTx,
       handleClaimConnectedResolverRewards,
       handleClaimEmbeddedResolverRewards,
     }),
@@ -1336,13 +1631,20 @@ export function useWalletActions({
       isWithdrawingEth,
       isDepositingEth,
       isDepositingToken,
+      withdrawFeedback,
+      depositFeedback,
       pendingTransactionStatus,
       isRefreshingPendingTx,
       isCancellingPendingTx,
+      isReconcilingPendingTx,
       connectedResolverRewards,
       connectedResolverRewardsWei,
+      connectedTotals.vaultWei,
+      connectedTotals.pendingPayoutsWei,
       embeddedResolverRewards,
       embeddedResolverRewardsWei,
+      embeddedTotals.vaultWei,
+      embeddedTotals.pendingPayoutsWei,
       isClaimingConnectedResolverRewards,
       isClaimingEmbeddedResolverRewards,
       handleWithdrawToExternal,
@@ -1351,6 +1653,7 @@ export function useWalletActions({
       handleDepositTokenToEmbedded,
       refreshPendingTransactionStatus,
       cancelPendingTransaction,
+      reconcilePendingMiningTx,
       handleClaimConnectedResolverRewards,
       handleClaimEmbeddedResolverRewards,
     ],

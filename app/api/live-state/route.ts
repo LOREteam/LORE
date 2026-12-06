@@ -3,7 +3,7 @@ import { enforceSharedRateLimit } from "../_lib/sharedRateLimit";
 import { applyNoStoreHeaders } from "../_lib/responseHeaders";
 import {
   buildStoredLiveStateBootstrap,
-  getLiveStatePayloadWithSnapshotFallback,
+  getSharedLiveStatePayload,
   loadLiveStateSnapshot,
   type LiveStatePayload,
 } from "./shared";
@@ -41,7 +41,7 @@ function startLiveStateRefresh() {
     cacheKey: CACHE_KEY,
     ttlMs: LIVE_STATE_CACHE_MS,
     routeMetricKey: ROUTE_METRIC_KEY,
-    build: () => getLiveStatePayloadWithSnapshotFallback(),
+    build: () => getSharedLiveStatePayload(),
     toPayload: (result) => result,
     onError: (err) => {
       logRouteError(ROUTE_METRIC_KEY, err, { phase: "background-refresh" });
@@ -77,8 +77,6 @@ export async function GET(request: Request) {
   const staleCache =
     liveStateRouteCache.getStale(CACHE_KEY) ??
     loadLiveStateSnapshot(Number.POSITIVE_INFINITY);
-  const storedBootstrap = buildStoredLiveStateBootstrap();
-  const fallbackCache = staleCache ?? storedBootstrap;
 
   if (staleCache && canServeStaleImmediately(staleCache, now)) {
     markRouteStaleServed(ROUTE_METRIC_KEY);
@@ -86,6 +84,9 @@ export async function GET(request: Request) {
     finishRouteMetric(metric, 200);
     return jsonNoStore(staleCache);
   }
+
+  const storedBootstrap = buildStoredLiveStateBootstrap();
+  const fallbackCache = staleCache ?? storedBootstrap;
 
   if (storedBootstrap) {
     markRouteStaleServed(ROUTE_METRIC_KEY);
@@ -103,7 +104,7 @@ export async function GET(request: Request) {
             cache: liveStateRouteCache,
             cacheKey: CACHE_KEY,
             ttlMs: LIVE_STATE_CACHE_MS,
-            build: () => getLiveStatePayloadWithSnapshotFallback(),
+            build: () => getSharedLiveStatePayload(),
             toPayload: (result) => result,
           });
           return withLiveStateTimeout(requestPromise, LIVE_STATE_REQUEST_TIMEOUT_MS, "live-state refresh");
@@ -119,11 +120,11 @@ export async function GET(request: Request) {
       finishRouteMetric(metric, 200);
       return jsonNoStore(fallbackCache);
     }
-    failRouteMetric(metric, 500);
+    failRouteMetric(metric, 503);
     return applyNoStoreHeaders(
       NextResponse.json(
-        { error: "Internal server error" },
-        { status: 500 },
+        { error: "Upstream RPC unavailable" },
+        { status: 503 },
       ),
     );
   }

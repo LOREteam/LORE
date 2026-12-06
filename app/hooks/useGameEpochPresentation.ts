@@ -73,12 +73,19 @@ export function useGameRevealState({
     if (!isRevealing) return;
     if (winnerFoundTimeRef.current > 0) return;
     if (gridEpochData) {
-      const resolved = (gridEpochData as EpochTuple)[3];
+      const tuple = gridEpochData as EpochTuple;
+      const resolved = Boolean(tuple[3]);
       if (resolved) {
-        winnerFoundTimeRef.current = Date.now();
+        const winTile = typeof tuple[2] === "bigint" ? tuple[2] : 0n;
+        if (winTile >= 1n && winTile <= 25n) {
+          winnerFoundTimeRef.current = Date.now();
+        } else {
+          // Empty round resolved with winningTile=0: exit reveal immediately.
+          forceExitReveal();
+        }
       }
     }
-  }, [gridEpochData, isRevealing]);
+  }, [forceExitReveal, gridEpochData, isRevealing]);
 
   useEffect(() => {
     if (!actualCurrentEpoch) return;
@@ -94,6 +101,11 @@ export function useGameRevealState({
       !isRevealing &&
       !revealIntervalRef.current
     ) {
+      if (actualCurrentEpoch > visualEpochBigInt + 1n) {
+        setVisualEpoch(actualCurrentEpoch.toString());
+        setLockedGridEpoch(null);
+        return;
+      }
       // V9 atomic resolve: the previous epoch is finalized in the same tx
       // that advances `currentEpoch`, so its winningTile/isResolved are
       // already on-chain. Immediately advance `visualEpoch` so the header
@@ -103,11 +115,12 @@ export function useGameRevealState({
       // so the winning-tile animation can play. `isRevealing` is scoped to
       // the grid — betting is never gated on it, and the header does not
       // show a REVEAL/ANALYZING state (that prop is hard-wired off).
+      const resolvedEpoch = actualCurrentEpoch > 1n ? (actualCurrentEpoch - 1n).toString() : visualEpoch;
       revealTargetEpochRef.current = actualCurrentEpoch.toString();
       revealStartTimeRef.current = Date.now();
       winnerFoundTimeRef.current = 0;
       setVisualEpoch(actualCurrentEpoch.toString());
-      setLockedGridEpoch(visualEpoch);
+      setLockedGridEpoch(resolvedEpoch);
       setIsRevealing(true);
       refetchGridEpochDataRef.current();
       if (revealRefetchTimerRef.current) clearTimeout(revealRefetchTimerRef.current);
@@ -117,7 +130,10 @@ export function useGameRevealState({
       }, 100);
 
       if (revealSafetyRef.current) clearTimeout(revealSafetyRef.current);
-      revealSafetyRef.current = setTimeout(forceExitReveal, MAX_REVEAL_DURATION_MS + 500);
+      revealSafetyRef.current = setTimeout(
+        forceExitReveal,
+        MAX_REVEAL_DURATION_MS + MIN_WINNER_DISPLAY_MS + 1_000,
+      );
 
       revealIntervalRef.current = setInterval(() => {
         const elapsed = Date.now() - revealStartTimeRef.current;
@@ -173,9 +189,9 @@ export function useGameRevealState({
     return () => clearTimeout(check);
   }, [forceExitReveal, isRevealing]);
 
-  // Safety valve: if the grid stays locked for 5+ seconds without a reveal
+  // Safety valve: if the grid stays locked for 15+ seconds without a reveal
   // starting (e.g. empty epoch or delayed resolve), force-clear the lock.
-  const LOCKED_SAFETY_TIMEOUT_MS = 5_000;
+  const LOCKED_SAFETY_TIMEOUT_MS = 15_000;
   useEffect(() => {
     if (!lockedGridEpoch || isRevealing) return;
     const safetyTimer = setTimeout(() => {

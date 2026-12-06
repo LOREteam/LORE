@@ -1,12 +1,14 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { APP_CHAIN_ID, CONTRACT_ADDRESS, GRID_SIZE } from "../lib/constants";
+import { APP_CHAIN_ID, CONTRACT_ADDRESS, GRID_SIZE, MIN_BET_PER_TILE_LINEA } from "../lib/constants";
+import { parsePositiveLineaAmountWei } from "../lib/tokenAmountMath";
 import { safeParseFloat, validateBetAmount } from "../lib/utils";
 import { MAX_AUTO_MINER_CYCLES } from "./useMining.shared";
 
 const LEGACY_AUTOMINER_INPUTS_KEY = "lineaore:auto-miner-inputs:v1";
 const AUTOMINER_INPUTS_KEY = `lineaore:auto-miner-inputs:v2:${APP_CHAIN_ID}:${CONTRACT_ADDRESS.toLowerCase()}`;
+export const AUTO_MINER_MAX_UI_ROUNDS = 1000;
 const DEFAULT_AUTO_MINER_INPUTS = {
   betSize: "1.0",
   targets: 3,
@@ -32,12 +34,60 @@ interface UseAutoMinerFormOptions {
   isPending: boolean;
   isRevealing: boolean;
   isAnalyzing?: boolean;
+  demoMode?: boolean;
   liveStateReady?: boolean;
   readOnlyReason?: string | null;
   formattedBalance?: string | null;
+  balanceWei?: bigint | null;
+  vaultBalanceWei?: bigint | null;
   walletConnected?: boolean;
   runningParams?: RunningParams | null;
   lowEthForGas?: boolean;
+}
+
+export function computeAutoMinerCostAndBalance({
+  displayBetSize,
+  resolvedTargets,
+  resolvedCycles,
+  formattedBalance,
+  balanceWei,
+  vaultBalanceWei,
+}: {
+  displayBetSize: string;
+  resolvedTargets: number;
+  resolvedCycles: number;
+  formattedBalance?: string | null;
+  balanceWei?: bigint | null;
+  vaultBalanceWei?: bigint | null;
+}) {
+  const safeTargets = Number.isFinite(resolvedTargets) ? Math.max(1, Math.floor(resolvedTargets)) : 1;
+  const safeCycles = Number.isFinite(resolvedCycles) ? Math.max(1, Math.floor(resolvedCycles)) : 1;
+  const totalCost = safeParseFloat(displayBetSize) * safeTargets * safeCycles;
+  const balance = formattedBalance ? safeParseFloat(formattedBalance) : null;
+  const singleBetWei = parsePositiveLineaAmountWei(displayBetSize);
+  const totalCostWei = singleBetWei !== null ? singleBetWei * BigInt(safeTargets) * BigInt(safeCycles) : null;
+  const cleanedFormatted = formattedBalance ? formattedBalance.replace(/,/g, "").trim() : "";
+  const parsedFormattedWei =
+    cleanedFormatted.length > 0
+      ? parsePositiveLineaAmountWei(cleanedFormatted) ?? (/^0(?:\.0+)?$/.test(cleanedFormatted) ? 0n : null)
+      : null;
+  const parsedWalletWei = balanceWei !== undefined ? balanceWei : parsedFormattedWei;
+  const safeVaultWei = typeof vaultBalanceWei === "bigint" && vaultBalanceWei > 0n ? vaultBalanceWei : 0n;
+  const effectiveBalanceWei =
+    parsedWalletWei !== null
+      ? (parsedWalletWei > 0n ? parsedWalletWei : 0n) + safeVaultWei
+      : (typeof vaultBalanceWei === "bigint" && vaultBalanceWei > 0n ? vaultBalanceWei : null);
+  const insufficientBalance =
+    totalCostWei !== null && effectiveBalanceWei !== null
+      ? totalCostWei > effectiveBalanceWei
+      : balance !== null && totalCost > balance;
+  return {
+    totalCost,
+    totalCostWei,
+    balance,
+    effectiveBalanceWei,
+    insufficientBalance,
+  };
 }
 
 function sanitizePositiveInteger(value: unknown, fallback: number, min: number, max: number): number {
@@ -46,9 +96,20 @@ function sanitizePositiveInteger(value: unknown, fallback: number, min: number, 
   return Math.min(max, Math.max(min, Math.floor(next)));
 }
 
+export function sanitizeDraftPositiveIntegerInput(raw: string, maxDigits: number): string {
+  return String(raw).replace(/\D/g, "").slice(0, maxDigits);
+}
+
+export function commitAutoMinerIntegerDraft(raw: string, min: number, max: number): number {
+  if (String(raw).trim() === "") return min;
+  const next = Math.floor(Number(raw));
+  if (!Number.isFinite(next)) return min;
+  return Math.min(max, Math.max(min, next));
+}
+
 export function sanitizeAutoMinerInputs(value: unknown) {
   const raw = value && typeof value === "object" ? value as Record<string, unknown> : {};
-  const betSize = typeof raw.betSize === "string" && validateBetAmount(raw.betSize) === null
+  const betSize = typeof raw.betSize === "string" && validateBetAmount(raw.betSize, MIN_BET_PER_TILE_LINEA) === null
     ? raw.betSize
     : DEFAULT_AUTO_MINER_INPUTS.betSize;
   return {
@@ -83,7 +144,7 @@ export function persistAutoMinerInputs(
   inputs: AutoMinerInputs,
 ) {
   try {
-    if (validateBetAmount(inputs.betSize) !== null) {
+    if (validateBetAmount(inputs.betSize, MIN_BET_PER_TILE_LINEA) !== null) {
       storage.removeItem(AUTOMINER_INPUTS_KEY);
       return;
     }
@@ -104,13 +165,24 @@ export function persistAutoMinerInputsFromWindow(
   }
 }
 
+export function persistAutoMinerInputsAfterRestore(
+  storage: Pick<AutoMinerInputsStorage, "setItem" | "removeItem">,
+  ready: boolean,
+  inputs: AutoMinerInputs,
+) {
+  if (!ready) return;
+  persistAutoMinerInputs(storage, inputs);
+}
+
 export function useAutoMinerForm({
   isAutoMining,
   isPending,
-  isRevealing,
+  demoMode = false,
   liveStateReady = true,
   readOnlyReason = null,
   formattedBalance,
+  balanceWei,
+  vaultBalanceWei,
   walletConnected = true,
   runningParams,
   lowEthForGas,
@@ -118,30 +190,51 @@ export function useAutoMinerForm({
   const [betSize, setBetSize] = useState(DEFAULT_AUTO_MINER_INPUTS.betSize);
   const [targets, setTargets] = useState(DEFAULT_AUTO_MINER_INPUTS.targets);
   const [cycles, setCycles] = useState(DEFAULT_AUTO_MINER_INPUTS.cycles);
+  const [targetsInput, setTargetsInput] = useState(String(DEFAULT_AUTO_MINER_INPUTS.targets));
+  const [cyclesInput, setCyclesInput] = useState(String(DEFAULT_AUTO_MINER_INPUTS.cycles));
+  const [autoMinerStorageReady, setAutoMinerStorageReady] = useState(false);
 
   useEffect(() => {
     try {
-      if (typeof window === "undefined") return;
-      const data = restoreAutoMinerInputs(window.localStorage);
-      if (!data) return;
-      setBetSize(data.betSize);
-      setTargets(data.targets);
-      setCycles(data.cycles);
+      if (typeof window !== "undefined") {
+        const data = restoreAutoMinerInputs(window.localStorage);
+        if (data) {
+          const clampedCycles = Math.min(AUTO_MINER_MAX_UI_ROUNDS, Math.max(1, data.cycles));
+          setBetSize(data.betSize);
+          setTargets(data.targets);
+          setCycles(clampedCycles);
+          setTargetsInput(String(data.targets));
+          setCyclesInput(String(clampedCycles));
+        }
+      }
     } catch {
       // ignore unavailable browser storage
+    } finally {
+      setAutoMinerStorageReady(true);
     }
   }, []);
 
   useEffect(() => {
-    if (typeof window === "undefined") return;
-    persistAutoMinerInputsFromWindow(window, { betSize, targets, cycles });
-  }, [betSize, targets, cycles]);
+    try {
+      if (typeof window !== "undefined") {
+        persistAutoMinerInputsAfterRestore(window.localStorage, autoMinerStorageReady, {
+          betSize,
+          targets,
+          cycles,
+        });
+      }
+    } catch {
+      // ignore unavailable browser storage
+    }
+  }, [autoMinerStorageReady, betSize, targets, cycles]);
 
   useEffect(() => {
     if (isAutoMining && runningParams) {
       setBetSize(runningParams.betStr);
       setTargets(runningParams.blocks);
       setCycles(runningParams.rounds);
+      setTargetsInput(String(runningParams.blocks));
+      setCyclesInput(String(runningParams.rounds));
     }
   }, [isAutoMining, runningParams]);
 
@@ -150,45 +243,88 @@ export function useAutoMinerForm({
   const displayCycles = isAutoMining && runningParams ? runningParams.rounds : cycles;
 
   const handleTargetsChange = useCallback((value: string) => {
-    setTargets((current) => sanitizePositiveInteger(value, current, 1, GRID_SIZE));
+    const digits = sanitizeDraftPositiveIntegerInput(value, 2);
+    setTargetsInput(digits);
+    if (digits !== "") setTargets(commitAutoMinerIntegerDraft(digits, 1, GRID_SIZE));
   }, []);
 
   const handleCyclesChange = useCallback((value: string) => {
-    setCycles((current) => sanitizePositiveInteger(value, current, 1, MAX_AUTO_MINER_CYCLES));
+    const digits = sanitizeDraftPositiveIntegerInput(value, 4);
+    setCyclesInput(digits);
+    if (digits !== "") {
+      const clamped = commitAutoMinerIntegerDraft(digits, 1, AUTO_MINER_MAX_UI_ROUNDS);
+      setCycles(clamped);
+      if (Number(digits) > AUTO_MINER_MAX_UI_ROUNDS) {
+        setCyclesInput(String(clamped));
+      }
+    }
   }, []);
 
-  const totalCost = useMemo(() => {
-    const resolvedTargets = Number.isFinite(displayTargets) ? Math.max(1, displayTargets) : 1;
-    const resolvedCycles = Number.isFinite(displayCycles) ? Math.max(1, displayCycles) : 1;
-    return safeParseFloat(displayBetSize) * resolvedTargets * resolvedCycles;
-  }, [displayBetSize, displayTargets, displayCycles]);
+  const handleTargetsBlur = useCallback(() => {
+    const next = commitAutoMinerIntegerDraft(targetsInput, 1, GRID_SIZE);
+    setTargets(next);
+    setTargetsInput(String(next));
+  }, [targetsInput]);
 
-  const betSizeError = useMemo(() => validateBetAmount(displayBetSize), [displayBetSize]);
-  const balance = formattedBalance ? safeParseFloat(formattedBalance) : null;
-  const insufficientBalance = balance !== null && totalCost > balance;
-  const disabledReason =
-    readOnlyReason && !isAutoMining
-      ? readOnlyReason
-      : !walletConnected
-      ? null
-      : !liveStateReady
-      ? "Waiting for live epoch sync"
-      : betSizeError
-        ? betSizeError
-        : isRevealing
-          ? "Round is resolving"
-          : insufficientBalance && !isAutoMining
-            ? "Insufficient LINEA balance"
-            : lowEthForGas && !isAutoMining
-              ? "Top up ETH for gas"
-              : null;
+  const handleCyclesBlur = useCallback(() => {
+    const next = commitAutoMinerIntegerDraft(cyclesInput, 1, AUTO_MINER_MAX_UI_ROUNDS);
+    setCycles(next);
+    setCyclesInput(String(next));
+  }, [cyclesInput]);
+
+  const setTargetsValue = useCallback((value: number) => {
+    const next = commitAutoMinerIntegerDraft(String(value), 1, GRID_SIZE);
+    setTargets(next);
+    setTargetsInput(String(next));
+  }, []);
+
+  const setCyclesValue = useCallback((value: number) => {
+    const next = commitAutoMinerIntegerDraft(String(value), 1, AUTO_MINER_MAX_UI_ROUNDS);
+    setCycles(next);
+    setCyclesInput(String(next));
+  }, []);
+
+  const { totalCost, balance, insufficientBalance } = useMemo(
+    () =>
+      computeAutoMinerCostAndBalance({
+        displayBetSize,
+        resolvedTargets: displayTargets,
+        resolvedCycles: displayCycles,
+        formattedBalance,
+        balanceWei,
+        vaultBalanceWei,
+      }),
+    [balanceWei, displayBetSize, displayCycles, displayTargets, formattedBalance, vaultBalanceWei],
+  );
+
+  const betSizeError = useMemo(
+    () => validateBetAmount(displayBetSize, MIN_BET_PER_TILE_LINEA),
+    [displayBetSize],
+  );
+  const disabledReason = isAutoMining
+    ? null
+    : demoMode
+      ? "Auto-Miner is disabled in Demo Mode"
+      : readOnlyReason
+        ? readOnlyReason
+        : !walletConnected
+          ? null
+          : !liveStateReady
+            ? "Waiting for live epoch sync"
+            : betSizeError
+              ? betSizeError
+              : insufficientBalance
+                ? "Insufficient LINEA balance"
+                : lowEthForGas
+                  ? "Top up ETH for gas"
+                  : null;
   const isDisabled =
+    (Boolean(demoMode) && !isAutoMining) ||
     (!walletConnected && !isAutoMining) ||
     (Boolean(readOnlyReason) && !isAutoMining) ||
     (isPending && !isAutoMining) ||
-    !liveStateReady ||
+    (!liveStateReady && !isAutoMining) ||
     (Boolean(betSizeError) && !isAutoMining) ||
-    isRevealing ||
     (insufficientBalance && !isAutoMining) ||
     (Boolean(lowEthForGas) && !isAutoMining);
 
@@ -208,5 +344,11 @@ export function useAutoMinerForm({
     isDisabled,
     handleTargetsChange,
     handleCyclesChange,
+    targetsInput: isAutoMining && runningParams ? String(runningParams.blocks) : targetsInput,
+    cyclesInput: isAutoMining && runningParams ? String(runningParams.rounds) : cyclesInput,
+    handleTargetsBlur,
+    handleCyclesBlur,
+    setTargetsValue,
+    setCyclesValue,
   };
 }

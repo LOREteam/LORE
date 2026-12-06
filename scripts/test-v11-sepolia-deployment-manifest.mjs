@@ -13,8 +13,8 @@ export function runV11SepoliaDeploymentManifestTests({ verifyGitArtifact = false
   const root = process.cwd();
   const v11Raw = readFileSync(path.join(root, "config", "lineaV11SepoliaDeploymentManifest.json"), "utf8");
   const v11Manifest = parseV11SepoliaDeploymentManifest(v11Raw);
-  assert.equal(v11Manifest.contractAddress, "0x04ea2a646699ca02dfc87bf3aece1900687b0ee0");
-  assert.equal(v11Manifest.deployBlock, "33890447");
+  assert.equal(v11Manifest.contractAddress, "0x935d811157e8d789794f64ec5efcccedef4c2ffb");
+  assert.equal(v11Manifest.deployBlock, "34069356");
   assert.equal(v11Manifest.epochBoundBetSelector, "0xd2815478");
   assert.equal(v11Manifest.epochBoundBetsRequired, true);
   assert.throws(() => parseV11SepoliaDeploymentManifest(JSON.stringify({ ...v11Manifest, chainId: 1 })), /target is invalid/);
@@ -34,12 +34,12 @@ export function runV11SepoliaDeploymentManifestTests({ verifyGitArtifact = false
   });
   assert.equal(v11Result.status, "pass");
   assert.equal(v11Result.target, "v11");
-  assert.equal(v11Result.contractAddress, "0x04ea2a646699ca02dfc87bf3aece1900687b0ee0");
+  assert.equal(v11Result.contractAddress, "0x935d811157e8d789794f64ec5efcccedef4c2ffb");
   assert.equal(v11Result.historicalTargetsExcluded, true);
   assert.equal(v11Result.transactionSent, false);
   assert.equal(
     verifyActiveSepoliaDeploymentManifest({ projectRoot: root, verifyGitArtifact: false }).contractAddress,
-    "0x04ea2a646699ca02dfc87bf3aece1900687b0ee0",
+    "0x935d811157e8d789794f64ec5efcccedef4c2ffb",
   );
 }
 

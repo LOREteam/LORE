@@ -15,6 +15,7 @@ interface HistoryRow {
 
 interface UsePageRuntimeEffectsOptions {
   actualCurrentEpoch: bigint | null | undefined;
+  blocksLeft?: number | null;
   currentEpochResolved: boolean | undefined;
   handleTileClick: (id: number, isRevealing: boolean) => void;
   historyViewData: HistoryRow[];
@@ -39,8 +40,66 @@ function parseHistoryWinningTile(value: string) {
   return Number.isSafeInteger(tile) && tile >= 1 && tile <= GRID_SIZE ? tile : null;
 }
 
+export interface RevealAudioCycleState {
+  playedReveal: boolean;
+  playedOutcome: "win" | "myWin" | null;
+}
+
+export function resolveRevealAudioAction(
+  state: RevealAudioCycleState,
+  input: { isRevealing: boolean; winningTileId: number | null; hasMyWinningBet: boolean },
+): {
+  nextState: RevealAudioCycleState;
+  immediateSounds: Array<"reveal" | "myWin">;
+  scheduleWinFallback: boolean;
+  cancelWinFallback: boolean;
+} {
+  if (!input.isRevealing) {
+    return {
+      nextState: { playedReveal: false, playedOutcome: null },
+      immediateSounds: [],
+      scheduleWinFallback: false,
+      cancelWinFallback: true,
+    };
+  }
+  if (input.winningTileId === null) {
+    return {
+      nextState: state,
+      immediateSounds: [],
+      scheduleWinFallback: false,
+      cancelWinFallback: false,
+    };
+  }
+  const immediateSounds: Array<"reveal" | "myWin"> = [];
+  let nextPlayedReveal = state.playedReveal;
+  if (!nextPlayedReveal) {
+    immediateSounds.push("reveal");
+    nextPlayedReveal = true;
+  }
+  if (input.hasMyWinningBet) {
+    let nextOutcome = state.playedOutcome;
+    if (nextOutcome === null) {
+      immediateSounds.push("myWin");
+      nextOutcome = "myWin";
+    }
+    return {
+      nextState: { playedReveal: nextPlayedReveal, playedOutcome: nextOutcome },
+      immediateSounds,
+      scheduleWinFallback: false,
+      cancelWinFallback: true,
+    };
+  }
+  return {
+    nextState: { playedReveal: nextPlayedReveal, playedOutcome: state.playedOutcome },
+    immediateSounds,
+    scheduleWinFallback: state.playedOutcome === null,
+    cancelWinFallback: false,
+  };
+}
+
 export function usePageRuntimeEffects({
   actualCurrentEpoch,
+  blocksLeft,
   currentEpochResolved,
   handleTileClick,
   historyViewData,
@@ -71,12 +130,14 @@ export function usePageRuntimeEffects({
   }, [historyViewData]);
 
   useEffect(() => {
+    if (hotTiles.length === 0) return;
     syncHotTiles(hotTiles);
   }, [hotTiles, syncHotTiles]);
 
   useAutoResolve({
     publicClient,
     actualCurrentEpoch: liveStateReady ? actualCurrentEpoch : undefined,
+    blocksLeft: liveStateReady ? blocksLeft : 1,
     currentEpochResolved: liveStateReady ? currentEpochResolved : undefined,
     timeLeft: liveStateReady ? timeLeft : 1,
     refetchEpoch: refetchEpoch ?? (() => {}),
@@ -85,9 +146,40 @@ export function usePageRuntimeEffects({
     refetchUserBets,
   });
 
+  const revealCycleRef = useRef<RevealAudioCycleState>({ playedReveal: false, playedOutcome: null });
+  const winFallbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => {
-    if (!isRevealing || winningTileId === null) return;
-    if (hasMyWinningBet) playSound("myWin");
+    return () => {
+      if (winFallbackTimerRef.current !== null) {
+        clearTimeout(winFallbackTimerRef.current);
+        winFallbackTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    const decision = resolveRevealAudioAction(revealCycleRef.current, {
+      isRevealing,
+      winningTileId,
+      hasMyWinningBet,
+    });
+    revealCycleRef.current = decision.nextState;
+    if (decision.cancelWinFallback && winFallbackTimerRef.current !== null) {
+      clearTimeout(winFallbackTimerRef.current);
+      winFallbackTimerRef.current = null;
+    }
+    for (const sound of decision.immediateSounds) {
+      playSound(sound);
+    }
+    if (decision.scheduleWinFallback && winFallbackTimerRef.current === null) {
+      winFallbackTimerRef.current = setTimeout(() => {
+        winFallbackTimerRef.current = null;
+        if (revealCycleRef.current.playedOutcome === null) {
+          revealCycleRef.current = { ...revealCycleRef.current, playedOutcome: "win" };
+          playSound("win");
+        }
+      }, 150);
+    }
   }, [hasMyWinningBet, isRevealing, winningTileId, playSound]);
 
   const timeLeftPrevRef = useRef<number | null>(null);

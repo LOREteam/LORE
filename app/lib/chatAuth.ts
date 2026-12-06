@@ -2,7 +2,7 @@ import { getAddress, type Address } from "viem";
 
 export const CHAT_AUTH_HEADER = "LORE Chat Verification";
 export const CHAT_AUTH_PROOF_TTL_MS = 5 * 60 * 1000;
-export const CHAT_AUTH_SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+export const CHAT_AUTH_SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
 export type ChatAuthMessageFields = {
   address: string;

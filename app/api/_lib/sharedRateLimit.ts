@@ -51,8 +51,9 @@ type BoundedRateLimitStatePlan =
   | { allowed: true; nextState: RateLimitState }
   | { allowed: false; retryAfterSeconds: number };
 
-const localFallbackMap = new Map<string, RateLimitState>();
-const MAX_LOCAL_FALLBACK_ENTRIES = 2_000;
+const localFallbackBuckets = new Map<string, Map<string, RateLimitState>>();
+const MAX_LOCAL_FALLBACK_BUCKETS = 128;
+const MAX_LOCAL_FALLBACK_ENTRIES_PER_BUCKET = 512;
 const weakBucketFallbackMap = new Map<string, RateLimitState>();
 const MAX_WEAK_BUCKET_FALLBACK_ENTRIES = 256;
 const sharedLimiterMisconfigBuckets = new Set<string>();
@@ -159,6 +160,7 @@ export function consumeBoundedRateLimitState(
 ): RateLimitStateDecision {
   const plan = planBoundedRateLimitState(options);
   if (!plan.allowed) return plan;
+  options.stateMap.delete(options.key);
   options.stateMap.set(options.key, plan.nextState);
   return { allowed: true };
 }
@@ -195,8 +197,28 @@ export function consumeWeakIdentityRateLimitState({
   });
   if (!identityDecision.allowed) return identityDecision;
 
+  weakBucketMap.delete(bucket);
   weakBucketMap.set(bucket, weakBucketPlan.nextState);
   return { allowed: true };
+}
+
+function getOrCreateLocalBucketMap(bucket: string, now: number): Map<string, RateLimitState> | null {
+  const existing = localFallbackBuckets.get(bucket);
+  if (existing) return existing;
+  if (localFallbackBuckets.size >= MAX_LOCAL_FALLBACK_BUCKETS) {
+    for (const [bucketKey, bucketMap] of localFallbackBuckets.entries()) {
+      for (const [entryKey, state] of bucketMap.entries()) {
+        if (state.resetAt <= now) bucketMap.delete(entryKey);
+      }
+      if (bucketMap.size === 0) localFallbackBuckets.delete(bucketKey);
+    }
+    if (localFallbackBuckets.size >= MAX_LOCAL_FALLBACK_BUCKETS) {
+      return null;
+    }
+  }
+  const created = new Map<string, RateLimitState>();
+  localFallbackBuckets.set(bucket, created);
+  return created;
 }
 
 function enforceLocalFallback(
@@ -206,13 +228,18 @@ function enforceLocalFallback(
   windowMs: number,
   now: number,
 ): NextResponse | null {
+  const bucketMap = getOrCreateLocalBucketMap(bucket, now);
+  if (!bucketMap) {
+    const windowStartedAt = now - (now % windowMs);
+    return rateLimitExceededResponse((windowStartedAt + windowMs - now) / 1000);
+  }
   const decision = consumeBoundedRateLimitState({
-    stateMap: localFallbackMap,
+    stateMap: bucketMap,
     key: `${bucket}:${key}`,
     limit,
     windowMs,
     now,
-    maxEntries: MAX_LOCAL_FALLBACK_ENTRIES,
+    maxEntries: MAX_LOCAL_FALLBACK_ENTRIES_PER_BUCKET,
   });
   return decision.allowed ? null : rateLimitExceededResponse(decision.retryAfterSeconds);
 }
@@ -224,16 +251,21 @@ function enforceWeakIdentityFallback(
   windowMs: number,
   now: number,
 ): NextResponse | null {
+  const bucketMap = getOrCreateLocalBucketMap(bucket, now);
+  if (!bucketMap) {
+    const windowStartedAt = now - (now % windowMs);
+    return rateLimitExceededResponse((windowStartedAt + windowMs - now) / 1000);
+  }
   const decision = consumeWeakIdentityRateLimitState({
     weakBucketMap: weakBucketFallbackMap,
-    localMap: localFallbackMap,
+    localMap: bucketMap,
     bucket,
     key,
     limit,
     windowMs,
     now,
     maxWeakEntries: MAX_WEAK_BUCKET_FALLBACK_ENTRIES,
-    maxLocalEntries: MAX_LOCAL_FALLBACK_ENTRIES,
+    maxLocalEntries: MAX_LOCAL_FALLBACK_ENTRIES_PER_BUCKET,
   });
   return decision.allowed ? null : rateLimitExceededResponse(decision.retryAfterSeconds);
 }
@@ -301,6 +333,10 @@ export async function enforceSharedRateLimit(
         return rateLimitServiceUnavailableResponse();
       }
     }
+  }
+
+  if (!externalStoreConfigured && !externalStoreRequired && (request.method === "GET" || request.method === "HEAD")) {
+    return enforceLocalFallback(bucket, key, limit, windowMs, now);
   }
 
   try {

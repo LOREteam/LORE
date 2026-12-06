@@ -289,6 +289,8 @@ async function runAdminOpsHandlerProbe() {
   };
   console.warn = (...args) => adminOpsWarnings.push(args);
 
+  let personalSignAttempts = 0;
+
   try {
     mock.module(pathToFileURL(require.resolve("@privy-io/react-auth")).href, {
       namedExports: {
@@ -299,8 +301,11 @@ async function runAdminOpsHandlerProbe() {
             async getEthereumProvider() {
               return {
                 async request({ method }) {
-                  if (method === "personal_sign") throw new Error(personalSignFixtureError);
-                  if (method === "eth_sign") return `0x${"a".repeat(130)}`;
+                  if (method === "personal_sign") {
+                    personalSignAttempts += 1;
+                    if (personalSignAttempts === 1) throw new Error(personalSignFixtureError);
+                    return `0x${"a".repeat(130)}`;
+                  }
                   throw new Error(`Unexpected executable-probe provider method: ${method}`);
                 },
               };
@@ -419,9 +424,16 @@ async function runAdminOpsHandlerProbe() {
     if (capturedCallbacks.length !== 11) {
       throw new Error(`Expected 11 AdminOps callbacks, received ${capturedCallbacks.length}`);
     }
+    let signInCallback = null;
     for (const callback of capturedCallbacks) {
+      const beforeAttempts = personalSignAttempts;
       await callback("indexer");
+      if (personalSignAttempts > beforeAttempts) {
+        signInCallback = callback;
+      }
     }
+    assert.equal(typeof signInCallback, "function", "admin ops must register a personal_sign auth callback");
+    await signInCallback("indexer");
 
     assert.deepEqual(
       {
@@ -432,13 +444,14 @@ async function runAdminOpsHandlerProbe() {
         sanitizerInputs: [
           "Mining Hour update HTTP 200",
           personalSignFixtureError,
+          personalSignFixtureError,
         ],
         warnings: [[
-          "[admin-auth] personal_sign fallbacked to eth_sign:",
+          "[admin-auth] personal_sign failed:",
           sanitizedPersonalSignError,
         ]],
       },
-      "admin auth wallet fallback warnings must sanitize provider error text before console output",
+      "admin auth wallet failure warnings and UI errors must sanitize provider error text without falling back to eth_sign",
     );
     assert.deepEqual(
       {

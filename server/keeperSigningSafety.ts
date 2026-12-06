@@ -8,6 +8,8 @@ import type { Address, Hex, TransactionSerialized } from "viem";
 export type KeeperEligibilityObservation = {
   epoch: bigint;
   endTime: bigint;
+  epochEndBlock?: bigint;
+  headBlock?: bigint;
   totalPool: bigint;
   isResolved: boolean;
 };
@@ -196,6 +198,7 @@ export function fingerprintKeeperEligibility(value: KeeperEligibilityObservation
   return [
     value.epoch.toString(),
     value.endTime.toString(),
+    ...(value.epochEndBlock !== undefined ? [value.epochEndBlock.toString()] : []),
     value.totalPool.toString(),
     value.isResolved ? "1" : "0",
   ].join(":");

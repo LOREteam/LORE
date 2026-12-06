@@ -574,7 +574,7 @@ export async function runWalletRuntimeTests() {
   let timedOutFinalized = 0;
   const timeoutAttempt = await manualMineAttempt.runManualMineAttempt({
     actorAddress: "0xabc",
-    betAmountStr: "0.5",
+    betAmountStr: "1.5",
     ensureAllowance: async () => {
       throw new Error("should not request allowance on timeout path");
     },
@@ -600,7 +600,7 @@ export async function runWalletRuntimeTests() {
   let ambiguousSendChecks = 0;
   const ambiguousSendAttempt = await manualMineAttempt.runManualMineAttempt({
     actorAddress: "0xabc",
-    betAmountStr: "0.75",
+    betAmountStr: "1.75",
     ensureAllowance: async () => {
       throw new Error("should not request allowance after an ambiguous wallet send");
     },
@@ -630,7 +630,7 @@ export async function runWalletRuntimeTests() {
   await assert.rejects(
     () => manualMineAttempt.runManualMineAttempt({
       actorAddress: "0xabc",
-      betAmountStr: "0.9",
+      betAmountStr: "1.9",
       ensureAllowance: async () => {
         throw new Error("should not request allowance after an unverifiable gas error");
       },

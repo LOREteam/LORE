@@ -3,7 +3,7 @@ import { GAME_ABI } from "../../../config/generated/lineaOreV11Abi";
 import { normalizeV11EpochTuple } from "../../lib/v11Adapters";
 import { CONTRACT_ADDRESS, isSafePositiveInteger, publicClient } from "./dataBridge";
 import { parseLineaAmountWei } from "../../lib/tokenAmountMath";
-import { getEpochMapByIds } from "../../../server/storage";
+import { getBetRowsByEpochs, getEpochMapByIds } from "../../../server/storage";
 import { createRouteCache } from "./routeCache";
 import { parseReadModelEpochNumber, parseReadModelTileId } from "./readModelSafety";
 import {
@@ -17,6 +17,30 @@ const MULTICALL_CHUNK = 100;
 const MAX_EPOCHS_PER_REQUEST = 400;
 const REWARD_SUMMARY_CACHE_TTL_MS = 30_000;
 const REWARD_SUMMARY_CACHE_MAX_KEYS = 200;
+const IMMUTABLE_EPOCH_CACHE_MAX_KEYS = 1_024;
+const immutableResolvedEpochCache = new Map<string, RewardEpochRuntimeRow>();
+
+function setImmutableResolvedEpoch(epoch: number, row: RewardEpochRuntimeRow): void {
+  const key = `${CONTRACT_ADDRESS.toLowerCase()}:${epoch}`;
+  if (immutableResolvedEpochCache.has(key)) {
+    immutableResolvedEpochCache.delete(key);
+  } else if (immutableResolvedEpochCache.size >= IMMUTABLE_EPOCH_CACHE_MAX_KEYS) {
+    const oldestKey = immutableResolvedEpochCache.keys().next().value;
+    if (oldestKey !== undefined) {
+      immutableResolvedEpochCache.delete(oldestKey);
+    }
+  }
+  immutableResolvedEpochCache.set(key, row);
+}
+
+function getImmutableResolvedEpoch(epoch: number): RewardEpochRuntimeRow | undefined {
+  const key = `${CONTRACT_ADDRESS.toLowerCase()}:${epoch}`;
+  const hit = immutableResolvedEpochCache.get(key);
+  if (!hit) return undefined;
+  immutableResolvedEpochCache.delete(key);
+  immutableResolvedEpochCache.set(key, hit);
+  return hit;
+}
 
 export type RewardEpochRow = {
   winningTile: number;
@@ -43,14 +67,42 @@ type RewardEpochRuntimeRow = {
   totalPool: string;
   rewardPool: string;
   rewardPoolWei: bigint;
+  nearMissPoolWei: bigint;
+  nearMissTotalStakeWei: bigint;
+  hasNearMissMetadata: boolean;
   isDailyJackpot: boolean;
   isWeeklyJackpot: boolean;
 };
 
+const GRID_SIDE = 5;
+
+function getOrthogonalAdjacentTiles(winTile: number): number[] {
+  if (!Number.isInteger(winTile) || winTile < 1 || winTile > 25) return [];
+  const idx = winTile - 1;
+  const row = Math.floor(idx / GRID_SIDE);
+  const col = idx % GRID_SIDE;
+  const neighbors: number[] = [];
+  if (row > 0) neighbors.push(winTile - GRID_SIDE);
+  if (row + 1 < GRID_SIDE) neighbors.push(winTile + GRID_SIDE);
+  if (col > 0) neighbors.push(winTile - 1);
+  if (col + 1 < GRID_SIDE) neighbors.push(winTile + 1);
+  return neighbors;
+}
+
+function extractNearMissTupleFields(raw: unknown): { nearMissPoolWei: bigint; nearMissTotalStakeWei: bigint } {
+  if (Array.isArray(raw) && raw.length >= 11) {
+    const nearMissPoolWei = typeof raw[2] === "bigint" && raw[2] > 0n ? raw[2] : 0n;
+    const nearMissTotalStakeWei = typeof raw[3] === "bigint" && raw[3] > 0n ? raw[3] : 0n;
+    return { nearMissPoolWei, nearMissTotalStakeWei };
+  }
+  return { nearMissPoolWei: 0n, nearMissTotalStakeWei: 0n };
+}
+
 const rewardSummaryCache = createRouteCache<RewardMapsForUserEpochs>(REWARD_SUMMARY_CACHE_MAX_KEYS);
 
 function getRewardSummaryCacheKey(user: string, epochs: number[]) {
-  return `${getAddress(user).toLowerCase()}:${epochs.join(",")}`;
+  const sorted = epochs.toSorted((a, b) => a - b);
+  return `${getAddress(user).toLowerCase()}:${sorted.join(",")}`;
 }
 
 async function loadEpochRows(epochs: number[]): Promise<{
@@ -61,22 +113,41 @@ async function loadEpochRows(epochs: number[]): Promise<{
     epochs.filter(isSafePositiveInteger),
   )].slice(0, MAX_EPOCHS_PER_REQUEST);
 
-  const storedRows = getEpochMapByIds(normalizedEpochs);
   const epochRows: Record<string, RewardEpochRuntimeRow> = {};
+  const uncachedEpochs: number[] = [];
+  for (const epoch of normalizedEpochs) {
+    const cachedEpoch = getImmutableResolvedEpoch(epoch);
+    if (cachedEpoch) {
+      epochRows[String(epoch)] = cachedEpoch;
+    } else {
+      uncachedEpochs.push(epoch);
+    }
+  }
+
+  const storedRows = uncachedEpochs.length > 0 ? getEpochMapByIds(uncachedEpochs) : {};
   const missingEpochs: number[] = [];
 
-  for (const epoch of normalizedEpochs) {
+  for (const epoch of uncachedEpochs) {
     const stored = storedRows[String(epoch)];
     const storedWinningTile = stored ? parseReadModelTileId(stored.winningTile) : null;
     if (stored && storedWinningTile !== null) {
-      epochRows[String(epoch)] = {
+      const hasStoredNearMiss =
+        stored.nearMissPool !== undefined && stored.nearMissTotalStake !== undefined;
+      const runtimeRow: RewardEpochRuntimeRow = {
         winningTile: storedWinningTile,
         totalPool: stored.totalPool,
         rewardPool: stored.rewardPool,
         rewardPoolWei: parseLineaAmountWei(stored.rewardPool),
+        nearMissPoolWei: hasStoredNearMiss ? parseLineaAmountWei(stored.nearMissPool!) : 0n,
+        nearMissTotalStakeWei: hasStoredNearMiss ? parseLineaAmountWei(stored.nearMissTotalStake!) : 0n,
+        hasNearMissMetadata: hasStoredNearMiss,
         isDailyJackpot: Boolean(stored.isDailyJackpot),
         isWeeklyJackpot: Boolean(stored.isWeeklyJackpot),
       };
+      epochRows[String(epoch)] = runtimeRow;
+      if (hasStoredNearMiss) {
+        setImmutableResolvedEpoch(epoch, runtimeRow);
+      }
     } else {
       missingEpochs.push(epoch);
     }
@@ -103,18 +174,23 @@ async function loadEpochRows(epochs: number[]): Promise<{
     });
 
     chunk.forEach((epoch, index) => {
-      const row = normalizeV11EpochTuple(results[index]?.result);
+      const rawResult = results[index]?.result;
+      const row = normalizeV11EpochTuple(rawResult);
       if (!row) return;
       const isResolved = Boolean(row[3]);
       const totalPool = row[0];
       const rewardPool = row[1];
+      const { nearMissPoolWei, nearMissTotalStakeWei } = extractNearMissTupleFields(rawResult);
       const winningTile = parseReadModelTileId(row[2]);
-      if (!isResolved || rewardPool <= 0n || winningTile === null) return;
-      const recovered = {
+      if (!isResolved || (rewardPool <= 0n && nearMissPoolWei <= 0n) || winningTile === null) return;
+      const recovered: RewardEpochRuntimeRow = {
         winningTile,
         totalPool: formatUnits(totalPool, 18),
         rewardPool: formatUnits(rewardPool, 18),
         rewardPoolWei: rewardPool,
+        nearMissPoolWei,
+        nearMissTotalStakeWei,
+        hasNearMissMetadata: true,
         isDailyJackpot: Boolean(row[4]),
         isWeeklyJackpot: Boolean(row[5]),
       };
@@ -125,6 +201,12 @@ async function loadEpochRows(epochs: number[]): Promise<{
   if (!(await isRecoveryContextCurrent(recoveryContext))) {
     for (const epoch of missingEpochs) delete epochRows[String(epoch)];
     return { epochRows, recoveryContext: null };
+  }
+  for (const epoch of missingEpochs) {
+    const recovered = epochRows[String(epoch)];
+    if (recovered && recovered.hasNearMissMetadata) {
+      setImmutableResolvedEpoch(epoch, recovered);
+    }
   }
   return { epochRows, recoveryContext };
 }
@@ -162,6 +244,7 @@ export async function loadRewardMapsForUserEpochs(
               epoch: parsedEpoch,
               winningTile: BigInt(row.winningTile),
               rewardPool: row.rewardPool,
+              needsEpochTuple: !row.hasNearMissMetadata && parseLineaAmountWei(row.totalPool) > 0n,
             }]
           : [];
       });
@@ -183,43 +266,133 @@ export async function loadRewardMapsForUserEpochs(
       return { epochs: serializedEpochs, rewards };
     }
 
+    const indexedUserStakesByEpoch = new Map<number, bigint[]>();
+    const indexedBets = typeof getBetRowsByEpochs === "function" ? getBetRowsByEpochs(winningEpochs.map((entry) => entry.epoch)) : [];
+    for (const bet of indexedBets) {
+      if (bet.user.trim().toLowerCase() !== normalizedUser) continue;
+      const parsedEpoch = parseReadModelEpochNumber(bet.epoch);
+      if (parsedEpoch === null || !isSafePositiveInteger(parsedEpoch)) continue;
+      let perTile = indexedUserStakesByEpoch.get(parsedEpoch);
+      if (!perTile) {
+        perTile = Array.from({ length: 25 }, () => 0n);
+        indexedUserStakesByEpoch.set(parsedEpoch, perTile);
+      }
+      const tileIds = Array.isArray(bet.tileIds) ? bet.tileIds : [];
+      const amounts = Array.isArray(bet.amounts) ? bet.amounts : [];
+      const fallbackPerTileWei =
+        tileIds.length > 0 ? parseLineaAmountWei(bet.totalAmount) / BigInt(tileIds.length) : 0n;
+      for (let i = 0; i < tileIds.length; i += 1) {
+        const tileId = parseReadModelTileId(tileIds[i]);
+        if (tileId === null) continue;
+        const stakeWei =
+          typeof amounts[i] === "string" && amounts[i]!.trim().length > 0
+            ? parseLineaAmountWei(amounts[i])
+            : fallbackPerTileWei;
+        if (stakeWei > 0n) {
+          perTile[tileId - 1] = (perTile[tileId - 1] ?? 0n) + stakeWei;
+        }
+      }
+    }
+
     for (let offset = 0; offset < winningEpochs.length; offset += MULTICALL_CHUNK) {
       const chunk = winningEpochs.slice(offset, offset + MULTICALL_CHUNK);
-      const [userBetResults, tilePoolResults] = await Promise.all([
-        publicClient.multicall({
-          contracts: chunk.map((entry) => ({
-            address: CONTRACT_ADDRESS,
-            abi: READ_ABI,
-            functionName: "userTileBets",
-            args: [BigInt(entry.epoch), entry.winningTile, normalizedUser],
-          })),
-          ...(recoveryContext ? { blockNumber: recoveryContext.blockNumber } : {}),
-        }),
-        publicClient.multicall({
-          contracts: chunk.map((entry) => ({
-            address: CONTRACT_ADDRESS,
-            abi: READ_ABI,
-            functionName: "tilePools",
-            args: [BigInt(entry.epoch), entry.winningTile],
-          })),
-          ...(recoveryContext ? { blockNumber: recoveryContext.blockNumber } : {}),
-        }),
-      ]);
+      const chainFallbackEntries = chunk.filter((entry) => !indexedUserStakesByEpoch.has(entry.epoch));
+      const epochTupleEntries = chunk.filter((entry) => entry.needsEpochTuple);
+      const contracts = [
+        ...chainFallbackEntries.map((entry) => ({
+          address: CONTRACT_ADDRESS,
+          abi: READ_ABI,
+          functionName: "getUserBets" as const,
+          args: [BigInt(entry.epoch), normalizedUser] as const,
+        })),
+        ...chunk.map((entry) => ({
+          address: CONTRACT_ADDRESS,
+          abi: READ_ABI,
+          functionName: "tilePools" as const,
+          args: [BigInt(entry.epoch), entry.winningTile] as const,
+        })),
+        ...epochTupleEntries.map((entry) => ({
+          address: CONTRACT_ADDRESS,
+          abi: READ_ABI,
+          functionName: "epochs" as const,
+          args: [BigInt(entry.epoch)] as const,
+        })),
+      ];
+      const combinedResults = await publicClient.multicall({
+        contracts,
+        ...(recoveryContext ? { blockNumber: recoveryContext.blockNumber } : {}),
+      });
+      const userBetsSlice = combinedResults.slice(0, chainFallbackEntries.length);
+      const tilePoolSlice = combinedResults.slice(
+        chainFallbackEntries.length,
+        chainFallbackEntries.length + chunk.length,
+      );
+      const epochTupleSlice = combinedResults.slice(chainFallbackEntries.length + chunk.length);
 
-      chunk.forEach((entry, index) => {
-        const userWinningAmount = (userBetResults[index]?.result as bigint | undefined) ?? 0n;
-        const winningTilePool = (tilePoolResults[index]?.result as bigint | undefined) ?? 0n;
-        if (userWinningAmount <= 0n || winningTilePool <= 0n) return;
+      const fallbackBetsByEpoch = new Map<number, readonly bigint[] | null>();
+      chainFallbackEntries.forEach((entry, idx) => {
+        const userBetsRaw = userBetsSlice[idx]?.result;
+        fallbackBetsByEpoch.set(
+          entry.epoch,
+          Array.isArray(userBetsRaw) ? (userBetsRaw as readonly bigint[]) : null,
+        );
+      });
 
+      epochTupleEntries.forEach((entry, idx) => {
         const sourceEpoch = epochMap[String(entry.epoch)];
         if (!sourceEpoch) return;
-        const reward = (sourceEpoch.rewardPoolWei * userWinningAmount) / winningTilePool;
+        const { nearMissPoolWei, nearMissTotalStakeWei } = extractNearMissTupleFields(epochTupleSlice[idx]?.result);
+        sourceEpoch.nearMissPoolWei = nearMissPoolWei;
+        sourceEpoch.nearMissTotalStakeWei = nearMissTotalStakeWei;
+        sourceEpoch.hasNearMissMetadata = true;
+      });
+
+      chunk.forEach((entry, index) => {
+        const sourceEpoch = epochMap[String(entry.epoch)];
+        if (!sourceEpoch) return;
+        const userBetsArr =
+          indexedUserStakesByEpoch.get(entry.epoch) ??
+          fallbackBetsByEpoch.get(entry.epoch) ??
+          null;
+        const winTileIdx = sourceEpoch.winningTile - 1;
+        const userWinningAmount =
+          userBetsArr && winTileIdx >= 0 && winTileIdx < userBetsArr.length
+            ? (typeof userBetsArr[winTileIdx] === "bigint" ? userBetsArr[winTileIdx] : 0n)
+            : 0n;
+        const winningTilePool = (tilePoolSlice[index]?.result as bigint | undefined) ?? 0n;
+
+        let winRewardWei = 0n;
+        if (userWinningAmount > 0n && winningTilePool > 0n && sourceEpoch.rewardPoolWei > 0n) {
+          winRewardWei = (sourceEpoch.rewardPoolWei * userWinningAmount) / winningTilePool;
+        }
+
+        let nearMissRewardWei = 0n;
+        let adjacentUserStakeWei = 0n;
+        if (userBetsArr && sourceEpoch.nearMissPoolWei > 0n && sourceEpoch.nearMissTotalStakeWei > 0n) {
+          for (const neighborTile of getOrthogonalAdjacentTiles(sourceEpoch.winningTile)) {
+            const stake = userBetsArr[neighborTile - 1];
+            if (typeof stake === "bigint" && stake > 0n) {
+              adjacentUserStakeWei += stake;
+            }
+          }
+          if (adjacentUserStakeWei > 0n) {
+            nearMissRewardWei =
+              (sourceEpoch.nearMissPoolWei * adjacentUserStakeWei) / sourceEpoch.nearMissTotalStakeWei;
+          }
+        }
+
+        const totalRewardWei = winRewardWei + nearMissRewardWei;
+        if (totalRewardWei <= 0n) return;
+
         rewards[String(entry.epoch)] = {
-          reward: formatUnits(reward, 18),
+          reward: formatUnits(totalRewardWei, 18),
           winningTile: sourceEpoch.winningTile,
           rewardPool: entry.rewardPool,
           winningTilePool: formatUnits(winningTilePool, 18),
-          userWinningAmount: formatUnits(userWinningAmount, 18),
+          userWinningAmount: formatUnits(
+            userWinningAmount > 0n ? userWinningAmount : adjacentUserStakeWei,
+            18,
+          ),
         };
       });
     }

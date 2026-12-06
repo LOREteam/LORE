@@ -2,9 +2,11 @@
 
 import { log } from "../lib/logger";
 import { formatRetryWaitSeconds } from "../lib/mining/networkRetry";
-import { delay } from "../lib/utils";
+import { delay, isUserRejection } from "../lib/utils";
 import type { PublicClient } from "viem";
-import { CONTRACT_ADDRESS, GAME_ABI } from "../lib/constants";
+import { APP_CHAIN_ID, CONTRACT_ADDRESS, GAME_ABI } from "../lib/constants";
+import { EoaNonceLockError } from "../lib/eoaNonceLock";
+import { readPendingMiningTxState } from "../lib/miningTxPath";
 import {
   isAmbiguousPendingTxError,
   isDeterministicBetExecutionError,
@@ -12,12 +14,31 @@ import {
   isInsufficientFundsError,
   isNetworkError,
   isRetryableError,
+  isSessionExpiredError,
   isWalletUnavailableError,
   withMiningRpcTimeout,
 } from "./useMining.shared";
 import type { GasOverrides } from "./useMining.types";
 import type { PendingBetState, ReceiptState } from "./useMining.stateTypes";
 import { verifyRoundAlreadyPlaced } from "./useMiningRoundVerification";
+import { consumeReservedBetNonce } from "./useMiningStandardBetPath";
+
+export function resolveSubmittedBetNonce({
+  callbackNonce,
+  reservedNonce,
+  persistedPendingNonce,
+  fallbackPendingNonce,
+}: {
+  callbackNonce?: number;
+  reservedNonce?: number | null;
+  persistedPendingNonce?: number | null;
+  fallbackPendingNonce: number;
+}): number {
+  if (normalizeAutoMineNonce(callbackNonce) !== null) return callbackNonce!;
+  if (normalizeAutoMineNonce(reservedNonce) !== null) return reservedNonce!;
+  if (normalizeAutoMineNonce(persistedPendingNonce) !== null) return persistedPendingNonce!;
+  return fallbackPendingNonce;
+}
 
 function normalizeAutoMineNonce(value: unknown): number | null {
   if (typeof value === "bigint") {
@@ -63,6 +84,8 @@ interface ExecuteAutoMineBetLoopOptions {
     gasOverrides?: GasOverrides,
     txNonce?: number,
     expectedEpoch?: bigint,
+    assertBeforeSend?: () => Promise<void> | void,
+    onSubmissionNonce?: (nonce: number) => void,
   ) => Promise<ReceiptState>;
   placeBetsSilent: (
     tiles: number[],
@@ -70,6 +93,8 @@ interface ExecuteAutoMineBetLoopOptions {
     gasOverrides?: GasOverrides,
     txNonce?: number,
     expectedEpoch?: bigint,
+    assertBeforeSend?: () => Promise<void> | void,
+    onSubmissionNonce?: (nonce: number) => void,
   ) => Promise<ReceiptState>;
   publicClient: PublicClient;
   readSilentSend: () => unknown;
@@ -149,7 +174,21 @@ export async function executeAutoMineBetLoop({
       throw new Error("Pending nonce status is unavailable or unsafe. Wait for wallet nonce recovery, then retry.");
     }
     let txNonce: number | undefined;
-    const submittedNonce = () => txNonce ?? pendingNonce;
+    const captureSubmissionNonce = (nonce: number) => {
+      if (normalizeAutoMineNonce(nonce) !== null) {
+        txNonce = nonce;
+      }
+    };
+    const submittedNonce = () => {
+      const reservedNonce = consumeReservedBetNonce(actorAddress);
+      const persistedPendingNonce = readPendingMiningTxState(APP_CHAIN_ID, CONTRACT_ADDRESS, actorAddress)?.nonce ?? null;
+      return resolveSubmittedBetNonce({
+        callbackNonce: txNonce,
+        reservedNonce,
+        persistedPendingNonce,
+        fallbackPendingNonce: pendingNonce,
+      });
+    };
     const pendingBet = pendingBetRef.current;
     let clearedTrackedPendingBet = false;
 
@@ -200,8 +239,23 @@ export async function executeAutoMineBetLoop({
     const silentSend = readSilentSend();
     if (silentSend) {
       try {
-        const state = await placeBetsSilent(tilesToBet, singleAmountRaw, overrides, txNonce, currentEpoch);
-        pendingBetRef.current = state === "pending" ? { submittedAt: Date.now(), nonce: submittedNonce() } : null;
+        const state = placeBetsSilent.length > 5
+          ? await placeBetsSilent(
+              tilesToBet,
+              singleAmountRaw,
+              overrides,
+              txNonce,
+              currentEpoch,
+              undefined,
+              captureSubmissionNonce,
+            )
+          : await placeBetsSilent(tilesToBet, singleAmountRaw, overrides, txNonce, currentEpoch);
+        if (state === "pending") {
+          pendingBetRef.current = { submittedAt: Date.now(), nonce: submittedNonce() };
+        } else {
+          consumeReservedBetNonce(actorAddress);
+          pendingBetRef.current = null;
+        }
         return state;
       } catch (error) {
         if (isAmbiguousPendingTxError(error)) {
@@ -209,22 +263,63 @@ export async function executeAutoMineBetLoop({
           log.warn("AutoMine", "silent send may already be pending, avoiding duplicate wallet fallback", error);
           return "pending";
         }
+        consumeReservedBetNonce(actorAddress);
+        txNonce = undefined;
         if (isDeterministicBetExecutionError(error)) {
           throw error;
         }
         if (isWalletUnavailableError(error)) {
           throw error;
         }
+        if (
+          isSessionExpiredError(error) ||
+          isUserRejection(error) ||
+          error instanceof EoaNonceLockError ||
+          (error instanceof Error &&
+            (error.name === "PendingMiningTxSafetyError" || error.name === "EoaNonceLockError"))
+        ) {
+          throw error;
+        }
         log.warn("AutoMine", "silent send failed, falling back to wallet write", error);
-        const state = await placeBets(tilesToBet, singleAmountRaw, overrides, txNonce, currentEpoch);
-        pendingBetRef.current = state === "pending" ? { submittedAt: Date.now(), nonce: submittedNonce() } : null;
+        const state = placeBets.length > 5
+          ? await placeBets(
+              tilesToBet,
+              singleAmountRaw,
+              overrides,
+              txNonce,
+              currentEpoch,
+              undefined,
+              captureSubmissionNonce,
+            )
+          : await placeBets(tilesToBet, singleAmountRaw, overrides, txNonce, currentEpoch);
+        if (state === "pending") {
+          pendingBetRef.current = { submittedAt: Date.now(), nonce: submittedNonce() };
+        } else {
+          consumeReservedBetNonce(actorAddress);
+          pendingBetRef.current = null;
+        }
         return state;
       }
     }
 
     // --- Wallet write fallback ---
-    const state = await placeBets(tilesToBet, singleAmountRaw, overrides, txNonce, currentEpoch);
-    pendingBetRef.current = state === "pending" ? { submittedAt: Date.now(), nonce: submittedNonce() } : null;
+    const state = placeBets.length > 5
+      ? await placeBets(
+          tilesToBet,
+          singleAmountRaw,
+          overrides,
+          txNonce,
+          currentEpoch,
+          undefined,
+          captureSubmissionNonce,
+        )
+      : await placeBets(tilesToBet, singleAmountRaw, overrides, txNonce, currentEpoch);
+    if (state === "pending") {
+      pendingBetRef.current = { submittedAt: Date.now(), nonce: submittedNonce() };
+    } else {
+      consumeReservedBetNonce(actorAddress);
+      pendingBetRef.current = null;
+    }
     return state;
   };
 

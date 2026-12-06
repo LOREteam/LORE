@@ -37,9 +37,10 @@ function createRewardScanMemoryStorage(entries = []) {
 function assertRewardScanCacheStorageAndRestore(rewardScanner) {
   const cacheAddress = "0x52908400098527886e0f7030069857d2e4169ee7";
   const checksumAddress = "0x52908400098527886E0F7030069857D2E4169EE7";
-  const v1Key = "lore:reward-scan:v1:" + cacheAddress;
-  const v2Key = "lore:reward-scan:v2:" + cacheAddress;
-  const v3Key = "lore:reward-scan:v3:" + cacheAddress;
+  const scopePrefix = `${APP_CHAIN_ID}:${CONTRACT_ADDRESS.toLowerCase()}:`;
+  const v1Key = "lore:reward-scan:v1:" + scopePrefix + cacheAddress;
+  const v2Key = "lore:reward-scan:v2:" + scopePrefix + cacheAddress;
+  const v3Key = "lore:reward-scan:v3:" + scopePrefix + cacheAddress;
   assert.deepEqual(
     [
       rewardScanner.getRewardScanCacheKey(checksumAddress, 1),
@@ -482,10 +483,11 @@ mock.module(moduleUrl("app/lib/eoaNonceLock.ts"), { namedExports: {
   acquireEoaNonceLockLease: async () => ({ release() {} }),
 } });
 mock.module(moduleUrl("app/hooks/useMining.shared.ts"), { namedExports: { isAmbiguousPendingTxError: () => false } });
+const rewardCacheKey = ${JSON.stringify(`lore:reward-scan:v3:${APP_CHAIN_ID}:${CONTRACT_ADDRESS.toLowerCase()}:`)} + actor;
 mock.module(moduleUrl("app/lib/claimTransactionIntent.ts"), { namedExports: {
   ClaimTransactionIntentError,
   waitForClaimTransactionReceiptAgreement: async (intent, hash, timeout) => {
-    receiptCalls.push({ intent, hash, timeout, storage: storageValues.get("lore:reward-scan:v3:" + actor) ?? null });
+    receiptCalls.push({ intent, hash, timeout, storage: storageValues.get(rewardCacheKey) ?? null });
     if (receiptMode === "pending") return "pending";
     return "confirmed";
   },
@@ -526,11 +528,11 @@ let hook = render();
 
 if (${JSON.stringify(scenario)} === "single-explorer" || ${JSON.stringify(scenario)} === "receipt-intent-pending" || ${JSON.stringify(scenario)} === "preparing-copy" || ${JSON.stringify(scenario)} === "cache-before-receipt" || ${JSON.stringify(scenario)} === "cache-after-confirmation") {
   if (${JSON.stringify(scenario)} === "cache-before-receipt" || ${JSON.stringify(scenario)} === "cache-after-confirmation") {
-    storageValues.set("lore:reward-scan:v3:" + actor, JSON.stringify({ cacheVersion: 3, verifiedAt: 1_000, savedAt: 1_000, lastScannedEpoch: "100", deepestScannedEpoch: "1", wins }));
+    storageValues.set(rewardCacheKey, JSON.stringify({ cacheVersion: 3, verifiedAt: 1_000, savedAt: 1_000, lastScannedEpoch: "100", deepestScannedEpoch: "1", wins }));
   }
   if (${JSON.stringify(scenario)} === "cache-after-confirmation") {
     await hook.claimReward("7");
-    const saved = JSON.parse(storageValues.get("lore:reward-scan:v3:" + actor));
+    const saved = JSON.parse(storageValues.get(rewardCacheKey));
     process.stdout.write(JSON.stringify({ sendCount, sentTransactions, fetchCalls, receiptCalls, notifications, cache: saved }));
   } else {
     const claim = hook.claimReward("7");

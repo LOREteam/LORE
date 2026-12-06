@@ -4,7 +4,7 @@ import type { WalletTransfersSummary } from "../../hooks/useWalletTransfers";
 import type { UnclaimedWin } from "../../lib/types";
 import type { SoundName } from "../../hooks/useSound";
 import type { UiButton } from "../ui/UiButton";
-import type { PendingTransactionStatus } from "../../hooks/useWalletActions";
+import type { PendingTransactionStatus, WalletTransferFeedback } from "../../hooks/useWalletActions";
 
 export interface WalletSettingsModalProps {
   isOpen: boolean;
@@ -32,8 +32,8 @@ export interface WalletSettingsModalProps {
   onCopyEmbeddedAddress: () => void;
   embeddedAddressCopied?: boolean;
   onExportEmbeddedWallet: () => void;
-  onWithdrawToExternal: () => void;
-  onWithdrawEthToExternal: () => void;
+  onWithdrawToExternal: (recipient?: string) => void;
+  onWithdrawEthToExternal: (recipient?: string) => void;
   onDepositEthToEmbedded: () => void;
   onDepositTokenToEmbedded: () => void;
   walletTransfers: WalletTransfersSummary | null;
@@ -62,8 +62,21 @@ export interface WalletSettingsModalProps {
   pendingTransactionStatus: PendingTransactionStatus | null;
   isRefreshingPendingTx: boolean;
   isCancellingPendingTx: boolean;
+  isReconcilingPendingTx?: boolean;
   onRefreshPendingTx: (replacementHash?: string) => void | Promise<unknown>;
   onCancelPendingTx: () => void;
+  onReconcilePendingTx?: () => void | Promise<unknown>;
+  withdrawFeedback?: WalletTransferFeedback | null;
+  depositFeedback?: WalletTransferFeedback | null;
+  exportKeyError?: string | null;
+  lineaBalanceWei?: bigint | null;
+  ethBalanceWei?: bigint | null;
+  minEthWithdrawReserveWei?: bigint;
+  minEthForGas?: number;
+  externalWalletWrongNetwork?: boolean;
+  isSwitchingNetwork?: boolean;
+  targetChainName?: string;
+  onSwitchNetwork?: () => void;
 }
 
 export interface TransferRowProps {
@@ -77,4 +90,7 @@ export interface TransferRowProps {
   disabled: boolean;
   loading: boolean;
   buttonVariant: NonNullable<React.ComponentProps<typeof UiButton>["variant"]>;
+  onFillMax?: () => void;
+  maxDisabled?: boolean;
+  maxTitle?: string;
 }

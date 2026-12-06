@@ -1,13 +1,23 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useState } from "react";
-import { createPublicClient, formatUnits, http, type PublicClient } from "viem";
+import { createPublicClient, fallback, http, type PublicClient } from "viem";
 import { getStableLineaReadRpcs } from "../../config/publicConfig";
 import { APP_CHAIN, APP_NETWORK, CONTRACT_ADDRESS, GAME_ABI } from "../lib/constants";
 import type { SeasonXpMinerSummary, SeasonXpUserSummary } from "../lib/seasonXp";
+import { formatCompactNumberString } from "../lib/compactNumber";
+import { getExplorerTxUrl } from "../lib/explorerLinks";
+import { formatLineaWeiAmountDisplay } from "../lib/tokenAmountMath";
 import { shortenAddress } from "../lib/utils";
+import { requestWalletLogin } from "../lib/walletLoginRequest";
+import { DEMO_REOPEN_TUTORIAL_EVENT, useDemoMode } from "../hooks/useDemoMode";
+import { cn } from "../lib/cn";
+import { SecondaryPageHeader, SubPanelHeader } from "./ui/SecondaryPageHeader";
+import { UiBadge } from "./ui/UiBadge";
 import { UiButton } from "./ui/UiButton";
 import { UiPanel } from "./ui/UiPanel";
+import { UiSkeleton } from "./ui/UiSkeleton";
+import { UiTable, UiTableBody, UiTableHead, UiTableRow } from "./ui/UiTable";
 
 export interface SeasonXpClaimItem {
   week: number;
@@ -40,18 +50,26 @@ export interface RewardsXpPanelProps {
   onClaimSeasonReward?: (claim: SeasonXpClaimItem) => Promise<`0x${string}` | void>;
 }
 
-function createSeasonReadClient(): PublicClient | null {
+const CLAIM_DISPLAY_DECIMALS = 4;
+
+type ClaimStatusState = "idle" | "loading" | "ready" | "error";
+
+let cachedSeasonReadClient: PublicClient | null = null;
+
+function getSeasonReadClient(): PublicClient | null {
+  if (cachedSeasonReadClient) return cachedSeasonReadClient;
   try {
     const configured =
       APP_NETWORK === "mainnet"
         ? process.env.NEXT_PUBLIC_LINEA_RPCS
         : process.env.NEXT_PUBLIC_LINEA_SEPOLIA_RPCS;
     const urls = getStableLineaReadRpcs(configured, APP_NETWORK);
-    if (!urls[0]) return null;
-    return createPublicClient({
+    if (urls.length === 0) return null;
+    cachedSeasonReadClient = createPublicClient({
       chain: APP_CHAIN,
-      transport: http(urls[0]),
+      transport: fallback(urls.map((url) => http(url, { timeout: 10_000, retryCount: 1 }))),
     });
+    return cachedSeasonReadClient;
   } catch {
     return null;
   }
@@ -70,32 +88,53 @@ export const RewardsXpPanel = React.memo(function RewardsXpPanel({
   const [claimFeedback, setClaimFeedback] = useState<{
     tone: "success" | "danger";
     message: string;
+    txHash?: string;
   } | null>(null);
+  const [claimStatusState, setClaimStatusState] = useState<ClaimStatusState>("idle");
+  const { demoState, setDemoEnabled } = useDemoMode();
 
   const handleRefresh = useCallback(() => {
     setRefreshTick((prev) => prev + 1);
   }, []);
 
+  const handleOpenGuide = useCallback(() => {
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(new CustomEvent(DEMO_REOPEN_TUTORIAL_EVENT));
+    }
+  }, []);
+
+  const handleToggleDemo = useCallback(() => {
+    setDemoEnabled(!demoState.enabled);
+  }, [demoState.enabled, setDemoEnabled]);
+
   useEffect(() => {
+    const controller = new AbortController();
     let active = true;
     const loadSeasonXp = async () => {
       setLoading(true);
       setError(null);
       try {
         const query = walletAddress ? `?wallet=${encodeURIComponent(walletAddress)}` : "";
-        const res = await fetch(`/api/season-xp${query}`, { cache: "no-store" });
+        const res = await fetch(`/api/season-xp${query}`, {
+          cache: "no-store",
+          signal: controller.signal,
+        });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const json = (await res.json()) as SeasonXpApiResponse;
-        if (active) setData(json);
+        if (active && !controller.signal.aborted) setData(json);
       } catch (err) {
+        if (controller.signal.aborted || (err instanceof DOMException && err.name === "AbortError")) {
+          return;
+        }
         if (active) setError(err instanceof Error ? err.message : "Failed to load Season XP");
       } finally {
-        if (active) setLoading(false);
+        if (active && !controller.signal.aborted) setLoading(false);
       }
     };
     void loadSeasonXp();
     return () => {
       active = false;
+      controller.abort();
     };
   }, [walletAddress, refreshTick]);
 
@@ -107,32 +146,45 @@ export const RewardsXpPanel = React.memo(function RewardsXpPanel({
   useEffect(() => {
     if (!walletAddress || claimableDrops.length === 0) {
       setClaimedWeeks({});
+      setClaimStatusState("idle");
       return;
     }
-    const client = createSeasonReadClient();
-    if (!client) return;
+    const client = getSeasonReadClient();
+    if (!client) {
+      setClaimStatusState("error");
+      return;
+    }
     let active = true;
     const checkOnChainClaims = async () => {
+      setClaimStatusState("loading");
       try {
-        const results = await Promise.all(
-          claimableDrops.map(async (drop) => {
-            const isClaimed = await client.readContract({
-              address: CONTRACT_ADDRESS,
-              abi: GAME_ABI,
-              functionName: "seasonWeekClaimed",
-              args: [BigInt(drop.week), walletAddress as `0x${string}`],
-            });
-            return [drop.week, Boolean(isClaimed)] as const;
-          }),
-        );
+        const contracts = claimableDrops.map((drop) => ({
+          address: CONTRACT_ADDRESS,
+          abi: GAME_ABI,
+          functionName: "seasonWeekClaimed" as const,
+          args: [BigInt(drop.week), walletAddress as `0x${string}`] as const,
+        }));
+        let claimedFlags: boolean[];
+        try {
+          const multicallRes = await client.multicall({
+            contracts,
+            allowFailure: false,
+          });
+          claimedFlags = multicallRes.map((entry) => Boolean(entry));
+        } catch {
+          claimedFlags = await Promise.all(
+            contracts.map(async (contractCall) => Boolean(await client.readContract(contractCall))),
+          );
+        }
         if (!active) return;
         const map: Record<number, boolean> = {};
-        for (const [week, claimed] of results) {
-          map[week] = claimed;
+        for (let i = 0; i < claimableDrops.length; i += 1) {
+          map[claimableDrops[i]!.week] = claimedFlags[i] ?? false;
         }
         setClaimedWeeks(map);
+        setClaimStatusState("ready");
       } catch {
-        // Ignore transient RPC read failures; claim simulation will still validate on click.
+        if (active) setClaimStatusState("error");
       }
     };
     void checkOnChainClaims();
@@ -147,11 +199,12 @@ export const RewardsXpPanel = React.memo(function RewardsXpPanel({
       setClaimingWeek(drop.week);
       setClaimFeedback(null);
       try {
-        await onClaimSeasonReward(drop);
+        const txHash = await onClaimSeasonReward(drop);
         setClaimedWeeks((prev) => ({ ...prev, [drop.week]: true }));
         setClaimFeedback({
           tone: "success",
           message: `Week #${drop.week} Season XP reward claimed on-chain.`,
+          txHash: typeof txHash === "string" ? txHash : undefined,
         });
         setRefreshTick((prev) => prev + 1);
       } catch (err) {
@@ -167,245 +220,445 @@ export const RewardsXpPanel = React.memo(function RewardsXpPanel({
   );
 
   const user = data?.userSummary;
-  const userClaimDisplay = data?.userClaim
-    ? Number(formatUnits(BigInt(data.userClaim.amountWei), 18)).toFixed(2)
-    : null;
   const normalizedUserAddr = walletAddress?.trim().toLowerCase() ?? "";
+  const hasUnclaimedDrop = claimableDrops.some((drop) => claimedWeeks[drop.week] !== true);
+  const hasVerifiedUnclaimedDrop = claimStatusState === "ready" && hasUnclaimedDrop;
+  const isClaimStatusLoading =
+    Boolean(walletAddress) &&
+    claimableDrops.length > 0 &&
+    (claimStatusState === "loading" || claimStatusState === "idle");
+  const totalClaimDropsWei = useMemo(() => {
+    if (claimableDrops.length === 0) return null;
+    const targetDrops = hasUnclaimedDrop
+      ? claimableDrops.filter((drop) => claimedWeeks[drop.week] !== true)
+      : claimableDrops;
+    return targetDrops.reduce((sum, drop) => sum + BigInt(drop.amountWei), 0n);
+  }, [claimableDrops, claimedWeeks, hasUnclaimedDrop]);
+  const userClaimDisplay = totalClaimDropsWei !== null
+    ? formatLineaWeiAmountDisplay(totalClaimDropsWei, CLAIM_DISPLAY_DECIMALS)
+    : null;
+  const userClaimFormatted = useMemo(
+    () => (userClaimDisplay ? formatCompactNumberString(userClaimDisplay) : null),
+    [userClaimDisplay],
+  );
+  const userXpFormatted = useMemo(
+    () => (user ? formatCompactNumberString(user.xp.toLocaleString("en-US")) : null),
+    [user],
+  );
+  const rareHitsFormatted = useMemo(
+    () => (user ? formatCompactNumberString(user.rareHits.toLocaleString("en-US")) : null),
+    [user],
+  );
+  const totalSeasonXpFormatted = useMemo(
+    () => (data ? formatCompactNumberString(data.totalXp.toLocaleString("en-US")) : null),
+    [data],
+  );
 
   return (
-    <div data-testid="rewards-xp-panel" className="flex-1 overflow-y-auto pb-24 animate-fade-in">
-      <div className="mx-auto max-w-4xl space-y-4 px-4 pt-6 md:px-8">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h2 className="text-lg font-black uppercase tracking-wider text-white">
-            Season XP &amp; Weekly Rewards
-          </h2>
-          <p className="text-xs text-slate-400">
-            Activity points, streak multipliers, and weekly Merkle-verified LINEA pool distributions.
-          </p>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          {data?.merkleEpoch ? (
-            <span className="rounded-full border border-emerald-400/30 bg-emerald-500/15 px-3 py-1 font-mono text-[11px] font-bold text-emerald-200">
-              Week #{data.merkleEpoch.week} Merkle Ready
-            </span>
-          ) : (
-            <span className="rounded-full border border-violet-400/25 bg-violet-500/10 px-3 py-1 text-[11px] font-semibold uppercase tracking-wider text-violet-200">
-              Season Live · Weekly Snapshot
-            </span>
-          )}
-          <UiButton
-            onClick={handleRefresh}
-            disabled={loading}
-            variant="ghost"
-            size="xs"
-            className="h-11 min-w-11 px-3"
-            aria-label="Refresh Season XP standings"
-          >
-            {loading ? "Loading..." : "Refresh"}
-          </UiButton>
-        </div>
-      </div>
-
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
-        <UiPanel tone="default" padding="md">
-          <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Your Season XP</div>
-          <div className="lore-nums mt-1 text-2xl font-black text-violet-300">
-            {user ? user.xp.toLocaleString() : "—"}
-          </div>
-          <div className="mt-1 text-[10px] text-slate-500">
-            {user?.rank ? `Rank #${user.rank} (${user.estSharePct}% pool share)` : "Connect wallet to track"}
-          </div>
-        </UiPanel>
-
-        <UiPanel tone="default" padding="md">
-          <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Streak Multiplier</div>
-          <div className="lore-nums mt-1 text-2xl font-black text-amber-300">
-            {user ? `${user.streakMultiplier.toFixed(2)}×` : "1.00×"}
-          </div>
-          <div className="mt-1 text-[10px] text-slate-500">
-            {user ? `${user.streakDays} active tier day(s)` : "Play consecutive rounds & days"}
-          </div>
-        </UiPanel>
-
-        <UiPanel tone="default" padding="md">
-          <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Rare Snipes (5x+)</div>
-          <div className="lore-nums mt-1 text-2xl font-black text-cyan-300">
-            {user ? user.rareHits : 0}
-          </div>
-          <div className="mt-1 text-[10px] text-slate-500">
-            +150 bonus XP per 5x+ multiplier win
-          </div>
-        </UiPanel>
-
-        <UiPanel tone="default" padding="md">
-          <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Weekly Merkle Drop</div>
-          <div className="lore-nums mt-1 text-2xl font-black text-emerald-300">
-            {userClaimDisplay ? `${userClaimDisplay} LINEA` : "Pending"}
-          </div>
-          <div className="mt-1 text-[10px] text-slate-500">
-            {data?.userClaim
-              ? `Proof verified (${data.userClaim.proof.length} nodes)`
-              : "1.95% Retention & Near-Miss Pool"}
-          </div>
-        </UiPanel>
-      </div>
-
-      {claimableDrops.length > 0 && (
-        <UiPanel data-testid="season-xp-claim-panel" tone="default" padding="md">
-          <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <div className="text-xs font-bold uppercase tracking-wider text-emerald-300">
-                On-Chain Weekly Rewards (30-Day Merkle History)
-              </div>
-              <p className="text-[11px] text-slate-400">
-                Claim your verified weekly Season XP allocation directly via <span className="font-mono text-emerald-200">claimSeasonReward()</span>.
-              </p>
-            </div>
-          </div>
-
-          {claimFeedback && (
-            <div
-              role="status"
-              className={`mb-2 rounded-lg border px-3 py-2 text-xs ${
-                claimFeedback.tone === "success"
-                  ? "border-emerald-400/30 bg-emerald-500/12 text-emerald-200"
-                  : "border-red-400/30 bg-red-500/12 text-red-200"
-              }`}
-            >
-              {claimFeedback.message}
-            </div>
-          )}
-
-          <div className="space-y-2">
-            {claimableDrops.map((drop) => {
-              const amountDisplay = Number(formatUnits(BigInt(drop.amountWei), 18)).toFixed(4);
-              const isClaimedOnChain = claimedWeeks[drop.week] === true;
-              const isThisClaiming = claimingWeek === drop.week;
-              return (
-                <div
-                  key={drop.week}
-                  className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-400/20 bg-emerald-500/8 px-3 py-2.5"
+    <div data-testid="rewards-xp-panel" className="w-full flex-1 pb-28 lg:pb-24 animate-fade-in">
+      <div className="w-full space-y-4 pt-1">
+        <SecondaryPageHeader
+          title="Season XP & Weekly Rewards"
+          subtitle="Activity points, streak multipliers, and weekly on-chain verified LINEA reward distributions."
+          badge={
+            data?.merkleEpoch ? (
+              <UiBadge tone="emerald" size="sm" dot>
+                Week #{data.merkleEpoch.week} drop ready
+              </UiBadge>
+            ) : (
+              <UiBadge tone="amber" size="sm" dot>
+                Season active · Weekly snapshot
+              </UiBadge>
+            )
+          }
+          actions={
+            <>
+              {!walletAddress && (
+                <UiButton
+                  onClick={() => requestWalletLogin()}
+                  variant="primary"
+                  size="sm"
+                  className="min-h-11 min-w-11 px-4"
                 >
-                  <div>
-                    <div className="font-mono text-xs font-bold text-white">
-                      Week #{drop.week} · <span className="text-emerald-300">{amountDisplay} LINEA</span>
-                    </div>
-                    <div className="text-[10px] text-slate-400">
-                      Merkle proof: {drop.proof.length} node(s)
-                    </div>
-                  </div>
+                  Connect wallet
+                </UiButton>
+              )}
+              <UiButton
+                onClick={handleOpenGuide}
+                variant="secondary"
+                size="sm"
+                data-testid="rewards-tutorial-trigger"
+                className="min-h-11 min-w-11 px-3.5"
+              >
+                Guide
+              </UiButton>
+              <UiButton
+                onClick={handleToggleDemo}
+                variant="sky"
+                size="sm"
+                data-testid="rewards-demo-toggle"
+                aria-pressed={demoState.enabled}
+                className="min-h-11 min-w-11 px-3.5"
+              >
+                {demoState.enabled ? "Exit Demo Mode" : "Try Demo Mode"}
+              </UiButton>
+              <UiButton
+                onClick={handleRefresh}
+                disabled={loading}
+                variant="ghost"
+                size="sm"
+                className="min-h-11 min-w-11 px-3.5"
+                aria-label="Refresh Season XP standings"
+              >
+                {loading ? "Loading..." : "Refresh"}
+              </UiButton>
+            </>
+          }
+        />
 
-                  {isClaimedOnChain ? (
-                    <span
-                      data-testid={`season-claim-done-week-${drop.week}`}
-                      className="rounded-full border border-emerald-400/35 bg-emerald-500/20 px-3 py-1 text-[11px] font-bold uppercase tracking-wider text-emerald-200"
-                    >
-                      Claimed on-chain
-                    </span>
-                  ) : (
-                    <UiButton
-                      data-testid={`claim-season-reward-week-${drop.week}`}
-                      onClick={() => handleClaimWeek(drop)}
-                      disabled={!walletAddress || !onClaimSeasonReward || claimingWeek !== null}
-                      loading={isThisClaiming}
-                      variant="primary"
-                      size="xs"
-                      className="h-9 px-3.5"
-                    >
-                      {!walletAddress
-                        ? "Connect wallet"
-                        : isThisClaiming
-                          ? "Claiming..."
-                          : "Claim Season Reward"}
-                    </UiButton>
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          <UiPanel tone="default" padding="md" className="min-w-0">
+            <div className="text-[13px] font-semibold text-[#cbbda9]">Your Season XP</div>
+            {loading && !data ? (
+              <UiSkeleton className="mt-2 h-8 w-24" />
+            ) : (
+              <div
+                className="lore-nums mt-1 min-w-0 truncate text-2xl font-black tabular-nums text-[#f3ece1]"
+                title={userXpFormatted ? `${userXpFormatted.full} XP` : undefined}
+              >
+                {userXpFormatted ? userXpFormatted.compact : walletAddress ? "0" : "—"}
+              </div>
+            )}
+            <div className="mt-1 text-[13px] leading-snug text-[#b4a390]">
+              {user?.rank
+                ? `Rank #${user.rank} (${user.estSharePct}% pool share)`
+                : walletAddress
+                  ? "0 XP this season · Place bets to rank"
+                  : "Connect wallet to track"}
+            </div>
+          </UiPanel>
+
+          <UiPanel tone="default" padding="md" className="min-w-0">
+            <div className="text-[13px] font-semibold text-[#cbbda9]">Streak multiplier</div>
+            {loading && !data ? (
+              <UiSkeleton className="mt-2 h-8 w-20" />
+            ) : (
+              <div className="lore-nums mt-1 min-w-0 truncate text-2xl font-black tabular-nums text-amber-300">
+                {user ? `${user.streakMultiplier.toFixed(2)}×` : "1.00×"}
+              </div>
+            )}
+            <div className="mt-1 text-[13px] leading-snug text-[#b4a390]">
+              {user ? `${user.streakDays} active tier day(s)` : "Consecutive active rounds & days"}
+            </div>
+          </UiPanel>
+
+          <UiPanel tone="default" padding="md" className="min-w-0">
+            <div className="text-[13px] font-semibold text-[#cbbda9]">Rare snipes (5x+)</div>
+            {loading && !data ? (
+              <UiSkeleton className="mt-2 h-8 w-14" />
+            ) : (
+              <div
+                className="lore-nums mt-1 min-w-0 truncate text-2xl font-black tabular-nums text-violet-200"
+                title={rareHitsFormatted ? `${rareHitsFormatted.full} rare snipes` : undefined}
+              >
+                {rareHitsFormatted ? rareHitsFormatted.compact : 0}
+              </div>
+            )}
+            <div className="mt-1 text-[13px] leading-snug text-[#b4a390]">
+              +150 bonus XP per 5x+ multiplier win
+            </div>
+          </UiPanel>
+
+          <UiPanel
+            tone={hasVerifiedUnclaimedDrop ? "success" : "default"}
+            padding="md"
+            className="min-w-0"
+          >
+            <div className="text-[13px] font-semibold text-[#cbbda9]">Weekly reward drop</div>
+            {loading && !data ? (
+              <UiSkeleton className="mt-2 h-8 w-32" />
+            ) : (
+              <div
+                className="lore-nums mt-1 min-w-0 truncate text-2xl font-black tabular-nums text-emerald-300"
+                title={userClaimFormatted ? `${userClaimFormatted.full} LINEA` : undefined}
+              >
+                {userClaimFormatted ? `${userClaimFormatted.compact} LINEA` : "Pending"}
+              </div>
+            )}
+            <div
+              className="mt-1 text-[13px] leading-snug text-[#b4a390]"
+              title={
+                claimableDrops.length > 0
+                  ? `${claimableDrops.length} verified weekly drop(s)`
+                  : undefined
+              }
+            >
+              {claimableDrops.length > 1
+                ? `On-chain verified (${claimableDrops.length} weeks)`
+                : claimableDrops.length === 1
+                  ? "On-chain verified drop"
+                  : "1.00% Weekly Season XP Reward Pool"}
+            </div>
+          </UiPanel>
+        </div>
+
+        {claimableDrops.length > 0 && (
+          <UiPanel
+            data-testid="season-xp-claim-panel"
+            tone={hasVerifiedUnclaimedDrop ? "success" : "default"}
+            padding="md"
+          >
+            <SubPanelHeader
+              title="On-chain weekly rewards (30-day history)"
+              subtitle="Claim your verified weekly Season XP allocation directly on-chain."
+              actions={
+                <div className="flex flex-wrap items-center gap-2">
+                  {hasVerifiedUnclaimedDrop && (
+                    <UiBadge tone="emerald" size="xs" dot>
+                      Ready to claim
+                    </UiBadge>
+                  )}
+                  {isClaimStatusLoading && (
+                    <UiBadge tone="amber" size="xs" aria-busy="true">
+                      Verifying...
+                    </UiBadge>
+                  )}
+                  {claimStatusState === "error" && (
+                    <UiBadge tone="amber" size="xs">
+                      Unverified
+                    </UiBadge>
                   )}
                 </div>
-              );
-            })}
+              }
+            />
+
+            {claimStatusState === "error" && (
+              <div
+                role="alert"
+                className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-400/42 bg-[#2a1f14] px-3 py-2 text-[13px] text-amber-100"
+              >
+                <span>Unable to verify on-chain claim status right now. Retry before claiming.</span>
+                <UiButton onClick={handleRefresh} variant="ghost" size="sm" className="min-h-11 min-w-11 px-3">
+                  Retry
+                </UiButton>
+              </div>
+            )}
+
+            {claimFeedback && (
+              <div
+                role={claimFeedback.tone === "danger" ? "alert" : "status"}
+                aria-live={claimFeedback.tone === "danger" ? "assertive" : "polite"}
+                className={cn(
+                  "mb-3 rounded-lg border px-3 py-2 text-[13px]",
+                  claimFeedback.tone === "success"
+                    ? "border-emerald-400/38 bg-[#172b23] text-emerald-100"
+                    : "border-red-400/42 bg-[#2b1418] text-red-100",
+                )}
+              >
+                {claimFeedback.message}
+                {claimFeedback.txHash && getExplorerTxUrl(claimFeedback.txHash) && (
+                  <>
+                    {" "}
+                    <a
+                      href={getExplorerTxUrl(claimFeedback.txHash) ?? undefined}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="font-semibold underline underline-offset-2 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300/80"
+                    >
+                      View on Lineascan ↗
+                    </a>
+                  </>
+                )}
+              </div>
+            )}
+
+            <div className="space-y-2.5">
+              {claimableDrops.map((drop) => {
+                const amountDisplay = formatLineaWeiAmountDisplay(
+                  BigInt(drop.amountWei),
+                  CLAIM_DISPLAY_DECIMALS,
+                );
+                const amountFormatted = formatCompactNumberString(amountDisplay);
+                const isClaimedOnChain = claimedWeeks[drop.week] === true;
+                const isThisClaiming = claimingWeek === drop.week;
+                return (
+                  <div
+                    key={drop.week}
+                    className={cn(
+                      "flex flex-wrap items-center justify-between gap-3 rounded-xl border px-3.5 py-3 transition-colors duration-150",
+                      isClaimedOnChain
+                        ? "border-[#454a54]/45 bg-[#1b1d21]"
+                        : "border-emerald-400/38 bg-[#172921]/92",
+                    )}
+                  >
+                    <div className="min-w-0">
+                      <div className="lore-nums min-w-0 truncate text-sm font-bold tabular-nums text-[#f3ece1]">
+                        Week #{drop.week} ·{" "}
+                        <span className="text-emerald-300" title={`${amountFormatted.full} LINEA`}>
+                          {amountFormatted.compact} LINEA
+                        </span>
+                      </div>
+                      <div
+                        className="mt-0.5 text-xs text-[#cbbda9]"
+                        title={`Merkle proof: ${drop.proof.length} node(s)`}
+                      >
+                        On-chain verified drop
+                      </div>
+                    </div>
+
+                    {isClaimedOnChain ? (
+                      <UiBadge
+                        data-testid={`season-claim-done-week-${drop.week}`}
+                        tone="emerald"
+                        size="sm"
+                      >
+                        Claimed on-chain
+                      </UiBadge>
+                    ) : (
+                      <UiButton
+                        data-testid={`claim-season-reward-week-${drop.week}`}
+                        onClick={() => handleClaimWeek(drop)}
+                        disabled={!walletAddress || !onClaimSeasonReward || claimingWeek !== null || isClaimStatusLoading}
+                        loading={isThisClaiming}
+                        variant="primary"
+                        size="md"
+                        className="min-h-11 min-w-11 px-5 font-bold"
+                      >
+                        {!walletAddress
+                          ? "Connect wallet"
+                          : isThisClaiming
+                            ? "Claiming..."
+                            : isClaimStatusLoading
+                              ? "Verifying..."
+                              : "Claim Season Reward"}
+                      </UiButton>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </UiPanel>
+        )}
+
+        <UiPanel tone="default" padding="md">
+          <SubPanelHeader
+            title="How Season XP & retention work"
+            subtitle="Points accrue automatically from verified on-chain rounds and settle into weekly Merkle drops."
+          />
+          <div className="grid grid-cols-1 gap-2.5 text-[13px] leading-relaxed text-[#dfd4c3] md:grid-cols-3">
+            <div className="rounded-xl border border-[#454a54]/45 bg-[#1b1d21]/92 p-3.5 shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]">
+              <span className="font-semibold text-[#f3ece1]">Round Activity + Volume:</span> +10 XP per epoch played plus +1 XP per 100 LINEA staked (up to +250 XP/round).
+            </div>
+            <div className="rounded-xl border border-[#454a54]/45 bg-[#1b1d21]/92 p-3.5 shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]">
+              <span className="font-semibold text-[#f3ece1]">Streaks &amp; Mining Hour:</span> Consecutive tiers scale XP up to 2.00×; Mining Hour rounds grant +50 bonus XP.
+            </div>
+            <div className="rounded-xl border border-[#454a54]/45 bg-[#1b1d21]/92 p-3.5 shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]">
+              <span className="font-semibold text-[#f3ece1]">Near-Miss + Weekly Claim:</span> 0.95% feeds orthogonal neighbors on the 5×5 grid; 1.00% accrues to the weekly reward pool.
+            </div>
           </div>
         </UiPanel>
-      )}
 
-      <UiPanel tone="subtle" padding="md">
-        <div className="mb-2 text-xs font-bold uppercase tracking-wider text-slate-300">
-          How Season XP &amp; Retention Work (V11 Economy)
-        </div>
-        <div className="grid grid-cols-1 gap-2 text-xs text-slate-400 md:grid-cols-3">
-          <div className="rounded-lg border border-white/5 bg-white/[0.02] p-2.5">
-            <span className="font-bold text-white">Round Activity + Volume:</span> +10 XP per epoch played plus up to +250 XP by stake weight.
-          </div>
-          <div className="rounded-lg border border-white/5 bg-white/[0.02] p-2.5">
-            <span className="font-bold text-white">Streaks &amp; Mining Hour:</span> Consecutive tiers scale XP up to 2.00×; Mining Hour rounds grant +50 bonus XP.
-          </div>
-          <div className="rounded-lg border border-white/5 bg-white/[0.02] p-2.5">
-            <span className="font-bold text-white">Near-Miss + Weekly Claim:</span> 0.95% feeds orthogonal neighbors on the 5×5 grid; 1.00% accrues to the weekly Merkle pool.
-          </div>
-        </div>
-      </UiPanel>
+        <UiPanel tone="default" padding="md">
+          <SubPanelHeader
+            title="Season XP leaderboard"
+            actions={
+              data && totalSeasonXpFormatted ? (
+                <div
+                  className="lore-nums min-w-0 truncate text-[13px] tabular-nums text-[#cbbda9]"
+                  title={`${data.activeMiners.toLocaleString("en-US")} active miners · ${totalSeasonXpFormatted.full} total XP`}
+                >
+                  {data.activeMiners.toLocaleString("en-US")} active miners · {totalSeasonXpFormatted.compact} total XP
+                </div>
+              ) : undefined
+            }
+          />
 
-      <UiPanel tone="default" padding="md">
-        <div className="mb-3 flex items-center justify-between gap-2">
-          <div className="text-xs font-bold uppercase tracking-wider text-white">
-            Season XP Leaderboard
-          </div>
-          <div className="text-[11px] text-slate-400">
-            {data ? `${data.activeMiners} active miners · ${data.totalXp.toLocaleString()} total XP` : ""}
-          </div>
-        </div>
-
-        {loading ? (
-          <div className="py-6 text-center text-xs text-slate-500">Loading Season XP standings...</div>
-        ) : error ? (
-          <div className="py-6 text-center text-xs text-red-400">{error}</div>
-        ) : !data || data.leaderboard.length === 0 ? (
-          <div className="py-6 text-center text-xs text-slate-500">
-            No indexed Season XP rounds yet. Place bets in upcoming epochs to enter this week&apos;s rankings.
-          </div>
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs">
-              <thead>
-                <tr className="border-b border-white/8 text-[10px] uppercase tracking-wider text-slate-500">
-                  <th className="py-2 pr-3">Rank</th>
-                  <th className="py-2 pr-3">Miner</th>
-                  <th className="py-2 pr-3">Rounds</th>
-                  <th className="py-2 pr-3">Streak</th>
-                  <th className="py-2 pr-3 text-right">Season XP</th>
-                  <th className="py-2 text-right">Pool Share</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-white/5">
-                {data.leaderboard.map((entry) => {
-                  const isCurrentUser = Boolean(normalizedUserAddr) && entry.address.toLowerCase() === normalizedUserAddr;
-                  return (
-                    <tr
-                      key={entry.address}
-                      className={isCurrentUser ? "bg-violet-500/12" : "hover:bg-white/[0.02]"}
-                    >
-                      <td className="py-2 pr-3 font-mono font-bold text-slate-300">#{entry.rank}</td>
-                      <td className="py-2 pr-3 font-mono text-violet-200">
-                        {shortenAddress(entry.address)}
-                        {isCurrentUser && (
-                          <span className="ml-1.5 rounded bg-violet-400/20 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wider text-violet-100">
-                            You
+          {loading ? (
+            <div role="status" aria-live="polite" aria-busy="true" className="space-y-2 py-2">
+              {Array.from({ length: 5 }, (_, index) => (
+                <div key={index} className="flex items-center gap-3 rounded-lg border border-[#454a54]/38 bg-[#1b1d21] px-3 py-2.5">
+                  <UiSkeleton className="h-4 w-8" />
+                  <UiSkeleton className="h-4 w-28" />
+                  <UiSkeleton className="ml-auto h-4 w-16" />
+                  <UiSkeleton className="h-4 w-14" />
+                </div>
+              ))}
+            </div>
+          ) : error ? (
+            <div
+              role="alert"
+              className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-red-500/42 bg-[#251316]/94 px-4 py-3 text-[13px] text-red-100"
+            >
+              <span>{error}</span>
+              <UiButton onClick={handleRefresh} variant="danger" size="sm" uppercase className="min-h-11 min-w-11 px-4">
+                Retry
+              </UiButton>
+            </div>
+          ) : !data || data.leaderboard.length === 0 ? (
+            <div className="py-6 text-center text-[13px] text-[#cbbda9]">
+              No indexed Season XP rounds yet. Place bets in upcoming epochs to enter this week&apos;s rankings.
+            </div>
+          ) : (
+            <UiTable aria-label="Season XP leaderboard" tone="violet" maxHeightClass="max-h-[420px]">
+              <table className="w-full text-left text-[13px]">
+                <UiTableHead>
+                  <tr>
+                    <th className="px-3 py-2.5">Rank</th>
+                    <th className="px-3 py-2.5">Miner</th>
+                    <th className="px-3 py-2.5">Rounds</th>
+                    <th className="px-3 py-2.5">Streak</th>
+                    <th className="px-3 py-2.5 text-right">Season XP</th>
+                    <th className="px-3 py-2.5 text-right">Pool share</th>
+                  </tr>
+                </UiTableHead>
+                <UiTableBody>
+                  {data.leaderboard.map((entry, index) => {
+                    const addressLabel = shortenAddress(entry.address);
+                    const entryXpFormatted = formatCompactNumberString(entry.xp.toLocaleString("en-US"));
+                    const isCurrentUser =
+                      Boolean(normalizedUserAddr) && entry.address.toLowerCase() === normalizedUserAddr;
+                    return (
+                      <UiTableRow
+                        key={entry.address}
+                        index={index}
+                        className={isCurrentUser ? "bg-amber-500/12!" : undefined}
+                      >
+                        <td className="lore-nums px-3 py-2.5 font-bold tabular-nums text-[#dfd4c3]">
+                          #{entry.rank}
+                        </td>
+                        <td className="lore-nums px-3 py-2.5 tabular-nums text-amber-200" title={addressLabel}>
+                          <span className="inline-flex items-center gap-1.5">
+                            <span>{addressLabel}</span>
+                            {isCurrentUser && (
+                              <UiBadge tone="amber" size="xs">
+                                You
+                              </UiBadge>
+                            )}
                           </span>
-                        )}
-                      </td>
-                      <td className="py-2 pr-3 tabular-nums text-slate-400">{entry.roundsPlayed}</td>
-                      <td className="py-2 pr-3 tabular-nums text-amber-300">{entry.streakMultiplier.toFixed(2)}×</td>
-                      <td className="py-2 pr-3 text-right font-mono font-bold text-white">
-                        {entry.xp.toLocaleString()}
-                      </td>
-                      <td className="py-2 text-right font-mono text-emerald-300">{entry.estSharePct}%</td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </UiPanel>
+                        </td>
+                        <td className="lore-nums px-3 py-2.5 tabular-nums text-[#dfd4c3]">
+                          {entry.roundsPlayed.toLocaleString("en-US")}
+                        </td>
+                        <td className="lore-nums px-3 py-2.5 tabular-nums text-amber-300">
+                          {entry.streakMultiplier.toFixed(2)}×
+                        </td>
+                        <td
+                          className="lore-nums max-w-[8.5rem] truncate px-3 py-2.5 text-right font-bold tabular-nums text-[#f3ece1]"
+                          title={`${entryXpFormatted.full} XP`}
+                        >
+                          {entryXpFormatted.compact}
+                        </td>
+                        <td className="lore-nums px-3 py-2.5 text-right tabular-nums text-emerald-300">
+                          {entry.estSharePct}%
+                        </td>
+                      </UiTableRow>
+                    );
+                  })}
+                </UiTableBody>
+              </table>
+            </UiTable>
+          )}
+        </UiPanel>
       </div>
     </div>
   );

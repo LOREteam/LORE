@@ -1,39 +1,55 @@
 "use client";
 
 import React from "react";
-import Image from "next/image";
-import { CrystalParticles } from "./CrystalParticles";
-import { shouldRenderMotionDecorations } from "../lib/reducedMotionRuntime";
+import { UI_ASSETS } from "../../config/uiAssets";
+import { RasterIcon, RasterLayer } from "./ui/RasterAsset";
 
 interface PageBackdropProps {
   motionReady: boolean;
   reducedMotion: boolean;
 }
 
-export function PageBackdrop({ motionReady, reducedMotion }: PageBackdropProps) {
-  return (
-    <>
-      {shouldRenderMotionDecorations(motionReady, reducedMotion) && <CrystalParticles />}
+export const PageBackdrop = React.memo(function PageBackdrop({
+  motionReady,
+  reducedMotion,
+}: PageBackdropProps) {
+  void motionReady;
+  void reducedMotion;
 
-      <div
-        className="pointer-events-none fixed inset-0 bg-[#05040b]"
-        aria-hidden="true"
-      >
-        <Image
-          src="/jackpot-og-weekly-painted.png"
-          alt=""
-          fill
-          loading="eager"
-          sizes="100vw"
-          quality={85}
-          className="object-cover object-center opacity-30 scale-[1.04] md:opacity-36"
-          aria-hidden="true"
-        />
-        <div className="absolute inset-0 bg-[radial-gradient(circle_at_50%_42%,rgba(78,52,150,0.2),transparent_36%),linear-gradient(180deg,rgba(5,4,11,0.68)_0%,rgba(5,4,11,0.82)_46%,rgba(5,4,11,0.96)_100%)]" />
-        <div className="absolute inset-0 bg-[linear-gradient(90deg,rgba(5,4,11,0.92)_0%,rgba(5,4,11,0.48)_32%,rgba(5,4,11,0.42)_68%,rgba(5,4,11,0.82)_100%)]" />
-        <div className="absolute inset-x-0 top-0 h-40 bg-[linear-gradient(180deg,rgba(5,4,11,0.9),transparent)]" />
-        <div className="absolute inset-x-0 bottom-0 h-60 bg-[linear-gradient(0deg,rgba(5,4,11,0.98),transparent)]" />
-      </div>
-    </>
+  return (
+    <div
+      className="pointer-events-none fixed inset-0 z-0 overflow-hidden bg-[#1a110b]"
+      aria-hidden="true"
+    >
+      <RasterLayer src={UI_ASSETS.background.lattice} fit="cover" className="bg-cover bg-center" />
+    </div>
   );
-}
+});
+
+/**
+ * Compact, jewel-like hand-painted crystal clusters sitting on the foreground tabletop layer
+ * around the outer viewport corners (never blocking interactive controls).
+ */
+export const ForegroundCrystals = React.memo(function ForegroundCrystals() {
+  return (
+    <div
+      className="pointer-events-none fixed inset-0 z-[45] hidden overflow-hidden lg:block"
+      aria-hidden="true"
+    >
+      {/* Top-left faceted amethyst crystal cluster framing Kael's hood & gothic shield wing */}
+      <div className="absolute -left-2 -top-1 w-[6.4rem] opacity-95 drop-shadow-[0_8px_14px_rgba(0,0,0,0.72)]">
+        <RasterIcon src={UI_ASSETS.background.crystalsTl} alt="" className="h-auto w-full object-contain" />
+      </div>
+
+      {/* Bottom-left volumetric amethyst cluster protruding ABOVE the sidebar's lower-left stone rim */}
+      <div className="absolute bottom-1 -left-1.5 w-[6.9rem] opacity-100 drop-shadow-[0_10px_18px_rgba(0,0,0,0.82)]">
+        <RasterIcon src={UI_ASSETS.background.crystalsBl} alt="" className="h-auto w-full object-contain" />
+      </div>
+
+      {/* Bottom-right compact cyan & amethyst cluster tucked cleanly at the corner */}
+      <div className="absolute -bottom-1.5 -right-1.5 w-[7.2rem] opacity-95 drop-shadow-[0_8px_16px_rgba(0,0,0,0.78)]">
+        <RasterIcon src={UI_ASSETS.background.crystalsBr} alt="" className="h-auto w-full object-contain" />
+      </div>
+    </div>
+  );
+});

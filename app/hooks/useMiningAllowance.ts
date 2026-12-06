@@ -11,7 +11,7 @@ import {
 } from "../lib/constants";
 import { delay } from "../lib/utils";
 import { log } from "../lib/logger";
-import { assertKeeperFeeBudget } from "../lib/lineaFees";
+import { assertNormalFeeBudget } from "../lib/lineaFees";
 import {
   clearVerifiedPendingMiningApprovalState,
   createPendingMiningAgreementClients,
@@ -32,7 +32,7 @@ type WriteContractFn = (...args: unknown[]) => Promise<unknown>;
 const APPROVE_RETRY_MAX = 3;
 const APPROVE_ALLOWANCE_POLL_MS = 2_000;
 const APPROVE_ALLOWANCE_SYNC_TIMEOUT_MS = 12_000;
-const MIN_GAS_APPROVE = 90_000n;
+const MIN_GAS_APPROVE = 65_000n;
 
 function computeAllowancePollDeadline(now: number, timeoutMs: number): number | null {
   if (
@@ -91,7 +91,7 @@ export function buildDirectApprovalWriteRequest(
   requiredAmount: bigint,
   approveOverrides: GasOverrides | undefined,
 ) {
-  assertKeeperFeeBudget(approveOverrides, MIN_GAS_APPROVE, APP_CHAIN_ID, "approval");
+  assertNormalFeeBudget(approveOverrides, MIN_GAS_APPROVE, APP_CHAIN_ID);
   return {
     ...approveOverrides,
     address: LINEA_TOKEN_ADDRESS,
@@ -120,6 +120,7 @@ interface UseMiningAllowanceOptions {
   refetchAllowance: () => void;
   waitReceipt: (hash: `0x${string}`) => Promise<ReceiptState>;
   ensurePreferredWallet?: () => Promise<void> | void;
+  onApprovalStageChange?: (stage: "approving" | null, txHash?: `0x${string}` | null) => void;
 }
 
 export function useMiningAllowance({
@@ -135,6 +136,7 @@ export function useMiningAllowance({
   refetchAllowance,
   waitReceipt,
   ensurePreferredWallet,
+  onApprovalStageChange,
 }: UseMiningAllowanceOptions) {
   const approvalAgreementClients = useMemo(() => createPendingMiningAgreementClients(), []);
   const readAllowance = useCallback(
@@ -316,6 +318,7 @@ export function useMiningAllowance({
 
           const approveOverrides = await getApproveFees(attempt) ?? await getUrgentFees();
           await assertNativeGasBalance(MIN_GAS_APPROVE, approveOverrides);
+          onApprovalStageChange?.("approving", null);
           const approvalNonceRaw = await readAgreedPendingMiningApprovalNonce(approvalAgreementClients, actor);
           const approvalNonce = selectApprovalSubmissionNonce(undefined, approvalNonceRaw);
           if (approvalNonce === null) {
@@ -372,6 +375,7 @@ export function useMiningAllowance({
             throw new Error("Submitted approval could not be persisted; manual reconciliation is required.");
           }
           pendingApproveRef.current = { hash: approveHash, submittedAt: submitted.ts, nonce: approvalNonce };
+          onApprovalStageChange?.("approving", approveHash ?? null);
           await waitReceipt(approveHash);
           const submittedState = readPendingMiningApprovalState(
             APP_CHAIN_ID,
@@ -419,6 +423,7 @@ export function useMiningAllowance({
       readWriteContractAsync,
       refetchAllowance,
       waitReceipt,
+      onApprovalStageChange,
     ],
   );
 

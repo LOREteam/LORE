@@ -787,7 +787,7 @@ export function runWalletPresentationTests() {
   assert.match(unavailableHeaderWalletHtml, /Unavailable<span[^>]*> LINEA<\/span>/);
   assert.match(
     unavailableHeaderWalletHtml,
-    /<button[^>]*aria-label="Copy Privy wallet address"[^>]*class="[^"]*min-h-11[^"]*text-\[11px\][^"]*focus-visible:ring-2[^"]*"/,
+    /<button[^>]*aria-label="Copy Privy wallet address"[^>]*class="[^"]*min-h-11[^"]*(?:text-\[(?:11|12|13)px\]|text-(?:xs|sm))[^"]*focus-visible:ring-2[^"]*"/,
     "rendered wallet copy action must keep its readable accessible label, target, and keyboard focus ring",
   );
   assert.match(

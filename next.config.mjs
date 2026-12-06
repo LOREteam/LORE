@@ -17,6 +17,7 @@ const devWatchIgnored =
 const nextConfig = {
   distDir: nextDistDir,
   images: {
+    formats: ["image/avif", "image/webp"],
     qualities: [75, 85],
   },
   typescript: {
@@ -63,7 +64,19 @@ const nextConfig = {
     };
     return config;
   },
-  turbopack: {},
+  turbopack: {
+    resolveAlias: {
+      "@react-native-async-storage/async-storage": "./config/emptyModuleStub.mjs",
+      "@farcaster/mini-app-solana": "./config/emptyModuleStub.mjs",
+      "@stripe/stripe-js": "./config/emptyModuleStub.mjs",
+      "@x402/svm/exact/client": "./config/emptyModuleStub.mjs",
+      "mppx/client": "./config/emptyModuleStub.mjs",
+      accounts: "./config/emptyModuleStub.mjs",
+      "@coinbase/wallet-sdk": "./node_modules/@privy-io/react-auth/node_modules/@coinbase/wallet-sdk",
+      tailwindcss: "./node_modules/tailwindcss",
+      viem: "./node_modules/viem/_esm/index.js",
+    },
+  },
 };
 
 const canUploadSentrySourcemaps = Boolean(

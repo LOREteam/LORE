@@ -20,7 +20,7 @@ export async function GET(request: NextRequest) {
     limit: 30,
     windowMs: 60_000,
   });
-  if (rateLimited) return applyNoStoreHeaders(rateLimited);
+  if (rateLimited) return applyNoStoreHeaders(rateLimited, { varyCookie: true });
 
   const authorized = await isAuthorizedHealthDiagnosticsRequest(request);
   const publicConfig = buildRuntimeHealthPublicConfig({
@@ -32,13 +32,16 @@ export async function GET(request: NextRequest) {
     externalRateLimitConfigured: hasPublicExternalRateLimitStore(),
   });
 
-  return applyNoStoreHeaders(NextResponse.json({
-    status: "ok",
-    visibility: authorized ? "private" : "public",
-    redacted: !authorized,
-    ts: Date.now(),
-    publicConfig,
-    metrics: authorized ? getRuntimeMetricsSnapshot() : {},
-    process: authorized ? getRuntimeProcessSnapshot() : undefined,
-  }));
+  return applyNoStoreHeaders(
+    NextResponse.json({
+      status: "ok",
+      visibility: authorized ? "private" : "public",
+      redacted: !authorized,
+      ts: Date.now(),
+      publicConfig,
+      metrics: authorized ? getRuntimeMetricsSnapshot() : {},
+      process: authorized ? getRuntimeProcessSnapshot() : undefined,
+    }),
+    { varyCookie: true },
+  );
 }

@@ -1,16 +1,23 @@
 "use client";
 
-import React, { useMemo } from "react";
+import React, { useMemo, useState } from "react";
 import type { DepositEntry, DepositReadState } from "../../hooks/useDepositHistory";
 import { formatDepositFreshnessLabel } from "../../lib/analyticsDepositsStatus";
+import { GRID_SIZE } from "../../lib/constants";
 import { getExplorerTxUrl } from "../../lib/explorerLinks";
 import { loadingQuotes, emptyStates } from "../../lib/loreTexts";
+import { requestWalletLogin } from "../../lib/walletLoginRequest";
 import { LoreText } from "../LoreText";
+import { SubPanelHeader } from "../ui/SecondaryPageHeader";
+import { UiBadge } from "../ui/UiBadge";
 import { UiButton } from "../ui/UiButton";
 import { UiPanel } from "../ui/UiPanel";
+import { UiSkeleton } from "../ui/UiSkeleton";
 import { UiTable, UiTableBody, UiTableHead, UiTableRow } from "../ui/UiTable";
+import { uiTokens } from "../ui/tokens";
 
 interface AnalyticsDepositsPanelProps {
+  hasWallet?: boolean;
   deposits: DepositEntry[] | null;
   depositsError: string | null;
   depositsLoading: boolean;
@@ -28,7 +35,44 @@ interface AnalyticsDepositsPanelProps {
   hasMore: boolean;
 }
 
+type DepositOutcome = "won" | "lost" | "pending";
+type DepositOutcomeFilter = "all" | DepositOutcome;
+
+function formatGroupedAmountString(raw: string): string {
+  const trimmed = raw.trim();
+  if (!/^\d+(?:\.\d+)?$/.test(trimmed)) return raw;
+  const [whole, fraction] = trimmed.split(".");
+  const groupedWhole = (whole || "0").replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+  return fraction === undefined ? groupedWhole : `${groupedWhole}.${fraction}`;
+}
+
+function formatGroupedNumber(value: number, fractionDigits = 2): string {
+  if (!Number.isFinite(value)) return fractionDigits > 0 ? `0.${"0".repeat(fractionDigits)}` : "0";
+  return value.toLocaleString("en-US", {
+    minimumFractionDigits: fractionDigits,
+    maximumFractionDigits: fractionDigits,
+  });
+}
+
+function deriveDepositOutcome(deposit: DepositEntry): {
+  isResolved: boolean;
+  winningTile: number | null;
+  userWon: boolean;
+  outcome: DepositOutcome;
+} {
+  const isResolved =
+    deposit.winningTile !== null &&
+    Number.isSafeInteger(deposit.winningTile) &&
+    deposit.winningTile >= 1 &&
+    deposit.winningTile <= GRID_SIZE;
+  const winningTile = isResolved ? deposit.winningTile : null;
+  const userWon = winningTile !== null && deposit.tileIds.includes(winningTile);
+  const outcome: DepositOutcome = !isResolved ? "pending" : userWon ? "won" : "lost";
+  return { isResolved, winningTile, userWon, outcome };
+}
+
 export const AnalyticsDepositsPanel = React.memo(function AnalyticsDepositsPanel({
+  hasWallet = true,
   deposits,
   depositsError,
   depositsLoading,
@@ -44,29 +88,62 @@ export const AnalyticsDepositsPanel = React.memo(function AnalyticsDepositsPanel
   visibleDeposits,
   hasMore,
 }: AnalyticsDepositsPanelProps) {
+  const [outcomeFilter, setOutcomeFilter] = useState<DepositOutcomeFilter>("all");
+
+  const outcomeSummary = useMemo(() => {
+    const list = deposits ?? [];
+    let won = 0;
+    let lost = 0;
+    let pending = 0;
+    for (const deposit of list) {
+      const { outcome } = deriveDepositOutcome(deposit);
+      if (outcome === "won") won += 1;
+      else if (outcome === "lost") lost += 1;
+      else pending += 1;
+    }
+    const resolved = won + lost;
+    const winRatePct = resolved > 0 ? Math.round((won / resolved) * 100) : 0;
+    return {
+      total: list.length,
+      won,
+      lost,
+      pending,
+      resolved,
+      winRatePct,
+    };
+  }, [deposits]);
+
+  const displayedSource = useMemo(() => {
+    if (outcomeFilter === "all") return visibleDeposits;
+    const base = deposits ?? visibleDeposits;
+    return base.filter((deposit) => deriveDepositOutcome(deposit).outcome === outcomeFilter);
+  }, [deposits, outcomeFilter, visibleDeposits]);
+
   const visibleRows = useMemo(
     () =>
-      visibleDeposits.map((deposit, index) => {
-        const userWon = deposit.winningTile !== null && deposit.tileIds.includes(deposit.winningTile);
+      displayedSource.map((deposit, index) => {
+        const { isResolved, winningTile, userWon, outcome } = deriveDepositOutcome(deposit);
         return {
           key: deposit.txHash || `${deposit.epoch}-${index}`,
           epoch: deposit.epoch,
-          sortedTileIds: [...deposit.tileIds].sort((left, right) => left - right),
-          winningTile: deposit.winningTile,
+          sortedTileIds: deposit.tileIds.toSorted((left, right) => left - right),
+          isResolved,
+          winningTile,
           userWon,
-          wonDailyJackpot:
-            Boolean(deposit.isDailyJackpot) && userWon,
-          wonWeeklyJackpot:
-            Boolean(deposit.isWeeklyJackpot) && userWon,
-          amount: deposit.amount,
+          outcome,
+          wonDailyJackpot: Boolean(deposit.isDailyJackpot) && userWon,
+          wonWeeklyJackpot: Boolean(deposit.isWeeklyJackpot) && userWon,
+          amountFormatted: formatGroupedAmountString(deposit.amount),
           reward: deposit.reward,
           txHash: deposit.txHash,
           txUrl: getExplorerTxUrl(deposit.txHash),
           isNew: deposit.txHash ? newDepositIds.has(deposit.txHash) : false,
         };
       }),
-    [newDepositIds, visibleDeposits],
+    [displayedSource, newDepositIds],
   );
+
+  const isBeforeInitialLoad = deposits === null || (depositsLastLoadedAt === null && depositsLoading);
   const hasPartialCoverage = depositReadState.coverage === "partial";
   const indexedThroughBlock = depositReadState.indexedThroughBlock;
   const freshnessLabel = formatDepositFreshnessLabel(
@@ -91,247 +168,440 @@ export const AnalyticsDepositsPanel = React.memo(function AnalyticsDepositsPanel
   const statusClassName = depositReadState.freshness === "error" || depositReadState.freshness === "stale"
     ? "text-amber-300"
     : statusActive
-      ? "text-sky-300"
+      ? "text-cyan-200"
       : hasPartialCoverage
-        ? "text-amber-300"
-        : "text-gray-400";
+        ? "text-amber-200"
+        : "text-[#cbbda9]";
   const statusDotClassName = depositReadState.freshness === "error" || depositReadState.freshness === "stale"
     ? "bg-amber-400/90"
     : statusActive
-      ? "bg-sky-400 animate-synced-pulse"
+      ? "bg-cyan-400 animate-synced-pulse"
       : hasPartialCoverage
         ? "bg-amber-400/90"
-        : "bg-gray-500";
+        : "bg-[#8c6b4d]";
+
+  const filterOptions: Array<{ id: DepositOutcomeFilter; label: string; count: number }> = [
+    { id: "all", label: "All", count: outcomeSummary.total },
+    { id: "won", label: "Won", count: outcomeSummary.won },
+    { id: "lost", label: "Lost", count: outcomeSummary.lost },
+    { id: "pending", label: "Pending", count: outcomeSummary.pending },
+  ];
 
   return (
     <UiPanel
       tone="default"
       padding="md"
-      className="shadow-[inset_0_1px_0_rgba(255,255,255,0.04),0_0_20px_rgba(139,92,246,0.06)] px-4 py-2.5"
+      className={`${uiTokens.shadow.panelInset} border-[#454a54]/60 bg-[#17191e]/96 px-4 py-3.5`}
     >
-      <div className="flex items-center justify-between mb-2">
-        <h2 className="text-sm font-bold text-white flex items-center gap-2 uppercase tracking-wider">
-          <div className="w-1 h-4 bg-sky-500 rounded-sm shadow-[0_0_10px_rgba(14,165,233,0.4)]" />
-          My Deposits
-        </h2>
-        <div className="flex items-center gap-3">
-          {deposits !== null && (
-            <div className="flex flex-col items-end gap-0.5">
-              <span
-                role="status"
-                aria-live="polite"
-                aria-busy={statusActive}
-                className={`inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider ${statusClassName}`}
-              >
-                <span aria-hidden="true" className={`h-1.5 w-1.5 rounded-full ${statusDotClassName}`} />
-                {statusLabel}
-              </span>
-              {freshnessLabel && (
-                <span className="text-[9px] font-semibold uppercase tracking-wider text-gray-400">
-                  {freshnessLabel}
+      <SubPanelHeader
+        title="My Deposits"
+        subtitle="Indexed epoch bets, tile selections, winning blocks, and verified payouts."
+        actions={
+          <>
+            {deposits !== null && (
+              <div className="flex flex-col items-start gap-0.5 sm:items-end">
+                <span
+                  role="status"
+                  aria-live="polite"
+                  aria-busy={statusActive}
+                  className={`inline-flex items-center gap-1.5 text-xs font-semibold ${statusClassName}`}
+                >
+                  <span aria-hidden="true" className={`h-1.5 w-1.5 rounded-full ${statusDotClassName}`} />
+                  {statusLabel}
                 </span>
-              )}
-            </div>
-          )}
-          {deposits && deposits.length > 0 && (
-            <span className="text-[11px] font-bold text-gray-500 uppercase tracking-wider">
-              Indexed total: <span className="text-sky-400">{totalDeposited.toFixed(2)} LINEA</span>
-              <span className="text-gray-400 ml-1.5">({deposits.length} indexed tx)</span>
-            </span>
-          )}
-          <UiButton
-            onClick={onRefreshDeposits}
-            disabled={depositsLoading}
-            variant="ghost"
-            size="xs"
-            className="h-11 w-11 p-0 text-gray-500 hover:text-sky-300 hover:border-sky-500/20 hover:bg-sky-500/6 active:scale-95"
-            title="Refresh"
-            aria-label="Refresh deposits"
-          >
-            <svg className={`w-3.5 h-3.5 ${depositsLoading ? "animate-spin" : ""}`} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-              <path strokeLinecap="round" strokeLinejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
-            </svg>
-          </UiButton>
+                {freshnessLabel && (
+                  <span className="text-xs text-[#b4a390]">
+                    {freshnessLabel}
+                  </span>
+                )}
+              </div>
+            )}
+            <UiButton
+              onClick={onRefreshDeposits}
+              disabled={depositsLoading}
+              variant="ghost"
+              size="sm"
+              className="min-h-11 min-w-11 px-2.5 text-[#dfd4c3] hover:border-amber-300/45 hover:bg-[#232730] hover:text-[#f3ece1] sm:min-h-9"
+              title="Refresh"
+              aria-label="Refresh deposits"
+            >
+              <svg aria-hidden="true" className={`h-4 w-4 ${depositsLoading ? "animate-spin" : ""}`} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                <path strokeLinecap="round" strokeLinejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+              </svg>
+            </UiButton>
+          </>
+        }
+      />
+
+      <div className="mb-3 grid grid-cols-2 gap-2.5 rounded-xl border border-[#454a54]/55 bg-[#1b1e25]/95 px-3.5 py-2.5 sm:grid-cols-4">
+        <div>
+          <div className="text-xs font-semibold text-[#cbbda9]">Indexed total</div>
+          <div className="lore-nums mt-0.5 text-sm font-bold tabular-nums text-emerald-300 sm:text-base">
+            {isBeforeInitialLoad ? (
+              <span className="text-[#cbbda9]">—</span>
+            ) : (
+              <>
+                {formatGroupedNumber(totalDeposited, 2)}{" "}
+                <span className="text-xs font-semibold text-[#b4a390]">LINEA</span>
+              </>
+            )}
+          </div>
+        </div>
+        <div>
+          <div className="text-xs font-semibold text-[#cbbda9]">Transactions</div>
+          <div className="lore-nums mt-0.5 text-sm font-bold tabular-nums text-[#f3ece1] sm:text-base">
+            {isBeforeInitialLoad ? (
+              <span className="text-[#cbbda9]">—</span>
+            ) : (
+              `${deposits.length.toLocaleString("en-US")} indexed tx`
+            )}
+          </div>
+        </div>
+        <div>
+          <div className="text-xs font-semibold text-[#cbbda9]">Win / Loss</div>
+          <div className="lore-nums mt-0.5 text-sm font-bold tabular-nums text-[#f3ece1] sm:text-base">
+            {isBeforeInitialLoad ? (
+              <span className="text-[#cbbda9]">—</span>
+            ) : (
+              <>
+                <span className="text-emerald-300">{outcomeSummary.won} won</span>
+                <span className="mx-1 text-[#7e756b]">·</span>
+                <span className="text-rose-200/90">{outcomeSummary.lost} lost</span>
+                {outcomeSummary.resolved > 0 && (
+                  <span className="ml-1.5 text-xs font-semibold text-[#b4a390]">
+                    ({outcomeSummary.winRatePct}%)
+                  </span>
+                )}
+              </>
+            )}
+          </div>
+        </div>
+        <div>
+          <div className="text-xs font-semibold text-[#cbbda9]">Winning bets</div>
+          <div className="lore-nums mt-0.5 text-sm font-bold tabular-nums text-amber-200 sm:text-base">
+            {isBeforeInitialLoad ? (
+              <span className="text-[#cbbda9]">—</span>
+            ) : (
+              outcomeSummary.won.toLocaleString("en-US")
+            )}
+          </div>
         </div>
       </div>
 
       {depositsError && deposits === null ? (
-        <div className="flex flex-col items-center justify-center py-4 gap-2">
-          <svg className="h-5 w-5 text-amber-400/70" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
+        <div role="alert" className="flex flex-col items-center justify-center gap-2 rounded-xl border border-amber-400/35 bg-[#1f2229]/95 px-4 py-5 text-center">
+          <svg aria-hidden="true" className="h-5 w-5 text-amber-300" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
             <path strokeLinecap="round" strokeLinejoin="round" d="M12 9v3.75m-9.303 3.376c-.866 1.5.217 3.374 1.948 3.374h14.71c1.73 0 2.813-1.874 1.948-3.374L13.949 3.378c-.866-1.5-3.032-1.5-3.898 0L2.697 16.126zM12 15.75h.007v.008H12v-.008z" />
           </svg>
-          <span className="text-[11px] text-amber-400/90">Unable to load deposit history</span>
-          <span className="text-[10px] text-gray-400">Please try refreshing in a moment. If the issue persists, the server may need attention.</span>
+          <span className="text-[13px] font-semibold text-amber-200">Unable to load deposit history</span>
+          <span className="text-xs text-[#cbbda9]">
+            Please try refreshing in a moment. If the issue persists, the server may need attention.
+          </span>
+          <UiButton
+            onClick={onRefreshDeposits}
+            disabled={depositsLoading}
+            variant="warning"
+            size="sm"
+            className="mt-1 min-h-11 min-w-11 px-3.5 sm:min-h-9"
+          >
+            Retry
+          </UiButton>
+        </div>
+      ) : !hasWallet ? (
+        <div className="flex flex-col items-center justify-center gap-2.5 rounded-xl border border-[#454a54]/55 bg-[#1b1e25]/92 px-4 py-5 text-center">
+          <span className="text-[13px] font-medium text-[#dfd4c3]">
+            Connect your wallet to track personal deposits, win rate, and payouts.
+          </span>
+          <span className="text-xs text-[#b4a390]">
+            Chain History, Jackpots, and Achievements remain viewable across the tabs above.
+          </span>
+          <UiButton
+            onClick={() => requestWalletLogin()}
+            variant="primary"
+            size="sm"
+            className="min-h-11 min-w-11 px-5 sm:min-h-9"
+          >
+            Connect wallet
+          </UiButton>
         </div>
       ) : deposits === null && !depositsLoading ? (
-        <div className="flex flex-col items-center justify-center py-3 gap-2">
-          <span className="text-[12px] text-gray-300">Loads indexed deposit history; coverage may be partial.</span>
+        <div className="flex flex-col items-center justify-center gap-2.5 rounded-xl border border-[#454a54]/55 bg-[#1b1e25]/92 px-4 py-5 text-center">
+          <span className="text-[13px] text-[#dfd4c3]">Loads indexed deposit history; coverage may be partial.</span>
           <UiButton
             onClick={onLoadDeposits}
             disabled={depositsLoading}
-            variant="sky"
+            variant="secondary"
             size="sm"
-            uppercase
-            className="min-h-11"
+            className="min-h-11 min-w-11 px-5 sm:min-h-9"
           >
             {depositsLoading ? <LoreText items={loadingQuotes} /> : "Load History"}
           </UiButton>
         </div>
       ) : deposits === null && depositsLoading ? (
-        <div role="status" aria-live="polite" aria-busy="true" className="space-y-1.5 py-2">
-          <div className="flex items-center gap-2 mb-3">
-            <div aria-hidden="true" className="w-1.5 h-1.5 rounded-full bg-sky-400 animate-synced-pulse" />
-            <span className="text-[11px] font-bold text-gray-500 uppercase tracking-wider"><LoreText items={loadingQuotes} /></span>
+        <div role="status" aria-live="polite" aria-busy="true" className="space-y-2 py-2">
+          <div className="mb-2 flex items-center gap-2">
+            <div aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-amber-400 animate-synced-pulse" />
+            <span className="text-xs font-semibold text-[#cbbda9]">
+              <LoreText items={loadingQuotes} />
+            </span>
           </div>
           {Array.from({ length: 4 }, (_, i) => (
-            <div key={i} className="flex items-center gap-3 rounded-md bg-white/2 px-3 py-2.5" style={{ animationDelay: `${i * 0.08}s` }}>
-              <div className="h-4 w-12 animate-pulse rounded bg-white/6" />
-              <div className="flex gap-1">
-                <div className="h-6 w-6 animate-pulse rounded bg-violet-500/10" />
-                <div className="h-6 w-6 animate-pulse rounded bg-violet-500/10" />
+            <div key={i} className="flex items-center gap-3 rounded-lg border border-[#454a54]/45 bg-[#1b1e25]/90 px-3 py-2.5">
+              <UiSkeleton className="h-4 w-12" />
+              <div className="flex gap-1.5">
+                <UiSkeleton className="h-6 w-6" />
+                <UiSkeleton className="h-6 w-6" />
               </div>
-              <div className="ml-auto h-4 w-16 animate-pulse rounded bg-white/6" />
-              <div className="h-4 w-14 animate-pulse rounded bg-white/4" />
+              <UiSkeleton className="ml-auto h-4 w-20" />
+              <UiSkeleton className="h-4 w-16" />
             </div>
           ))}
         </div>
       ) : deposits && deposits.length === 0 ? (
-        <div className="text-center py-4 flex flex-col items-center gap-2">
+        <div className="flex flex-col items-center gap-2.5 py-5 text-center">
           {depositsError && (
-            <div role="alert" className="rounded-md border border-amber-400/20 bg-amber-500/8 px-3 py-2 text-[10px] text-amber-200">
-              Refresh failed. Showing the last checked partial deposit history.
+            <div
+              role="alert"
+              className="flex w-full flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-400/35 bg-[#241c13]/95 px-3 py-2 text-left text-xs text-amber-200"
+            >
+              <span>Refresh failed. Showing the last checked partial deposit history.</span>
+              <UiButton
+                onClick={onRefreshDeposits}
+                disabled={depositsLoading}
+                variant="warning"
+                size="xs"
+                className="min-h-11 min-w-11 px-3 sm:min-h-9"
+              >
+                Retry
+              </UiButton>
             </div>
           )}
           {hasPartialCoverage ? (
             <>
-              <span role="status" className="text-[11px] text-amber-200">No indexed deposits through block {indexedThroughBlock ?? "unknown"}.</span>
-              <span className="text-[10px] text-gray-400">This is a partial indexed history. Newer or unavailable records may not be included; use <strong className="text-sky-400/90">Refresh</strong> to check again.</span>
+              <span role="status" className="text-[13px] font-medium text-amber-200">
+                No indexed deposits through block {indexedThroughBlock ?? "unknown"}.
+              </span>
+              <span className="text-xs text-[#cbbda9]">
+                This is a partial indexed history. Newer or unavailable records may not be included; use{" "}
+                <strong className="text-amber-200">Refresh</strong> to check again.
+              </span>
             </>
           ) : (
             <>
-              <span className="text-[11px] text-gray-400 italic"><LoreText items={emptyStates.analytics} /></span>
-              <span className="text-[10px] text-gray-400">If you&apos;ve already placed bets, use <strong className="text-sky-400/90">Refresh</strong> above to load history.</span>
+              <span className="text-[13px] italic text-[#cbbda9]">
+                <LoreText items={emptyStates.analytics} />
+              </span>
+              <span className="text-xs text-[#b4a390]">
+                If you&apos;ve already placed bets, use <strong className="text-amber-200">Refresh</strong> above to load history.
+              </span>
             </>
           )}
         </div>
       ) : (
         <>
           {hasPartialCoverage && (
-            <div role="status" className="mb-2 rounded-md border border-amber-400/20 bg-amber-500/8 px-3 py-2 text-[10px] text-amber-200">
+            <div role="status" className="mb-2 rounded-lg border border-amber-400/30 bg-[#231d15]/92 px-3 py-2 text-xs text-amber-200">
               Showing partial indexed history through block {indexedThroughBlock ?? "unknown"}.
             </div>
           )}
           {depositsError && (
-            <div role="alert" className="mb-2 rounded-md border border-amber-400/20 bg-amber-500/8 px-3 py-2 text-[10px] text-amber-200">
-              Refresh failed. Showing the last checked partial deposit history.
+            <div
+              role="alert"
+              className="mb-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-400/35 bg-[#241c13]/95 px-3 py-2 text-xs text-amber-200"
+            >
+              <span>Refresh failed. Showing the last checked partial deposit history.</span>
+              <UiButton
+                onClick={onRefreshDeposits}
+                disabled={depositsLoading}
+                variant="warning"
+                size="xs"
+                className="min-h-11 min-w-11 px-3 sm:min-h-9"
+              >
+                Retry
+              </UiButton>
             </div>
           )}
-          <UiTable aria-label="Deposit history" tone="sky" maxHeightClass="max-h-[260px]">
-            <table className="w-full text-left">
-              <UiTableHead>
-                <tr>
-                  <th className="px-3 py-2 w-[70px]">Epoch</th>
-                  <th className="px-3 py-2">Tiles</th>
-                  <th className="px-3 py-2 text-right w-[110px]">Amount</th>
-                  <th className="px-3 py-2 text-right w-[90px]">Tx</th>
-                </tr>
-              </UiTableHead>
-              <UiTableBody>
-                {visibleRows.map((row, index) => {
-                  const hasJackpotBadge = row.wonDailyJackpot || row.wonWeeklyJackpot;
-                  const isDualJackpot = row.wonDailyJackpot && row.wonWeeklyJackpot;
-                  return (
-                    <UiTableRow key={row.key} index={index} isNew={row.isNew}>
-                      <td className="px-3 py-2 whitespace-nowrap">
-                        <span className="font-mono text-sm font-semibold text-white">#{row.epoch}</span>
-                      </td>
-                      <td className="px-3 py-2">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          {row.sortedTileIds.map((tileId, tileIndex) => {
-                            const isWinner = row.winningTile !== null && tileId === row.winningTile;
-                            const winnerClass = row.wonDailyJackpot && row.wonWeeklyJackpot
-                              ? "bg-linear-to-br from-amber-500/25 to-fuchsia-500/20 text-fuchsia-200 border-fuchsia-400/45 shadow-[0_0_10px_rgba(217,70,239,0.24)]"
-                              : row.wonDailyJackpot
-                                ? "bg-amber-500/20 text-amber-300 border-amber-400/45 shadow-[0_0_8px_rgba(245,158,11,0.28)]"
-                                : row.wonWeeklyJackpot
-                                  ? "bg-sky-500/18 text-sky-300 border-sky-400/45 shadow-[0_0_8px_rgba(56,189,248,0.24)]"
-                                  : "bg-amber-500/20 text-amber-400 border-amber-500/40 shadow-[0_0_6px_rgba(245,158,11,0.3)]";
-                            return (
-                              <span
-                                key={`${tileId}-${tileIndex}`}
-                                className={`inline-flex items-center justify-center w-7 h-7 rounded text-xs font-bold border ${
-                                  isWinner
-                                    ? winnerClass
-                                    : "bg-violet-500/10 text-violet-400 border-violet-500/20"
-                                }`}
-                              >
-                                {tileId}
-                              </span>
-                            );
-                          })}
-                          {hasJackpotBadge && (
-                            <span
-                              className={`ml-1 inline-flex items-center rounded-full border px-2 py-1 text-[10px] font-black uppercase leading-none tracking-[0.16em] whitespace-nowrap ${
-                                isDualJackpot
-                                  ? "border-fuchsia-400/30 bg-linear-to-r from-amber-500/12 to-fuchsia-500/12 text-fuchsia-300"
-                                  : row.wonDailyJackpot
-                                    ? "border-amber-400/30 bg-amber-500/10 text-amber-300"
-                                    : "border-sky-400/30 bg-sky-500/10 text-sky-300"
-                              }`}
+
+          {deposits && deposits.length > 0 && (
+            <div className="mb-2.5 flex flex-wrap items-center gap-1.5" role="group" aria-label="Filter deposits by round outcome">
+              {filterOptions.map((option) => {
+                const active = outcomeFilter === option.id;
+                return (
+                  <button
+                    key={option.id}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => setOutcomeFilter(option.id)}
+                    className={`inline-flex min-h-11 min-w-11 items-center gap-1.5 rounded-lg border px-3 text-[13px] font-semibold transition-colors duration-150 sm:min-h-9 ${uiTokens.focusRing} ${
+                      active
+                        ? "border-amber-400/55 bg-[#29231c] text-amber-200 shadow-[inset_0_1px_0_rgba(251,191,36,0.18)]"
+                        : "border-[#454a54]/60 bg-[#1c1f26] text-[#cbbda9] hover:border-[#8c6b4d]/60 hover:bg-[#242831] hover:text-[#f3ece1]"
+                    }`}
+                  >
+                    <span>{option.label}</span>
+                    <span
+                      className={`lore-nums tabular-nums rounded px-1.5 py-0.5 text-xs font-bold leading-none ${
+                        active ? "bg-amber-400/22 text-amber-100" : "bg-[#f3ece1]/10 text-[#dfd4c3]"
+                      }`}
+                    >
+                      {option.count}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          {visibleRows.length === 0 ? (
+            <div className="rounded-xl border border-[#454a54]/55 bg-[#1b1e25]/92 px-4 py-6 text-center text-[13px] text-[#cbbda9]">
+              No {outcomeFilter === "won" ? "winning" : outcomeFilter === "lost" ? "missed" : "pending"} deposits in the loaded history.
+            </div>
+          ) : (
+            <UiTable aria-label="Deposit history" tone="violet" maxHeightClass="max-h-[360px]" className="border-[#454a54]/60 bg-[#15181e]">
+              <table className="w-full text-left">
+                <UiTableHead className="border-[#454a54]/60 bg-[#20242c]">
+                  <tr>
+                    <th className="w-[80px] px-3 py-2.5">Round</th>
+                    <th className="px-3 py-2.5">Your Blocks</th>
+                    <th className="px-3 py-2.5">Winning Block / Result</th>
+                    <th className="w-[125px] px-3 py-2.5 text-right">Staked</th>
+                    <th className="w-[110px] px-3 py-2.5 text-right">Tx</th>
+                  </tr>
+                </UiTableHead>
+                <UiTableBody className="divide-[#454a54]/35">
+                  {visibleRows.map((row, index) => {
+                    const hasJackpotBadge = row.wonDailyJackpot || row.wonWeeklyJackpot;
+                    const isDualJackpot = row.wonDailyJackpot && row.wonWeeklyJackpot;
+                    return (
+                      <UiTableRow
+                        key={row.key}
+                        index={index}
+                        isNew={row.isNew}
+                        className={index % 2 === 0 ? "bg-[#191c23]" : "bg-[#15181e]"}
+                      >
+                        <td className="lore-nums whitespace-nowrap px-3 py-2.5">
+                          <span className="lore-nums text-sm font-semibold tabular-nums text-[#f3ece1]">#{row.epoch}</span>
+                        </td>
+                        <td className="px-3 py-2.5">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {row.sortedTileIds.map((tileId, tileIndex) => {
+                              const isWinner = row.isResolved && row.winningTile !== null && tileId === row.winningTile;
+                              const winnerClass = isDualJackpot
+                                ? "border-violet-400/65 bg-violet-500/22 text-violet-100 shadow-[0_0_10px_rgba(139,92,246,0.3)]"
+                                : row.wonDailyJackpot
+                                  ? "border-amber-400/65 bg-amber-500/22 text-amber-100 shadow-[0_0_10px_rgba(245,158,11,0.3)]"
+                                  : row.wonWeeklyJackpot
+                                    ? "border-fuchsia-400/65 bg-fuchsia-500/22 text-fuchsia-100 shadow-[0_0_10px_rgba(217,70,239,0.28)]"
+                                    : "border-emerald-400/65 bg-emerald-500/20 text-emerald-100 shadow-[0_0_10px_rgba(16,185,129,0.28)]";
+                              const missedClass = "border-rose-400/25 bg-[#1f1719] text-[#a99e92]";
+                              const pendingClass = "border-cyan-400/35 bg-[#162128] text-cyan-100";
+                              const tileTitle = isWinner
+                                ? `Tile #${tileId} — Winning block!`
+                                : row.isResolved
+                                  ? `Tile #${tileId} — Did not hit`
+                                  : `Tile #${tileId} — Round in progress`;
+                              return (
+                                <span
+                                  key={`${tileId}-${tileIndex}`}
+                                  title={tileTitle}
+                                  className={`lore-nums inline-flex h-7 min-w-7 items-center justify-center gap-0.5 rounded border px-1.5 text-xs font-bold tabular-nums ${
+                                    isWinner ? winnerClass : row.isResolved ? missedClass : pendingClass
+                                  }`}
+                                >
+                                  {isWinner && (
+                                    <svg aria-hidden="true" className="h-3 w-3 shrink-0 text-amber-300" viewBox="0 0 20 20" fill="currentColor">
+                                      <path d="M9.049 2.927c.3-.921 1.603-.921 1.902 0l1.07 3.292a1 1 0 00.95.69h3.462c.969 0 1.371 1.24.588 1.81l-2.8 2.034a1 1 0 00-.364 1.118l1.07 3.292c.3.921-.755 1.688-1.54 1.118l-2.8-2.034a1 1 0 00-1.175 0l-2.8 2.034c-.784.57-1.838-.197-1.539-1.118l1.07-3.292a1 1 0 00-.364-1.118L2.98 8.72c-.783-.57-.38-1.81.588-1.81h3.461a1 1 0 00.951-.69l1.07-3.292z" />
+                                    </svg>
+                                  )}
+                                  {tileId}
+                                </span>
+                              );
+                            })}
+                          </div>
+                        </td>
+                        <td className="px-3 py-2.5">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {row.outcome === "won" && row.winningTile !== null ? (
+                              <>
+                                <span className="lore-nums inline-flex items-center rounded border border-emerald-400/45 bg-emerald-500/15 px-2 py-0.5 text-xs font-bold tabular-nums text-emerald-200">
+                                  Tile #{row.winningTile}
+                                </span>
+                                <UiBadge tone="emerald" size="xs" pill uppercase>
+                                  Won
+                                </UiBadge>
+                                {hasJackpotBadge && (
+                                  <UiBadge
+                                    tone={isDualJackpot ? "violet" : row.wonDailyJackpot ? "amber" : "fuchsia"}
+                                    size="xs"
+                                    pill
+                                    uppercase
+                                  >
+                                    {isDualJackpot ? "S+G" : row.wonDailyJackpot ? "Surge" : "Grand"}
+                                  </UiBadge>
+                                )}
+                                {typeof row.reward === "number" && row.reward > 0 && (
+                                  <UiBadge tone="emerald" size="xs" pill uppercase className="lore-nums tabular-nums">
+                                    +{formatGroupedNumber(row.reward, 2)} LINEA
+                                  </UiBadge>
+                                )}
+                              </>
+                            ) : row.outcome === "lost" && row.winningTile !== null ? (
+                              <>
+                                <span className="lore-nums inline-flex items-center rounded border border-[#454a54]/60 bg-[#20242c] px-2 py-0.5 text-xs font-semibold tabular-nums text-[#dfd4c3]">
+                                  Tile #{row.winningTile}
+                                </span>
+                                <span className="inline-flex items-center rounded-full border border-rose-400/30 bg-rose-500/10 px-2 py-0.5 text-xs font-semibold uppercase tracking-[0.04em] text-rose-200/90">
+                                  Missed
+                                </span>
+                              </>
+                            ) : (
+                              <>
+                                <UiBadge tone="sky" size="xs" pill uppercase dot pulseDot>
+                                  Pending
+                                </UiBadge>
+                                <span className="text-xs text-[#9fb2c2]">Live round</span>
+                              </>
+                            )}
+                          </div>
+                        </td>
+                        <td className="whitespace-nowrap px-3 py-2.5 text-right">
+                          <span className="lore-nums text-sm font-bold tabular-nums text-emerald-300">
+                            {row.amountFormatted}
+                          </span>
+                          <span className="ml-1 text-xs text-[#b4a390]">LINEA</span>
+                        </td>
+                        <td className="whitespace-nowrap px-3 py-2.5 text-right">
+                          {row.txUrl ? (
+                            <a
+                              href={row.txUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              aria-label={`Open deposit transaction ${row.txHash.slice(0, 6)}...${row.txHash.slice(-4)} on Lineascan`}
+                              title="Open deposit transaction on Lineascan"
+                              className={`lore-nums inline-flex items-center rounded px-1.5 py-0.5 text-xs tabular-nums text-amber-200 transition-colors hover:text-amber-100 ${uiTokens.focusRing}`}
                             >
-                              {isDualJackpot ? "S+G" : row.wonDailyJackpot ? "Surge (2h)" : "Grand (72h)"}
-                            </span>
+                              {row.txHash.slice(0, 6)}...{row.txHash.slice(-4)}
+                            </a>
+                          ) : (
+                            <span className="text-[#b4a390]">-</span>
                           )}
-                          {/* Regular win badge (non-jackpot) */}
-                          {row.userWon && !hasJackpotBadge && (
-                            <span className="ml-1 inline-flex items-center rounded-full border border-emerald-400/25 bg-emerald-500/10 px-2 py-1 text-[10px] font-black uppercase leading-none tracking-[0.14em] whitespace-nowrap text-emerald-300">
-                              Win
-                            </span>
-                          )}
-                          {/* Reward amount for any win */}
-                          {row.userWon && typeof row.reward === "number" && row.reward > 0 && (
-                            <span className="inline-flex items-center rounded-full border border-emerald-400/25 bg-emerald-500/10 px-2 py-1 text-[10px] font-black uppercase leading-none tracking-[0.12em] whitespace-nowrap text-emerald-300">
-                              +{row.reward.toFixed(2)} LINEA
-                            </span>
-                          )}
-                        </div>
-                      </td>
-                      <td className="px-3 py-2 text-right whitespace-nowrap">
-                        <span className="font-bold text-sky-400 font-mono text-sm">{row.amount}</span>
-                        <span className="text-xs text-gray-400 ml-0.5">LINEA</span>
-                      </td>
-                      <td className="px-3 py-2 text-right whitespace-nowrap">
-                        {row.txUrl ? (
-                          <a
-                            href={row.txUrl}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            aria-label={`Open deposit transaction ${row.txHash.slice(0, 6)}...${row.txHash.slice(-4)} on Lineascan`}
-                            title="Open deposit transaction on Lineascan"
-                            className="text-xs font-mono text-violet-400/60 hover:text-violet-400 transition-colors"
-                          >
-                            {row.txHash.slice(0, 6)}...{row.txHash.slice(-4)}
-                          </a>
-                        ) : (
-                          <span className="text-gray-400">-</span>
-                        )}
-                      </td>
-                    </UiTableRow>
-                  );
-                })}
-              </UiTableBody>
-            </table>
-          </UiTable>
-          {hasMore && deposits && (
+                        </td>
+                      </UiTableRow>
+                    );
+                  })}
+                </UiTableBody>
+              </table>
+            </UiTable>
+          )}
+          {outcomeFilter === "all" && hasMore && deposits && (
             <UiButton
               onClick={showMore}
               variant="ghost"
-              size="xs"
+              size="sm"
               fullWidth
-              uppercase
-              className="mt-2 text-gray-400 hover:text-gray-300"
+              className="mt-2.5 min-h-11 min-w-11 text-[#dfd4c3] hover:text-[#f3ece1] sm:min-h-9"
             >
-              Show more ({deposits.length - visibleCount} remaining)
+              Show more ({(deposits.length - visibleCount).toLocaleString("en-US")} remaining)
             </UiButton>
           )}
         </>

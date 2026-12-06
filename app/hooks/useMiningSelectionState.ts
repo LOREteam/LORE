@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { normalizeTiles } from "./useMining.shared";
 
 interface UseMiningSelectionStateOptions {
@@ -34,6 +34,8 @@ export function useMiningSelectionState({
     clearTimeout(scheduleRefetchTimerRef.current);
     scheduleRefetchTimerRef.current = null;
   }, []);
+
+  useEffect(() => clearScheduledRefetch, [clearScheduledRefetch]);
 
   const finalizeMineSuccess = useCallback(() => {
     setSelectedTiles([]);

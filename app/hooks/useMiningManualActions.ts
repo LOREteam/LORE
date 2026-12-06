@@ -134,6 +134,8 @@ interface UseMiningManualActionsOptions {
   setIsPending: (value: boolean) => void;
   setSelectedTiles: (tiles: number[]) => void;
   setSelectedTilesEpoch: (epoch: string | null) => void;
+  onLifecycleStart?: () => void;
+  onLifecycleFinish?: (result: MineAttemptResult | false) => void;
 }
 
 export function useMiningManualActions({
@@ -149,6 +151,8 @@ export function useMiningManualActions({
   setIsPending,
   setSelectedTiles,
   setSelectedTilesEpoch,
+  onLifecycleStart,
+  onLifecycleFinish,
 }: UseMiningManualActionsOptions) {
   const manualMineInFlightRef = useRef(false);
 
@@ -159,23 +163,34 @@ export function useMiningManualActions({
       betAmountStr: string,
       actorAddress: string,
       expectedEpoch: bigint,
-    ) =>
-      runManualMineAttempt({
-        actorAddress,
-        betAmountStr,
-        ensureAllowance,
-        expectedEpoch,
-        finalizeMineSuccess,
-        getBumpedFees,
-        normalizedTiles,
-        placeBetsPreferSilent,
-        prepareBetConfirmation,
-        source,
-      }),
+    ) => {
+      onLifecycleStart?.();
+      try {
+        const result = await runManualMineAttempt({
+          actorAddress,
+          betAmountStr,
+          ensureAllowance,
+          expectedEpoch,
+          finalizeMineSuccess,
+          getBumpedFees,
+          normalizedTiles,
+          placeBetsPreferSilent,
+          prepareBetConfirmation,
+          source,
+        });
+        onLifecycleFinish?.(result);
+        return result;
+      } catch (err) {
+        onLifecycleFinish?.(false);
+        throw err;
+      }
+    },
     [
       ensureAllowance,
       finalizeMineSuccess,
       getBumpedFees,
+      onLifecycleFinish,
+      onLifecycleStart,
       placeBetsPreferSilent,
       prepareBetConfirmation,
     ],

@@ -13,7 +13,6 @@ const CHAT_COOKIE = "lore_chat_session";
 const SHARED_SECRET = "s".repeat(48);
 const PERSISTENCE_PROBE = process.env.ADMIN_SESSION_TEST_MODE === "persistence-probe";
 const ROUTE_AUTH_FAULT_PROBE = process.env.ADMIN_SESSION_TEST_MODE === "route-auth-fault-probe";
-const OWNER_NORMALIZATION_PROBE = process.env.ADMIN_SESSION_TEST_MODE === "owner-normalization-probe";
 const REFRESH_STORE_FAULT_PROBE = process.env.ADMIN_SESSION_TEST_MODE === "refresh-store-fault-probe";
 const testRunDir = PERSISTENCE_PROBE
   ? null
@@ -38,8 +37,8 @@ if (ROUTE_AUTH_FAULT_PROBE) {
     await runRouteAuthorizationFaultProbe();
   } finally {
     try {
-      const faultDbModule = await import("../server/db.ts");
-      faultDbModule.db.close();
+      const faultDbModule = await import("../server/db");
+      (faultDbModule.default ?? faultDbModule).db.close();
     } catch {
       // The fault may occur before storage is imported.
     }
@@ -54,28 +53,13 @@ if (ROUTE_AUTH_FAULT_PROBE) {
   process.exit(0);
 }
 
-if (OWNER_NORMALIZATION_PROBE) {
-  try {
-    await runOwnerNormalizationProbe();
-  } finally {
-    try {
-      const ownerDbModule = await import("../server/db.ts");
-      ownerDbModule.db.close();
-    } catch {
-      // The probe may fail before storage is imported.
-    }
-    if (testRunDir) rmSync(testRunDir, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
-  }
-  process.exit(0);
-}
-
 if (REFRESH_STORE_FAULT_PROBE) {
   try {
     await runRefreshStoreFaultProbe();
   } finally {
     try {
-      const refreshDbModule = await import("../server/db.ts");
-      refreshDbModule.db.close();
+      const refreshDbModule = await import("../server/db");
+      (refreshDbModule.default ?? refreshDbModule).db.close();
     } catch {
       // The probe may fail before storage is imported.
     }
@@ -89,7 +73,8 @@ const chatAuthModule = await import("../app/lib/chatAuth.ts");
 const adminSessionModule = await import("../app/api/_lib/adminSession.ts");
 const chatSessionModule = await import("../app/api/_lib/chatSession.ts");
 const diagnosticsAuthModule = await import("../app/api/health/_lib/diagnosticsAuth.ts");
-const dbModule = await import("../server/db.ts");
+const rawDbModule = await import("../server/db");
+const dbModule = rawDbModule.default ?? rawDbModule;
 
 const adminAuth = adminAuthModule.default ?? adminAuthModule;
 const chatAuth = chatAuthModule.default ?? chatAuthModule;
@@ -249,50 +234,6 @@ async function runRouteAuthorizationFaultProbe() {
   );
 }
 
-async function runOwnerNormalizationProbe() {
-  process.env.NODE_ENV = "development";
-  process.env.WEB_REPLICA_COUNT = "1";
-  process.env.ALLOW_WEAK_RATE_LIMIT_IDENTITY = "1";
-
-  const { mock } = await import("node:test");
-  let ownerReads = 0;
-  mock.module(new URL("../app/api/_lib/dataBridge.ts", import.meta.url).href, {
-    namedExports: {
-      publicClient: {
-        readContract: async () => {
-          ownerReads += 1;
-          return ADMIN_ADDRESS;
-        },
-      },
-    },
-  });
-
-  const { NextRequest } = await import("next/server");
-  const ownerRouteModule = await import("../app/api/admin/check-owner/route.ts");
-  const ownerRoute = ownerRouteModule.default ?? ownerRouteModule;
-  assert.notEqual(
-    ADMIN_ACCOUNT.address,
-    ADMIN_ADDRESS,
-    "owner normalization fixture must use a checksummed mixed-case query address",
-  );
-
-  const ownerResponse = await ownerRoute.GET(new NextRequest(
-    `http://localhost:3000/api/admin/check-owner?address=${encodeURIComponent(ADMIN_ACCOUNT.address)}`,
-    { headers: { "user-agent": "lore-owner-normalization-probe" } },
-  ));
-  assert.equal(ownerResponse.status, 200);
-  assert.equal((await ownerResponse.json()).isOwner, true, "checksummed query and lowercase owner() must compare equal");
-  assert.equal(ownerReads, 1, "valid normalized owner query must make exactly one contract read");
-
-  const invalidResponse = await ownerRoute.GET(new NextRequest(
-    "http://localhost:3000/api/admin/check-owner?address=not-an-address",
-    { headers: { "user-agent": "lore-owner-normalization-invalid-probe" } },
-  ));
-  assert.equal(invalidResponse.status, 400);
-  assert.deepEqual(await invalidResponse.json(), { isOwner: false, error: "Invalid address" });
-  assert.equal(ownerReads, 1, "invalid owner query must fail before any contract read");
-}
-
 async function runRefreshStoreFaultProbe() {
   process.env.NODE_ENV = "development";
   process.env.WEB_REPLICA_COUNT = "1";
@@ -370,35 +311,6 @@ function assertRouteAuthorizationFaultIsCaught() {
     `${result.stdout}\n${result.stderr}`,
     /route authorization fault probe must be rejected by the real boundary assertions/,
     "fault probe must fail specifically at the diagnostics-only admin boundary",
-  );
-}
-
-function assertOwnerNormalizationBehavior() {
-  const result = spawnSync(
-    process.execPath,
-    [
-      "--experimental-test-module-mocks",
-      "--import",
-      "tsx",
-      fileURLToPath(import.meta.url),
-    ],
-    {
-      cwd: process.cwd(),
-      env: {
-        ...process.env,
-        ADMIN_SESSION_TEST_MODE: "owner-normalization-probe",
-      },
-      encoding: "utf8",
-      timeout: 30_000,
-      maxBuffer: 512 * 1024,
-      windowsHide: true,
-    },
-  );
-  assert.equal(result.signal, null, "owner normalization probe must not be killed");
-  assert.equal(
-    result.status,
-    0,
-    `owner normalization route probe failed: ${`${result.stdout}\n${result.stderr}`.trim().slice(0, 500)}`,
   );
 }
 
@@ -850,19 +762,32 @@ delete process.env.UPSTASH_REDIS_REST_TOKEN;
 const diagnosticsSecret = process.env.HEALTH_DIAGNOSTICS_SECRET;
 
 function createAdminRouteRequest(path, options = {}) {
+  const method = (options.method ?? "GET").toUpperCase();
+  const enforcesSameOrigin =
+    path === "/api/admin/auth" || (method !== "GET" && method !== "HEAD");
+  const defaultOrigin = enforcesSameOrigin
+    ? process.env.NODE_ENV === "production"
+      ? "https://playlore.xyz"
+      : "http://localhost:3000"
+    : "https://untrusted-admin-origin.example";
+  const resolvedOrigin = options.origin === undefined ? defaultOrigin : options.origin;
   const headers = new Headers({
-    origin: "https://untrusted-admin-origin.example",
     "user-agent": "lore-admin-session-route-boundary",
     "x-lore-proxy-secret": process.env.TRUST_PROXY_SECRET,
     "x-real-ip": "203.0.113.71",
   });
+  if (resolvedOrigin !== null) {
+    headers.set("origin", resolvedOrigin);
+  }
   if (options.cookie) headers.set("cookie", `${ADMIN_COOKIE}=${options.cookie}`);
   if (options.diagnosticsSecret) {
     headers.set("x-health-diagnostics-secret", options.diagnosticsSecret);
   }
   if (options.body !== undefined) headers.set("content-type", options.contentType ?? "application/json");
-  return new NextRequest(`http://localhost:3000${path}`, {
-    method: options.method ?? "GET",
+  const requestBaseUrl =
+    process.env.NODE_ENV === "production" ? "https://playlore.xyz" : "http://localhost:3000";
+  return new NextRequest(`${requestBaseUrl}${path}`, {
+    method,
     headers,
     ...(options.body === undefined ? {} : { body: options.body }),
   });
@@ -913,7 +838,11 @@ function snapshotProcessArtifacts() {
 }
 
 assert.ok(diagnosticsSecret, "diagnostics secret fixture must be configured");
-assertOwnerNormalizationBehavior();
+assert.equal(
+  existsSync("app/api/admin/check-owner/route.ts"),
+  false,
+  "unused unauthenticated check-owner route must remain removed",
+);
 assertRefreshStoreFaultBehavior();
 await assertAdminRequired(
   await processRoute.GET(createAdminRouteRequest("/api/admin/processes", { diagnosticsSecret })),
@@ -922,6 +851,7 @@ await assertAdminRequired(
 await assertAdminRequired(
   await processRoute.POST(createAdminRouteRequest("/api/admin/processes", {
     method: "POST",
+    origin: "https://untrusted-admin-origin.example",
     diagnosticsSecret,
     // This remains a non-starting target even if an authorization mutant reaches body validation.
     body: JSON.stringify({ target: "__must_not_spawn__" }),
@@ -941,6 +871,35 @@ assert.ok(routeSessionCookie, "route boundary fixture must issue a fresh admin c
 const localProofNonce = "ab".repeat(16);
 const localProofUri = "http://localhost:3000/admin";
 const localProofPayload = await createSignedAdminAuthPayload(localProofNonce, localProofUri);
+
+const crossOriginAuthPost = await authRoute.POST(createAdminRouteRequest("/api/admin/auth", {
+  method: "POST",
+  origin: "https://untrusted-admin-origin.example",
+  body: JSON.stringify(localProofPayload),
+}));
+assert.equal(crossOriginAuthPost.status, 403, "admin auth POST must reject cross-origin Origin without Sec-Fetch-Site");
+assert.deepEqual(await crossOriginAuthPost.json(), { error: "Forbidden cross-origin auth request" });
+assertAdminRouteHeaders(crossOriginAuthPost, "cross-origin admin auth POST");
+
+const crossOriginProcessPost = await processRoute.POST(createAdminRouteRequest("/api/admin/processes", {
+  method: "POST",
+  origin: "https://untrusted-admin-origin.example",
+  cookie: routeSessionCookie.value,
+  body: JSON.stringify({ target: "__must_not_spawn__" }),
+}));
+assert.equal(crossOriginProcessPost.status, 403, "authenticated admin process POST must reject cross-origin Origin without Sec-Fetch-Site");
+assert.deepEqual(await crossOriginProcessPost.json(), { error: "Forbidden cross-origin admin request" });
+assertAdminRouteHeaders(crossOriginProcessPost, "cross-origin admin process POST");
+
+const crossOriginAuthDelete = await authRoute.DELETE(createAdminRouteRequest("/api/admin/auth", {
+  method: "DELETE",
+  origin: "https://untrusted-admin-origin.example",
+  cookie: routeSessionCookie.value,
+}));
+assert.equal(crossOriginAuthDelete.status, 403, "admin logout DELETE must reject cross-origin Origin without Sec-Fetch-Site");
+assert.deepEqual(await crossOriginAuthDelete.json(), { error: "Forbidden cross-origin auth request" });
+assertAdminRouteHeaders(crossOriginAuthDelete, "cross-origin admin logout DELETE");
+
 const localProofResponse = await authRoute.POST(createAdminRouteRequest("/api/admin/auth", {
   method: "POST",
   body: JSON.stringify(localProofPayload),
@@ -1245,11 +1204,22 @@ if (PERSISTENCE_PROBE) {
     dbModule.db.close();
   }
 } else {
+  const repoRoot = fileURLToPath(new URL("..", import.meta.url));
   try {
     await runTests();
   } finally {
+    try {
+      process.chdir(repoRoot);
+    } catch {
+      // ignore cwd restore failure
+    }
+    try {
+      dbModule.db.exec("PRAGMA wal_checkpoint(TRUNCATE);");
+    } catch {
+      // ignore checkpoint failure on closed/faulted DB
+    }
     dbModule.db.close();
-    if (testRunDir) rmSync(testRunDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    if (testRunDir) rmSync(testRunDir, { recursive: true, force: true, maxRetries: 25, retryDelay: 100 });
   }
   console.log("admin-session-security: ok");
 }

@@ -16,20 +16,20 @@ type UiBadgeTone =
 type UiBadgeSize = "xs" | "sm";
 
 const toneClasses: Record<UiBadgeTone, string> = {
-  default: "border-white/12 bg-white/2 text-slate-300",
-  violet: "border-violet-500/30 bg-violet-500/10 text-violet-300",
-  sky: "border-sky-500/30 bg-sky-500/10 text-sky-300",
-  amber: "border-amber-500/30 bg-amber-500/12 text-amber-300",
-  emerald: "border-emerald-500/30 bg-emerald-500/10 text-emerald-300",
-  fuchsia: "border-fuchsia-500/30 bg-fuchsia-500/12 text-fuchsia-300",
-  danger: "border-red-500/30 bg-red-500/10 text-red-300",
-  success: "border-emerald-500/30 bg-emerald-500/10 text-emerald-300",
-  warning: "border-amber-500/30 bg-amber-500/12 text-amber-300",
+  default: "border-[#8c6b4d]/38 bg-[#221b20] text-[#dfd0bc]",
+  violet: "border-violet-400/42 bg-violet-500/18 text-violet-100",
+  sky: "border-cyan-400/40 bg-cyan-500/16 text-cyan-100",
+  amber: "border-amber-400/45 bg-amber-500/18 text-amber-100",
+  emerald: "border-emerald-400/42 bg-emerald-500/16 text-emerald-100",
+  fuchsia: "border-fuchsia-400/40 bg-fuchsia-500/16 text-fuchsia-100",
+  danger: "border-red-500/42 bg-red-500/18 text-red-100",
+  success: "border-emerald-400/42 bg-emerald-500/16 text-emerald-100",
+  warning: "border-amber-400/45 bg-amber-500/18 text-amber-100",
 };
 
 const sizeClasses: Record<UiBadgeSize, string> = {
-  xs: "px-1.5 py-0.5 text-xs",
-  sm: "px-2 py-1 text-[11px]",
+  xs: "px-2 py-0.5 text-xs leading-tight",
+  sm: "px-2.5 py-1 text-[13px] leading-tight",
 };
 
 export interface UiBadgeProps extends React.HTMLAttributes<HTMLSpanElement> {
@@ -55,11 +55,11 @@ export function UiBadge({
   return (
     <span
       className={cn(
-        "inline-flex items-center gap-1 border font-bold",
+        "inline-flex items-center gap-1.5 border font-semibold",
         pill ? "rounded-full" : uiTokens.radius.sm,
         toneClasses[tone],
         sizeClasses[size],
-        uppercase && "uppercase tracking-wider",
+        uppercase && "tracking-[0.04em]",
         className,
       )}
       {...props}

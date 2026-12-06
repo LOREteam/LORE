@@ -2,9 +2,10 @@ import { NextRequest, NextResponse } from "next/server";
 import {
   getBetRowsByEpochs,
   getChatMessages,
-  getEpochMap,
   getMetaNumber,
+  getRecentEpochs,
   insertChatMessage,
+  runChatTransaction,
   setMetaNumber,
 } from "../../../../server/storage";
 import {
@@ -29,6 +30,7 @@ import { sanitizeChatAvatarValue } from "../../../lib/chatAvatar";
 import { normalizeChatAuthAddress } from "../../../lib/chatAuth";
 import { logRouteError } from "../../_lib/routeError";
 import { readBoundedJsonBody } from "../../_lib/boundedJsonBody";
+import { isSameOriginBrowserRequest } from "../../_lib/trustedAuthOrigin";
 
 const MAX_TEXT_LENGTH = 280;
 const MAX_NAME_LENGTH = 20;
@@ -61,10 +63,20 @@ function invalidateCachedChatMessages(cacheKey: string) {
   chatMessagesRouteCache.invalidate(cacheKey);
 }
 
+function compareMessageIdAsc(leftId: string | undefined, rightId: string | undefined) {
+  const left = leftId ?? "";
+  const right = rightId ?? "";
+  if (/^\d+$/.test(left) && /^\d+$/.test(right)) {
+    if (left.length !== right.length) return left.length - right.length;
+    return left < right ? -1 : left > right ? 1 : 0;
+  }
+  return left.localeCompare(right);
+}
+
 function sortChatMessagesAsc<T extends { timestamp: number; id?: string }>(rows: T[]) {
-  return [...rows].sort((a, b) => {
+  return rows.toSorted((a, b) => {
     if (a.timestamp !== b.timestamp) return a.timestamp - b.timestamp;
-    return (a.id ?? "").localeCompare(b.id ?? "");
+    return compareMessageIdAsc(a.id, b.id);
   });
 }
 
@@ -79,6 +91,9 @@ export async function POST(request: NextRequest) {
     windowMs: 60_000,
   });
   if (rateLimited) return applyNoStoreHeaders(rateLimited, { varyCookie: true });
+  if (!isSameOriginBrowserRequest(request)) {
+    return applyNoStoreHeaders(NextResponse.json({ error: "Forbidden cross-origin request" }, { status: 403 }), { varyCookie: true });
+  }
 
   const metric = beginRouteMetric(ROUTE_METRIC_KEY);
   const cacheKey = "latest";
@@ -153,7 +168,7 @@ const CHAT_BOT_ANNOUNCED_EPOCH_META_KEY = "chat:bot:last-announced-epoch:v1";
 
 function syncBotChatAnnouncements() {
   try {
-    const epochs = getEpochMap();
+    const epochs = getRecentEpochs(30);
     const epochKeys = Object.keys(epochs)
       .map((key) => Number.parseInt(key, 10))
       .filter((n) => Number.isSafeInteger(n) && n > 0)
@@ -161,44 +176,51 @@ function syncBotChatAnnouncements() {
     if (epochKeys.length === 0) return;
 
     const latestEpoch = epochKeys[epochKeys.length - 1]!;
-    const storedCursor = getMetaNumber(CHAT_BOT_ANNOUNCED_EPOCH_META_KEY);
-    const alreadyAnnouncedEpoch =
-      storedCursor !== null && Number.isSafeInteger(storedCursor) && storedCursor >= 0
-        ? storedCursor
-        : Math.max(0, latestEpoch - 1);
-
-    if (latestEpoch <= alreadyAnnouncedEpoch) {
-      if (storedCursor === null) {
-        setMetaNumber(CHAT_BOT_ANNOUNCED_EPOCH_META_KEY, latestEpoch);
-      }
+    const initialCursor = getMetaNumber(CHAT_BOT_ANNOUNCED_EPOCH_META_KEY);
+    if (initialCursor !== null && Number.isSafeInteger(initialCursor) && latestEpoch <= initialCursor) {
       return;
     }
 
-    const recentEpochsSlice = epochKeys.slice(-25);
-    const recentEpochsMap: typeof epochs = {};
-    for (const ep of recentEpochsSlice) {
-      const key = String(ep);
-      if (epochs[key]) recentEpochsMap[key] = epochs[key];
-    }
-    const bets = getBetRowsByEpochs(recentEpochsSlice);
-    const { messages, latestEpoch: nextCursor } = evaluateBotEpochAnnouncements({
-      epochs: recentEpochsMap,
-      bets,
-      alreadyAnnouncedEpoch,
-    });
+    runChatTransaction(() => {
+      const storedCursor = getMetaNumber(CHAT_BOT_ANNOUNCED_EPOCH_META_KEY);
+      const alreadyAnnouncedEpoch =
+        storedCursor !== null && Number.isSafeInteger(storedCursor) && storedCursor >= 0
+          ? storedCursor
+          : Math.max(0, latestEpoch - 1);
 
-    for (const item of messages) {
-      insertChatMessage({
-        sender: BOT_SENDER_ADDRESS,
-        senderName: BOT_SENDER_NAME,
-        senderAvatar: null,
-        text: item.text,
-        timestamp: item.timestamp,
+      if (latestEpoch <= alreadyAnnouncedEpoch) {
+        if (storedCursor === null) {
+          setMetaNumber(CHAT_BOT_ANNOUNCED_EPOCH_META_KEY, latestEpoch);
+        }
+        return;
+      }
+
+      const recentEpochsSlice = epochKeys.slice(-25);
+      const recentEpochsMap: typeof epochs = {};
+      for (const ep of recentEpochsSlice) {
+        const key = String(ep);
+        if (epochs[key]) recentEpochsMap[key] = epochs[key];
+      }
+      const bets = getBetRowsByEpochs(recentEpochsSlice);
+      const { messages, latestEpoch: nextCursor } = evaluateBotEpochAnnouncements({
+        epochs: recentEpochsMap,
+        bets,
+        alreadyAnnouncedEpoch,
       });
-    }
-    if (nextCursor > alreadyAnnouncedEpoch) {
-      setMetaNumber(CHAT_BOT_ANNOUNCED_EPOCH_META_KEY, nextCursor);
-    }
+
+      for (const item of messages) {
+        insertChatMessage({
+          sender: BOT_SENDER_ADDRESS,
+          senderName: BOT_SENDER_NAME,
+          senderAvatar: null,
+          text: item.text,
+          timestamp: item.timestamp,
+        });
+      }
+      if (nextCursor > alreadyAnnouncedEpoch) {
+        setMetaNumber(CHAT_BOT_ANNOUNCED_EPOCH_META_KEY, nextCursor);
+      }
+    });
   } catch {
     // Non-critical bot announcement failure must never block chat reads
   }

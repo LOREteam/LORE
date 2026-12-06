@@ -9,7 +9,7 @@ export type LineaNetwork = "mainnet" | "sepolia";
 export const DEFAULT_LINEA_NETWORK: LineaNetwork = "sepolia";
 
 export const DEFAULT_SEPOLIA_CONTRACT_ADDRESS =
-  "0x04ea2a646699ca02dfc87bf3aece1900687b0ee0" as const;
+  "0x935d811157e8d789794f64ec5efcccedef4c2ffb" as const;
 
 export const DEFAULT_SEPOLIA_LINEA_TOKEN_ADDRESS =
   "0xad986c50d411055484d38bf779ba2450a42afd60" as const;
@@ -18,16 +18,18 @@ export const DEFAULT_MAINNET_LINEA_TOKEN_ADDRESS =
   "0x1789e0043623282D5DCc7F213d703C6D8BAfBB04" as const;
 
 export const DEFAULT_MAINNET_EXPECTED_EPOCH_DURATION = 60;
+export const DEFAULT_MAINNET_EXPECTED_EPOCH_BLOCKS = 30;
 
 export const DEFAULT_SEPOLIA_EXPECTED_CURRENT_OWNER_ADDRESS =
-  "0x9dceE0288c503bbccEeb8706B4335C318f496d37" as const;
+  "0x7Aa3CA09E1da8c776085aB62d9A5fa0Df7Ed7D53" as const;
 
 export const DEFAULT_SEPOLIA_EXPECTED_CURRENT_FEE_RECIPIENT_ADDRESS =
   "0x1Ea3AA15B7A4D8b82D9eB94CF58bDC007e4B6cDF" as const;
 
 export const DEFAULT_SEPOLIA_EXPECTED_CURRENT_EPOCH_DURATION = 60;
+export const DEFAULT_SEPOLIA_EXPECTED_CURRENT_EPOCH_BLOCKS = 10;
 
-export const DEFAULT_INDEXER_START_BLOCK = 33_890_447;
+export const DEFAULT_INDEXER_START_BLOCK = 34_069_356;
 
 export const DEFAULT_INDEXER_RECONCILE_INTERVAL_MS = 120_000;
 export const DEFAULT_INDEXER_RECONCILE_MAX_EPOCHS_PER_PASS = 8;
@@ -41,7 +43,10 @@ const LINEA_MAINNET_CHAIN = {
   name: "Linea Mainnet",
   nativeCurrency: { name: "Linea Ether", symbol: "ETH", decimals: 18 },
   rpcUrls: {
-    default: { http: ["https://rpc.linea.build"], webSocket: ["wss://rpc.linea.build"] },
+    default: {
+      http: ["https://rpc.linea.build", "https://linea-rpc.publicnode.com"],
+      webSocket: ["wss://rpc.linea.build"],
+    },
   },
   blockExplorers: {
     default: { name: "Lineascan", url: "https://lineascan.build", apiUrl: "https://api.lineascan.build/api" },
@@ -60,7 +65,7 @@ const LINEA_SEPOLIA_CHAIN = {
   name: "Linea Sepolia Testnet",
   nativeCurrency: { name: "Linea Ether", symbol: "ETH", decimals: 18 },
   rpcUrls: {
-    default: { http: ["https://rpc.sepolia.linea.build"], webSocket: ["wss://rpc.sepolia.linea.build"] },
+    default: { http: ["https://linea-sepolia-rpc.publicnode.com", "https://rpc.sepolia.linea.build"], webSocket: ["wss://rpc.sepolia.linea.build"] },
   },
   blockExplorers: {
     default: {

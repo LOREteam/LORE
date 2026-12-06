@@ -1,5 +1,6 @@
 import { parseUnits } from "viem";
 import type { PublicClient } from "viem";
+import { MIN_BET_PER_TILE_LINEA } from "../constants";
 import { log } from "../logger";
 import { delay, normalizeDecimalInput, validateBetAmount } from "../utils";
 import type { GasOverrides, SilentSendFn } from "../../hooks/useMining.types";
@@ -114,7 +115,7 @@ export async function prepareAutoMineRunSetup({
     }
   }
 
-  const validationError = validateBetAmount(betStr);
+  const validationError = validateBetAmount(betStr, MIN_BET_PER_TILE_LINEA);
   if (validationError) throw new Error(validationError);
   const normalized = normalizeDecimalInput(betStr.trim());
   const singleAmountRaw = parseUnits(normalized, 18);

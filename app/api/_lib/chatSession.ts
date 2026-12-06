@@ -9,6 +9,7 @@ const SIGNING_CONTEXT = "lore-chat-session-v2\0";
 const SESSION_COOKIE_MAX_LENGTH = 1024;
 const SESSION_COOKIE_PART_RE = /^[A-Za-z0-9_-]+$/;
 const SESSION_MAX_FUTURE_SKEW_MS = 60_000;
+export const CHAT_AUTH_SESSION_ABSOLUTE_TTL_MS = 7 * 24 * 60 * 60 * 1_000;
 let missingSecretWarningShown = false;
 let developmentSessionSecret: string | null = null;
 
@@ -36,6 +37,7 @@ type SessionPayload = {
   type: typeof SESSION_TYPE;
   address: string;
   expiresAt: number;
+  absoluteExpiresAt?: number;
 };
 
 function toBase64Url(value: string) {
@@ -83,6 +85,15 @@ export function normalizeChatSessionExpiresAt(value: unknown, now = Date.now()) 
   return value;
 }
 
+function normalizeChatSessionAbsoluteExpiresAt(value: unknown, now: number, expiresAt: number) {
+  if (value === undefined) return undefined;
+  if (typeof value !== "number" || !Number.isSafeInteger(value)) return null;
+  if (value <= now) return null;
+  if (value < expiresAt) return null;
+  if (value - now > CHAT_AUTH_SESSION_ABSOLUTE_TTL_MS + SESSION_MAX_FUTURE_SKEW_MS) return null;
+  return value;
+}
+
 function parse(raw: string): SessionPayload | null {
   const cookie = parseChatSessionCookie(raw);
   if (!cookie) return null;
@@ -91,11 +102,14 @@ function parse(raw: string): SessionPayload | null {
   if (!safeEqual(signature, expected)) return null;
 
   try {
+    const now = Date.now();
     const parsed = JSON.parse(fromBase64Url(encoded)) as Partial<SessionPayload>;
     if (parsed.aud !== SESSION_AUDIENCE || parsed.type !== SESSION_TYPE) return null;
     if (!parsed.address || typeof parsed.address !== "string") return null;
-    const expiresAt = normalizeChatSessionExpiresAt(parsed.expiresAt);
+    const expiresAt = normalizeChatSessionExpiresAt(parsed.expiresAt, now);
     if (expiresAt === null) return null;
+    const absoluteExpiresAt = normalizeChatSessionAbsoluteExpiresAt(parsed.absoluteExpiresAt, now, expiresAt);
+    if (absoluteExpiresAt === null) return null;
     const address = normalizeChatAuthAddress(parsed.address);
     if (!address) return null;
     return {
@@ -103,14 +117,24 @@ function parse(raw: string): SessionPayload | null {
       type: SESSION_TYPE,
       address,
       expiresAt,
+      ...(absoluteExpiresAt !== undefined ? { absoluteExpiresAt } : {}),
     };
   } catch {
     return null;
   }
 }
 
-export function issueChatSession(response: NextResponse, address: string) {
-  const expiresAt = Date.now() + CHAT_AUTH_SESSION_TTL_MS;
+export function issueChatSession(
+  response: NextResponse,
+  address: string,
+  existingAbsoluteExpiresAt?: number,
+): number | null {
+  const now = Date.now();
+  const absoluteExpiresAt = existingAbsoluteExpiresAt ?? (now + CHAT_AUTH_SESSION_ABSOLUTE_TTL_MS);
+  if (absoluteExpiresAt <= now) {
+    return null;
+  }
+  const expiresAt = Math.min(now + CHAT_AUTH_SESSION_TTL_MS, absoluteExpiresAt);
   const normalizedAddress = normalizeChatAuthAddress(address);
   if (!normalizedAddress) throw new Error("Cannot issue chat session for an invalid wallet address.");
   const token = serialize({
@@ -118,6 +142,7 @@ export function issueChatSession(response: NextResponse, address: string) {
     type: SESSION_TYPE,
     address: normalizedAddress,
     expiresAt,
+    absoluteExpiresAt,
   });
   response.cookies.set(COOKIE_NAME, token, {
     httpOnly: true,

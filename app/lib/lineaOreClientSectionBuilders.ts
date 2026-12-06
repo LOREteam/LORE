@@ -12,12 +12,121 @@ type WalletSettingsProps = WalletShellProps["walletSettingsProps"];
 type PageTabContentProps = React.ComponentProps<typeof PageTabContent>;
 type FloatingActionsProps = React.ComponentProps<typeof FloatingActions>;
 
+function shallowEqualRecord(left: Record<string, unknown>, right: Record<string, unknown>): boolean {
+  if (Object.is(left, right)) return true;
+  const leftKeys = Object.keys(left);
+  const rightKeys = Object.keys(right);
+  if (leftKeys.length !== rightKeys.length) return false;
+  for (let index = 0; index < rightKeys.length; index += 1) {
+    const key = rightKeys[index]!;
+    if (!Object.prototype.hasOwnProperty.call(left, key) || !Object.is(left[key], right[key])) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function createShallowObjectStabilizer<T extends object>() {
+  let previous: T | null = null;
+  return (next: T): T => {
+    if (
+      previous !== null &&
+      shallowEqualRecord(previous as Record<string, unknown>, next as Record<string, unknown>)
+    ) {
+      return previous;
+    }
+    previous = next;
+    return next;
+  };
+}
+
+function createNullableShallowObjectStabilizer<T extends object>() {
+  let previous: T | null | undefined = undefined;
+  return <V extends T | null | undefined>(next: V): V => {
+    if (!next) {
+      previous = next;
+      return next;
+    }
+    if (
+      previous &&
+      shallowEqualRecord(previous as Record<string, unknown>, next as Record<string, unknown>)
+    ) {
+      return previous as V;
+    }
+    previous = next;
+    return next;
+  };
+}
+
+function createShallowPrimitiveArrayStabilizer<T>() {
+  let previous: readonly T[] | undefined = undefined;
+  return <V extends readonly T[] | undefined>(next: V): V => {
+    if (!next) {
+      previous = undefined;
+      return next;
+    }
+    if (
+      previous !== undefined &&
+      previous.length === next.length &&
+      previous.every((value, index) => Object.is(value, next[index]))
+    ) {
+      return previous as V;
+    }
+    previous = next;
+    return next;
+  };
+}
+
+function createHotTilesStabilizer() {
+  let previous: SidebarProps["hotTiles"] = undefined;
+  return (next: SidebarProps["hotTiles"]): SidebarProps["hotTiles"] => {
+    if (!next) {
+      previous = next;
+      return next;
+    }
+    if (
+      previous &&
+      previous.length === next.length &&
+      previous.every(
+        (item, index) => item.tileId === next[index]?.tileId && item.wins === next[index]?.wins,
+      )
+    ) {
+      return previous;
+    }
+    previous = next;
+    return next;
+  };
+}
+
+const stabilizeSidebarHotTiles = createHotTilesStabilizer();
+const stabilizeSidebarSelectedTiles = createShallowPrimitiveArrayStabilizer<number>();
+const stabilizeSidebarProps = createShallowObjectStabilizer<SidebarProps>();
+
+const stabilizeHeaderDemoRound = createNullableShallowObjectStabilizer<NonNullable<HeaderProps["demoRound"]>>();
+const stabilizeHeaderProps =
+  createShallowObjectStabilizer<Omit<HeaderProps, "initialNowMs" | "realTotalStaked" | "linePath">>();
+
+const stabilizeWalletBackupProps = createShallowObjectStabilizer<WalletShellProps["backupProps"]>();
+const stabilizeWalletSettingsProps = createShallowObjectStabilizer<WalletSettingsProps>();
+const stabilizeWalletShellProps = createShallowObjectStabilizer<WalletShellProps>();
+
+const stabilizeHubGridSelectedTiles = createShallowPrimitiveArrayStabilizer<number>();
+const stabilizeRewardsProps = createNullableShallowObjectStabilizer<NonNullable<PageTabContentProps["rewardsProps"]>>();
+const stabilizeAnalyticsProps = createShallowObjectStabilizer<PageTabContentProps["analyticsProps"]>();
+const stabilizeHubProps = createShallowObjectStabilizer<PageTabContentProps["hubProps"]>();
+const stabilizeLeaderboardsProps = createShallowObjectStabilizer<PageTabContentProps["leaderboardsProps"]>();
+const stabilizePageTabContentProps = createShallowObjectStabilizer<PageTabContentProps>();
+
+const stabilizeFloatingActionsProps = createShallowObjectStabilizer<FloatingActionsProps>();
+
 type BuildSidebarPropsOptions = {
   activeTab: SidebarProps["activeTab"];
   actualCurrentEpoch?: bigint;
   isPageVisible: SidebarProps["isPageVisible"];
   handleTabChange: SidebarProps["onTabChange"];
   visibleHotTiles: SidebarProps["hotTiles"];
+  selectedTiles?: SidebarProps["selectedTiles"];
+  onSelectTile?: SidebarProps["onSelectTile"];
   unclaimedWins: SidebarProps["unclaimedWins"];
   rewardScanState: SidebarProps["rewardScanState"];
   rewardsWalletCta: SidebarProps["rewardsWalletCta"];
@@ -37,6 +146,8 @@ export function buildSidebarProps({
   isPageVisible,
   handleTabChange,
   visibleHotTiles,
+  selectedTiles,
+  onSelectTile,
   unclaimedWins,
   rewardScanState,
   rewardsWalletCta,
@@ -49,12 +160,14 @@ export function buildSidebarProps({
   walletSetupError,
   scanRewards,
 }: BuildSidebarPropsOptions): SidebarProps {
-  return {
+  return stabilizeSidebarProps({
     activeTab,
     currentEpoch: actualCurrentEpoch,
     isPageVisible,
     onTabChange: handleTabChange,
-    hotTiles: visibleHotTiles,
+    hotTiles: stabilizeSidebarHotTiles(visibleHotTiles),
+    selectedTiles: stabilizeSidebarSelectedTiles(selectedTiles),
+    onSelectTile,
     unclaimedWins,
     rewardScanState,
     rewardsWalletCta,
@@ -66,7 +179,7 @@ export function buildSidebarProps({
     onCreateWallet: createEmbeddedWallet,
     walletSetupError,
     onScan: scanRewards,
-  };
+  });
 }
 
 type BuildHeaderPropsOptions = {
@@ -95,6 +208,8 @@ type BuildHeaderPropsOptions = {
   reducedMotion: HeaderProps["reducedMotion"];
   isPageVisible: HeaderProps["isPageVisible"];
   epochDurationChange: HeaderProps["epochDurationChange"];
+  epochBlocksChange?: HeaderProps["epochBlocksChange"];
+  demoRound?: HeaderProps["demoRound"];
 };
 
 export function buildHeaderProps({
@@ -123,8 +238,10 @@ export function buildHeaderProps({
   reducedMotion,
   isPageVisible,
   epochDurationChange,
+  epochBlocksChange = null,
+  demoRound = null,
 }: BuildHeaderPropsOptions): Omit<HeaderProps, "initialNowMs" | "realTotalStaked" | "linePath"> {
-  return {
+  return stabilizeHeaderProps({
     actualCurrentEpoch,
     gridDisplayEpoch,
     currentRoundEvidence,
@@ -147,11 +264,13 @@ export function buildHeaderProps({
     onToggleMute: toggleSoundMute,
     recentWins,
     jackpotHistory,
-    showWinsTicker: true,
+    showWinsTicker: false,
     reducedMotion,
     isPageVisible,
     epochDurationChange,
-  };
+    epochBlocksChange,
+    demoRound: stabilizeHeaderDemoRound(demoRound),
+  });
 }
 
 type BuildWalletShellPropsOptions = {
@@ -159,6 +278,7 @@ type BuildWalletShellPropsOptions = {
   embeddedWalletAddress: string | null;
   exportEmbeddedWallet: WalletSettingsProps["onExportEmbeddedWallet"];
   handleBackupConfirm: WalletShellProps["backupProps"]["onConfirm"];
+  onLogout?: WalletShellProps["backupProps"]["onLogout"];
   isWalletSettingsOpen: WalletShellProps["showWalletSettings"];
   closeWalletSettings: WalletSettingsProps["onClose"];
   address?: WalletSettingsProps["connectedWalletAddress"];
@@ -212,8 +332,21 @@ type BuildWalletShellPropsOptions = {
   pendingTransactionStatus: WalletSettingsProps["pendingTransactionStatus"];
   isRefreshingPendingTx: WalletSettingsProps["isRefreshingPendingTx"];
   isCancellingPendingTx: WalletSettingsProps["isCancellingPendingTx"];
+  isReconcilingPendingTx?: WalletSettingsProps["isReconcilingPendingTx"];
   refreshPendingTransactionStatus: WalletSettingsProps["onRefreshPendingTx"];
   cancelPendingTransaction: WalletSettingsProps["onCancelPendingTx"];
+  reconcilePendingMiningTx?: WalletSettingsProps["onReconcilePendingTx"];
+  withdrawFeedback?: WalletSettingsProps["withdrawFeedback"];
+  depositFeedback?: WalletSettingsProps["depositFeedback"];
+  exportKeyError?: string | null;
+  lineaBalanceWei?: bigint | null;
+  ethBalanceWei?: bigint | null;
+  minEthWithdrawReserveWei?: bigint;
+  minEthForGas?: number;
+  externalWalletWrongNetwork?: WalletSettingsProps["externalWalletWrongNetwork"];
+  isSwitchingNetwork?: WalletSettingsProps["isSwitchingNetwork"];
+  targetChainName?: WalletSettingsProps["targetChainName"];
+  onSwitchNetwork?: WalletSettingsProps["onSwitchNetwork"];
 };
 
 export function shouldShowPrivyBackupGate(
@@ -232,6 +365,7 @@ export function buildWalletShellProps({
   embeddedWalletAddress,
   exportEmbeddedWallet,
   handleBackupConfirm,
+  onLogout,
   isWalletSettingsOpen,
   closeWalletSettings,
   address,
@@ -285,82 +419,113 @@ export function buildWalletShellProps({
   pendingTransactionStatus,
   isRefreshingPendingTx,
   isCancellingPendingTx,
+  isReconcilingPendingTx,
   refreshPendingTransactionStatus,
   cancelPendingTransaction,
+  reconcilePendingMiningTx,
+  withdrawFeedback,
+  depositFeedback,
+  exportKeyError,
+  lineaBalanceWei,
+  ethBalanceWei,
+  minEthWithdrawReserveWei,
+  minEthForGas,
+  externalWalletWrongNetwork,
+  isSwitchingNetwork,
+  targetChainName,
+  onSwitchNetwork,
 }: BuildWalletShellPropsOptions): WalletShellProps {
-  return {
+  const backupProps = stabilizeWalletBackupProps({
+    embeddedWalletAddress,
+    onExportPrivateKey: exportEmbeddedWallet,
+    onConfirm: handleBackupConfirm,
+    onLogout,
+    exportError: exportKeyError ?? null,
+  });
+  const walletSettingsProps = stabilizeWalletSettingsProps({
+    isOpen: isWalletSettingsOpen,
+    onClose: closeWalletSettings,
+    connectedWalletAddress: address,
+    embeddedWalletAddress,
+    externalWalletAddress,
+    formattedLineaBalance: formattedPrivyBalance,
+    formattedEthBalance: formattedPrivyEthBalance,
+    withdrawAmount,
+    withdrawEthAmount,
+    depositEthAmount,
+    depositTokenAmount,
+    isWithdrawing,
+    isWithdrawingEth,
+    isDepositingEth,
+    isDepositingToken,
+    onWithdrawAmountChange: setWithdrawAmount,
+    onWithdrawEthAmountChange: setWithdrawEthAmount,
+    onDepositEthAmountChange: setDepositEthAmount,
+    onDepositTokenAmountChange: setDepositTokenAmount,
+    onCreateEmbeddedWallet: createEmbeddedWallet,
+    walletSetupCreating,
+    walletSetupError,
+    onCopyEmbeddedAddress: handleCopyEmbeddedAddress,
+    embeddedAddressCopied,
+    onExportEmbeddedWallet: exportEmbeddedWallet,
+    onWithdrawToExternal: handleWithdrawToExternal,
+    onWithdrawEthToExternal: handleWithdrawEthToExternal,
+    onDepositEthToEmbedded: handleDepositEthToEmbedded,
+    onDepositTokenToEmbedded: handleDepositTokenToEmbedded,
+    walletTransfers,
+    walletTransfersLoading,
+    onLoadWalletTransfers: fetchWalletTransfers,
+    deepScanWins,
+    deepScanScanning,
+    deepScanClaiming,
+    deepScanProgress,
+    onDeepScan: deepScan,
+    onDeepScanStop: deepScanStop,
+    onDeepClaimOne: deepClaimOne,
+    onDeepClaimAll: claimAllDeep,
+    connectedResolverRewards,
+    connectedResolverRewardsWei,
+    embeddedResolverRewards,
+    embeddedResolverRewardsWei,
+    isClaimingConnectedResolverRewards,
+    isClaimingEmbeddedResolverRewards,
+    onClaimConnectedResolverRewards: claimConnectedResolverRewards,
+    onClaimEmbeddedResolverRewards: claimEmbeddedResolverRewards,
+    soundSettings,
+    onSoundSettingChange: setSoundEnabled,
+    reducedMotion,
+    onReducedMotionChange: setReducedMotion,
+    pendingTransactionStatus,
+    isRefreshingPendingTx,
+    isCancellingPendingTx,
+    isReconcilingPendingTx,
+    onRefreshPendingTx: refreshPendingTransactionStatus,
+    onCancelPendingTx: cancelPendingTransaction,
+    onReconcilePendingTx: reconcilePendingMiningTx,
+    withdrawFeedback,
+    depositFeedback,
+    exportKeyError,
+    lineaBalanceWei,
+    ethBalanceWei,
+    minEthWithdrawReserveWei,
+    minEthForGas,
+    externalWalletWrongNetwork,
+    isSwitchingNetwork,
+    targetChainName,
+    onSwitchNetwork,
+  });
+
+  return stabilizeWalletShellProps({
     backupGateVersion,
-    backupProps: {
-      embeddedWalletAddress,
-      onExportPrivateKey: exportEmbeddedWallet,
-      onConfirm: handleBackupConfirm,
-    },
+    backupProps,
     showBackupGate: shouldShowPrivyBackupGate(
       embeddedWalletAddress,
       formattedPrivyEthBalance,
       formattedPrivyBalance,
     ),
     showWalletSettings: isWalletSettingsOpen,
-    walletSettingsProps: {
-      isOpen: isWalletSettingsOpen,
-      onClose: closeWalletSettings,
-      connectedWalletAddress: address,
-      embeddedWalletAddress,
-      externalWalletAddress,
-      formattedLineaBalance: formattedPrivyBalance,
-      formattedEthBalance: formattedPrivyEthBalance,
-      withdrawAmount,
-      withdrawEthAmount,
-      depositEthAmount,
-      depositTokenAmount,
-      isWithdrawing,
-      isWithdrawingEth,
-      isDepositingEth,
-      isDepositingToken,
-      onWithdrawAmountChange: setWithdrawAmount,
-      onWithdrawEthAmountChange: setWithdrawEthAmount,
-      onDepositEthAmountChange: setDepositEthAmount,
-      onDepositTokenAmountChange: setDepositTokenAmount,
-      onCreateEmbeddedWallet: createEmbeddedWallet,
-      walletSetupCreating,
-      walletSetupError,
-      onCopyEmbeddedAddress: handleCopyEmbeddedAddress,
-      embeddedAddressCopied,
-      onExportEmbeddedWallet: exportEmbeddedWallet,
-      onWithdrawToExternal: handleWithdrawToExternal,
-      onWithdrawEthToExternal: handleWithdrawEthToExternal,
-      onDepositEthToEmbedded: handleDepositEthToEmbedded,
-      onDepositTokenToEmbedded: handleDepositTokenToEmbedded,
-      walletTransfers,
-      walletTransfersLoading,
-      onLoadWalletTransfers: fetchWalletTransfers,
-      deepScanWins,
-      deepScanScanning,
-      deepScanClaiming,
-      deepScanProgress,
-      onDeepScan: deepScan,
-      onDeepScanStop: deepScanStop,
-      onDeepClaimOne: deepClaimOne,
-      onDeepClaimAll: claimAllDeep,
-      connectedResolverRewards,
-      connectedResolverRewardsWei,
-      embeddedResolverRewards,
-      embeddedResolverRewardsWei,
-      isClaimingConnectedResolverRewards,
-      isClaimingEmbeddedResolverRewards,
-      onClaimConnectedResolverRewards: claimConnectedResolverRewards,
-      onClaimEmbeddedResolverRewards: claimEmbeddedResolverRewards,
-      soundSettings,
-      onSoundSettingChange: setSoundEnabled,
-      reducedMotion,
-      onReducedMotionChange: setReducedMotion,
-      pendingTransactionStatus,
-      isRefreshingPendingTx,
-      isCancellingPendingTx,
-      onRefreshPendingTx: refreshPendingTransactionStatus,
-      onCancelPendingTx: cancelPendingTransaction,
-    },
-  };
+    walletSettingsProps,
+  });
 }
 
 type BuildPageTabContentPropsOptions = {
@@ -391,6 +556,9 @@ type BuildPageTabContentPropsOptions = {
   readOnlyReason: PageTabContentProps["hubProps"]["readOnlyReason"];
   chatOpen: PageTabContentProps["hubProps"]["chatOpen"];
   formattedLineaBalance: PageTabContentProps["hubProps"]["formattedBalance"];
+  tokenBalanceWei?: bigint | null;
+  currentAllowance?: bigint | null;
+  manualBetStage?: PageTabContentProps["hubProps"]["manualBetStage"];
   walletAuthenticated: PageTabContentProps["hubProps"]["walletAuthenticated"];
   walletConnected: PageTabContentProps["hubProps"]["walletConnected"];
   embeddedWalletSyncing: PageTabContentProps["hubProps"]["embeddedWalletSyncing"];
@@ -437,6 +605,7 @@ type BuildPageTabContentPropsOptions = {
   hasMyWinningBet: PageTabContentProps["hubProps"]["hasMyWinningBet"];
   alreadyBetInCurrentRound?: PageTabContentProps["hubProps"]["alreadyBetInCurrentRound"];
   rolloverAmount?: PageTabContentProps["hubProps"]["rolloverAmount"];
+  recentWins?: PageTabContentProps["hubProps"]["recentWins"];
   leaderboardsData: PageTabContentProps["leaderboardsProps"]["data"];
   leaderboardsLoading: PageTabContentProps["leaderboardsProps"]["loading"];
   leaderboardsError: PageTabContentProps["leaderboardsProps"]["error"];
@@ -445,6 +614,14 @@ type BuildPageTabContentPropsOptions = {
   balanceWarningDismissed: boolean;
   dismissBalanceWarning: PageTabContentProps["onDismissBalanceWarning"];
   rewardsProps?: PageTabContentProps["rewardsProps"];
+  wrongNetwork?: PageTabContentProps["wrongNetwork"];
+  targetChainName?: PageTabContentProps["targetChainName"];
+  isSwitchingNetwork?: PageTabContentProps["isSwitchingNetwork"];
+  onSwitchNetwork?: PageTabContentProps["onSwitchNetwork"];
+  demoSimulation?: PageTabContentProps["hubProps"]["demoSimulation"];
+  demoMode?: PageTabContentProps["demoMode"];
+  actualCurrentEpoch?: PageTabContentProps["hubProps"]["actualCurrentEpoch"];
+  vaultProps?: PageTabContentProps["hubProps"]["vaultProps"];
 };
 
 export function buildPageTabContentProps({
@@ -475,6 +652,9 @@ export function buildPageTabContentProps({
   readOnlyReason,
   chatOpen,
   formattedLineaBalance,
+  tokenBalanceWei,
+  currentAllowance = null,
+  manualBetStage = null,
   walletAuthenticated,
   walletConnected,
   embeddedWalletSyncing,
@@ -521,6 +701,7 @@ export function buildPageTabContentProps({
   hasMyWinningBet,
   alreadyBetInCurrentRound = false,
   rolloverAmount,
+  recentWins,
   leaderboardsData,
   leaderboardsLoading,
   leaderboardsError,
@@ -529,98 +710,123 @@ export function buildPageTabContentProps({
   balanceWarningDismissed,
   dismissBalanceWarning,
   rewardsProps,
+  wrongNetwork = false,
+  targetChainName,
+  isSwitchingNetwork = false,
+  onSwitchNetwork,
+  demoSimulation,
+  demoMode = false,
+  actualCurrentEpoch = null,
+  vaultProps = null,
 }: BuildPageTabContentPropsOptions): PageTabContentProps {
-  return {
+  const stableRewardsProps = stabilizeRewardsProps(rewardsProps);
+  const analyticsProps = stabilizeAnalyticsProps({
+    walletAddress: normalizedEmbeddedAddress,
+    historyViewData,
+    historyError,
+    historyLoading,
+    historyRefreshing,
+    deposits,
+    depositsLoading,
+    depositsMetadataLoading,
+    depositsLastLoadedAt,
+    depositReadState: depositsReadState,
+    depositsError,
+    totalDeposited,
+    onLoadDeposits: fetchDeposits,
+    onRefreshDeposits: refreshDeposits,
+    jackpotHistory,
+    jackpotHistoryLoading,
+    jackpotHistoryError,
+    onRefreshJackpotHistory: refreshJackpotHistory,
+    walletTransfers,
+    walletTransfersLoading,
+    onLoadWalletTransfers: fetchWalletTransfers,
+  });
+  const hubProps = stabilizeHubProps({
+    autoMinePhase,
+    autoMineProgress,
+    readOnlyReason,
+    alreadyBetInCurrentRound,
+    chatOpen,
+    formattedBalance: formattedLineaBalance,
+    tokenBalanceWei,
+    currentAllowance,
+    manualBetStage,
+    walletAuthenticated,
+    walletConnected,
+    embeddedWalletSyncing,
+    walletSetupCreating,
+    walletSetupError,
+    onCreateEmbeddedWallet,
+    onOpenWalletSettings,
+    formattedEthBalance,
+    gridDisplayEpoch,
+    gridSelectedTiles: stabilizeHubGridSelectedTiles(gridSelectedTiles),
+    handleAutoMineWithGuard,
+    handleManualMineWithGuard,
+    handleReinvestWithGuard,
+    isReinvesting,
+    isAnalyzing,
+    isAutoMining,
+    isClaiming,
+    isDailyJackpot,
+    isDeepScanning,
+    isPending,
+    isRevealing,
+    isScanning,
+    rewardScanState,
+    coldBootDefaults,
+    liveStateReady,
+    isWeeklyJackpot,
+    jackpotAmount,
+    jackpotFallbackAmount,
+    dailyJackpotFallbackAmount,
+    weeklyJackpotFallbackAmount,
+    lowEthBalance,
+    onClaim: claimReward,
+    onClaimAll: claimAll,
+    onQuickPickTiles: setTiles,
+    onScan: scanRewards,
+    onTileClick: stableTileClick,
+    reducedMotion,
+    runningParams,
+    selectedTilesCount,
+    showSelectionOnGrid,
+    tileViewData,
+    unclaimedWins,
+    walletAddress: normalizedEmbeddedAddress ?? null,
+    winningTileId,
+    hasMyWinningBet,
+    rolloverAmount,
+    recentWins,
+    demoSimulation,
+    actualCurrentEpoch,
+    vaultProps,
+  });
+  const leaderboardsProps = stabilizeLeaderboardsProps({
+    data: leaderboardsData,
+    loading: leaderboardsLoading,
+    error: leaderboardsError,
+    refetch: leaderboardsRefetch,
+  });
+
+  return stabilizePageTabContentProps({
     activeTab,
-    rewardsProps,
-    analyticsProps: {
-      walletAddress: normalizedEmbeddedAddress,
-      historyViewData,
-      historyError,
-      historyLoading,
-      historyRefreshing,
-      deposits,
-      depositsLoading,
-      depositsMetadataLoading,
-      depositsLastLoadedAt,
-      depositReadState: depositsReadState,
-      depositsError,
-      totalDeposited,
-      onLoadDeposits: fetchDeposits,
-      onRefreshDeposits: refreshDeposits,
-      jackpotHistory,
-      jackpotHistoryLoading,
-      jackpotHistoryError,
-      onRefreshJackpotHistory: refreshJackpotHistory,
-      walletTransfers,
-      walletTransfersLoading,
-      onLoadWalletTransfers: fetchWalletTransfers,
-    },
-    hubProps: {
-      autoMinePhase,
-      autoMineProgress,
-      readOnlyReason,
-      alreadyBetInCurrentRound,
-      chatOpen,
-      formattedBalance: formattedLineaBalance,
-      walletAuthenticated,
-      walletConnected,
-      embeddedWalletSyncing,
-      walletSetupCreating,
-      walletSetupError,
-      onCreateEmbeddedWallet,
-      onOpenWalletSettings,
-      formattedEthBalance,
-      gridDisplayEpoch,
-      gridSelectedTiles,
-      handleAutoMineWithGuard,
-      handleManualMineWithGuard,
-      handleReinvestWithGuard,
-      isReinvesting,
-      isAnalyzing,
-      isAutoMining,
-      isClaiming,
-      isDailyJackpot,
-      isDeepScanning,
-      isPending,
-      isRevealing,
-      isScanning,
-      rewardScanState,
-      coldBootDefaults,
-      liveStateReady,
-      isWeeklyJackpot,
-      jackpotAmount,
-      jackpotFallbackAmount,
-      dailyJackpotFallbackAmount,
-      weeklyJackpotFallbackAmount,
-      lowEthBalance,
-      onClaim: claimReward,
-      onClaimAll: claimAll,
-      onQuickPickTiles: setTiles,
-      onScan: scanRewards,
-      onTileClick: stableTileClick,
-      reducedMotion,
-      runningParams,
-      selectedTilesCount,
-      showSelectionOnGrid,
-      tileViewData,
-      unclaimedWins,
-      walletAddress: normalizedEmbeddedAddress ?? null,
-      winningTileId,
-      hasMyWinningBet,
-      rolloverAmount,
-    },
-    leaderboardsProps: {
-      data: leaderboardsData,
-      loading: leaderboardsLoading,
-      error: leaderboardsError,
-      refetch: leaderboardsRefetch,
-    },
+    demoMode,
+    rewardsProps: stableRewardsProps,
+    wrongNetwork,
+    targetChainName,
+    isSwitchingNetwork,
+    onSwitchNetwork,
+    analyticsProps,
+    hubProps,
+    leaderboardsProps,
     lowEthBalance,
     lowTokenBalance,
     balanceWarningDismissed,
     onDismissBalanceWarning: dismissBalanceWarning,
-  };
+  });
 }
 
 type BuildFloatingActionsPropsOptions = {
@@ -634,9 +840,9 @@ export function buildFloatingActionsProps({
   onChatOpenChange,
   chatOpen,
 }: BuildFloatingActionsPropsOptions): FloatingActionsProps {
-  return {
+  return stabilizeFloatingActionsProps({
     walletAddress: chatWalletAddress ?? null,
     onChatOpenChange,
     chatOpen,
-  };
+  });
 }

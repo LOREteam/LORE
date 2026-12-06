@@ -2,6 +2,7 @@
 
 import React from "react";
 import { UiButton } from "../ui/UiButton";
+import { UiInput } from "../ui/UiInput";
 import { UiPanel } from "../ui/UiPanel";
 import type { PendingTransactionStatus } from "../../hooks/useWalletActions";
 
@@ -9,8 +10,10 @@ interface WalletSettingsPendingTxPanelProps {
   pendingTransactionStatus: PendingTransactionStatus | null;
   isRefreshingPendingTx: boolean;
   isCancellingPendingTx: boolean;
+  isReconcilingPendingTx?: boolean;
   onRefreshPendingTx: (replacementHash?: string) => void | Promise<unknown>;
   onCancelPendingTx: () => void;
+  onReconcilePendingTx?: () => void | Promise<unknown>;
 }
 
 export type PendingTransactionRefreshAction = "nonce-check" | "replacement";
@@ -110,8 +113,10 @@ export const WalletSettingsPendingTxPanel = React.memo(function WalletSettingsPe
   pendingTransactionStatus,
   isRefreshingPendingTx,
   isCancellingPendingTx,
+  isReconcilingPendingTx = false,
   onRefreshPendingTx,
   onCancelPendingTx,
+  onReconcilePendingTx,
 }: WalletSettingsPendingTxPanelProps) {
   const [replacementHash, setReplacementHash] = React.useState("");
   const [busyAction, setBusyAction] = React.useState<PendingTransactionRefreshAction | null>(null);
@@ -140,7 +145,7 @@ export const WalletSettingsPendingTxPanel = React.memo(function WalletSettingsPe
   return (
     <UiPanel tone={presentation.hasPending ? "warning" : "subtle"} padding="sm" className="animate-slide-up" style={{ animationDelay: "0.04s" }}>
       <div
-        className="flex items-start justify-between gap-3"
+        className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between"
         data-pending-transaction-state={presentation.state}
       >
         {presentation.busyAnnouncement && (
@@ -148,28 +153,28 @@ export const WalletSettingsPendingTxPanel = React.memo(function WalletSettingsPe
             {presentation.busyAnnouncement}
           </span>
         )}
-        <div className="min-w-0">
-          <div className="text-[9px] text-gray-400 font-semibold uppercase tracking-wider mb-1">Pending Transactions</div>
+        <div className="min-w-0 flex-1">
+          <div className="text-[11px] text-slate-300 font-semibold uppercase tracking-wider mb-1">Pending Transactions</div>
           <div role="status" aria-live="polite" aria-atomic="true" aria-busy={presentation.busy}>
             {pendingTransactionStatus ? (
               presentation.hasPending ? (
-                <p className="text-[10px] text-amber-200 leading-relaxed">
+                <p className="text-[11px] text-amber-200 leading-relaxed">
                   Stuck pending transaction detected. Nonce gap: {pendingTransactionStatus.nonceGap}. Oldest blocked nonce: {pendingTransactionStatus.blockedNonce}.
                   New bets, claims, deposits, and withdrawals can queue behind it until this nonce is cleared.
                 </p>
               ) : (
-                <p className="text-[10px] text-emerald-300 leading-relaxed">
+                <p className="text-[11px] text-emerald-300 leading-relaxed">
                   No pending nonce blockage detected for the Privy wallet.
                 </p>
               )
             ) : (
-              <p className="text-[10px] text-gray-500 leading-relaxed">
+              <p className="text-[11px] text-slate-400 leading-relaxed">
                 Check the embedded wallet nonce state. If a transaction is stuck, you can replace it with a 0 ETH self-transaction to clear the queue.
               </p>
             )}
           </div>
           {pendingTransactionStatus && (
-            <div className="mt-2 flex flex-wrap gap-2 text-[9px] font-mono text-slate-500">
+            <div className="lore-nums tabular-nums mt-2 flex flex-wrap gap-2 text-[11px] font-mono text-slate-400">
               <span>latest {pendingTransactionStatus.latestNonce}</span>
               <span>pending {pendingTransactionStatus.pendingNonce}</span>
               <span>checked {new Date(pendingTransactionStatus.updatedAt).toLocaleTimeString()}</span>
@@ -178,15 +183,15 @@ export const WalletSettingsPendingTxPanel = React.memo(function WalletSettingsPe
           <div className="mt-3 border-t border-white/5 pt-3">
             <label
               htmlFor="wallet-replacement-hash"
-              className="block text-[9px] font-semibold uppercase tracking-wider text-gray-400"
+              className="block text-[11px] font-semibold uppercase tracking-wider text-slate-300"
             >
               Exact replacement hash
             </label>
-            <p className="mt-1 text-[10px] leading-relaxed text-gray-500">
+            <p className="mt-1 text-[11px] leading-relaxed text-slate-400">
               If your wallet repriced a transfer and the original hash disappeared, paste the replacement hash. Two RPCs must prove the same sender, nonce, destination, value, calldata, and transaction type before migration. Finality is still required before the block can be released.
             </p>
             <div className="mt-2 flex flex-col gap-2 sm:flex-row">
-              <input
+              <UiInput
                 id="wallet-replacement-hash"
                 type="text"
                 inputMode="text"
@@ -195,7 +200,8 @@ export const WalletSettingsPendingTxPanel = React.memo(function WalletSettingsPe
                 value={replacementHash}
                 onChange={(event) => setReplacementHash(normalizeWalletTransactionHashInput(event.target.value))}
                 placeholder="0x…"
-                className="min-h-10 min-w-0 flex-1 rounded-lg border border-white/10 bg-black/20 px-3 font-mono text-[10px] text-slate-200 outline-none transition-colors placeholder:text-slate-600 focus:border-violet-400/50 focus:ring-2 focus:ring-violet-400/20"
+                wrapperClassName="min-w-0 flex-1"
+                className="min-h-11 sm:min-h-10 font-mono text-xs text-slate-200 placeholder:text-slate-400"
               />
               <UiButton
                 onClick={() => startRefreshAction("replacement")}
@@ -205,13 +211,14 @@ export const WalletSettingsPendingTxPanel = React.memo(function WalletSettingsPe
                 disabled={presentation.replacementDisabled}
                 aria-label={presentation.replacementLabel}
                 title={presentation.replacementLabel}
+                className="min-h-11 sm:min-h-10 shrink-0"
               >
                 {presentation.replacementButtonText}
               </UiButton>
             </div>
           </div>
         </div>
-        <div className="flex shrink-0 gap-2">
+        <div className="flex flex-wrap shrink-0 gap-2 sm:flex-nowrap">
           <UiButton
             onClick={() => startRefreshAction("nonce-check")}
             variant="secondary"
@@ -220,6 +227,7 @@ export const WalletSettingsPendingTxPanel = React.memo(function WalletSettingsPe
             disabled={presentation.checkDisabled}
             aria-label={presentation.checkLabel}
             title={presentation.checkLabel}
+            className="min-h-11 sm:min-h-9"
           >
             {presentation.checkButtonText}
           </UiButton>
@@ -231,9 +239,24 @@ export const WalletSettingsPendingTxPanel = React.memo(function WalletSettingsPe
             disabled={presentation.clearDisabled}
             aria-label={presentation.clearLabel}
             title={presentation.clearLabel}
+            className="min-h-11 sm:min-h-9"
           >
             {isCancellingPendingTx ? "Clearing..." : "Clear Stuck Tx"}
           </UiButton>
+          {onReconcilePendingTx && (
+            <UiButton
+              onClick={() => void onReconcilePendingTx()}
+              variant="secondary"
+              size="sm"
+              uppercase
+              disabled={presentation.busy || isReconcilingPendingTx}
+              aria-label="Reconcile or reset stuck local mining transaction state"
+              title="Reconcile or reset stuck local mining transaction state after verifying nonce state"
+              className="min-h-11 sm:min-h-9"
+            >
+              {isReconcilingPendingTx ? "Reconciling..." : "Reconcile / Reset Stuck Mining Tx"}
+            </UiButton>
+          )}
         </div>
       </div>
     </UiPanel>

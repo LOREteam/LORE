@@ -159,6 +159,7 @@ const CANARY_CONTROL_ALLOWED_FIELDS_BY_MODE = {
     "gasUsed",
     "hash",
     "networkFeeWei",
+    "resolveAction",
     "resolverFallbackUsed",
     "secondsLeft",
     "txStatus",
@@ -226,11 +227,16 @@ if (!logPath) {
   );
   const duplicateSuccessfulCrossActionTxHashes = findDuplicateTxHashes(successfulOnchainActionEvents)
     .filter((hash) => successfulNonBetActionTxHashes.has(hash));
-  const successfulResolveEpochs = successfulResolveEvents
-    .map((event) => canonicalWei(event.epoch, { allowZero: false }))
+  const successfulResolveKeys = successfulResolveEvents
+    .map((event) => {
+      const epoch = canonicalWei(event.epoch, { allowZero: false });
+      if (!epoch) return null;
+      const action = String(event.resolveAction ?? "resolve").trim() || "resolve";
+      return `${epoch}:${action}`;
+    })
     .filter(Boolean);
   const duplicateSuccessfulResolveEpochs = [...new Set(
-    successfulResolveEpochs.filter((epoch, index) => successfulResolveEpochs.indexOf(epoch) !== index),
+    successfulResolveKeys.filter((key, index) => successfulResolveKeys.indexOf(key) !== index),
   )].sort();
   const failedResolve = resolveEvents.filter((event) => event.ok !== true || event.txStatus !== "success");
   const epochWaits = events.filter((event) => event.mode === "epoch-wait");
@@ -1770,8 +1776,15 @@ function evaluateCanaryAdmission({
   if (admission.canonicalProvenanceVerified !== true) {
     failures.push("canonical canary admission canonicalProvenanceVerified must be true");
   }
-  if (admission.execution === "live" && (typeof admission.previewSha256 !== "string" || !SHA256_HEX_RE.test(admission.previewSha256))) {
-    failures.push("canonical live admission previewSha256 is invalid");
+  if (admission.execution === "live") {
+    const previewOptionalForManagedSoak =
+      admission.profile === "managed-soak" && admission.previewSha256 === null;
+    if (
+      !previewOptionalForManagedSoak &&
+      (typeof admission.previewSha256 !== "string" || !SHA256_HEX_RE.test(admission.previewSha256))
+    ) {
+      failures.push("canonical live admission previewSha256 is invalid");
+    }
   }
   if (admission.execution === "dry-run" && admission.previewSha256 !== null) {
     failures.push("canonical dry-run admission previewSha256 must be null");

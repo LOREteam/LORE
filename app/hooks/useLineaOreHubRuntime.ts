@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo } from "react";
+import { useCallback, useEffect, useMemo, useRef } from "react";
 import type { PublicClient } from "viem";
 import { COPY_BET_EVENT, normalizeCopyBetTiles } from "../lib/chatBotAnnouncements";
 import type { WagmiBalanceLike } from "../lib/balanceFormatting";
@@ -13,6 +13,7 @@ import { usePageEpochPresentation } from "./usePageEpochPresentation";
 import { usePageMiningOptions } from "./usePageMiningOptions";
 import { usePageRuntimeEffects } from "./usePageRuntimeEffects";
 import { useRewardScanner } from "./useRewardScanner";
+import { useVaultAndStandingOrder } from "./useVaultAndStandingOrder";
 
 type NotifyFn = (message: string, tone?: "info" | "success" | "warning" | "danger") => void;
 type PlaySoundFn = (name: SoundName) => void;
@@ -34,6 +35,7 @@ interface UseLineaOreHubRuntimeOptions {
   refetchEpoch: () => void;
   refetchGridEpochData: () => void;
   refetchTileData: () => void;
+  refetchTokenBalance?: () => Promise<unknown> | unknown;
   refetchUserBets: () => void;
   sendTransactionSilent?: SilentSendFn;
   writeContractAsync?: (args: unknown) => Promise<`0x${string}`>;
@@ -43,6 +45,7 @@ interface UseLineaOreHubRuntimeOptions {
   isRevealing: boolean;
   liveStateReady: boolean;
   timeLeft: number;
+  blocksLeft?: number | null;
   visualEpoch: string | null;
   currentEpochResolved: boolean | undefined;
   embeddedEthBalance?: WagmiBalanceLike;
@@ -71,6 +74,7 @@ export function useLineaOreHubRuntime({
   refetchEpoch,
   refetchGridEpochData,
   refetchTileData,
+  refetchTokenBalance,
   refetchUserBets,
   sendTransactionSilent,
   writeContractAsync,
@@ -80,6 +84,7 @@ export function useLineaOreHubRuntime({
   isRevealing,
   liveStateReady,
   timeLeft,
+  blocksLeft = null,
   visualEpoch,
   currentEpochResolved,
   embeddedEthBalance,
@@ -108,6 +113,7 @@ export function useLineaOreHubRuntime({
     refetchTileData,
     refetchUserBets,
     sendTransactionSilent: miningSendTransactionSilent,
+    writeContractAsync,
   });
 
   const mining = useMining(miningOptions);
@@ -140,16 +146,138 @@ export function useLineaOreHubRuntime({
     selectedTiles: mining.selectedTiles,
     selectedTilesEpoch: mining.selectedTilesEpoch,
     timeLeft,
+    blocksLeft,
     visualEpoch,
   });
+
+  const handleRewardClaimed = useCallback(() => {
+    void refetchTokenBalance?.();
+  }, [refetchTokenBalance]);
 
   const rewardScanner = useRewardScanner(actualCurrentEpoch ?? undefined, {
     enabled: activeTab === "hub" && Boolean(embeddedWalletAddress || address),
     isPageVisible,
     preferredAddress: embeddedWalletAddress ?? address ?? null,
     sendTransactionSilent: miningSendTransactionSilent,
+    writeContractAsync,
     onNotify: notify,
+    onRewardClaimed: handleRewardClaimed,
   });
+
+  const { handleManualMine, handleDirectMine } = mining;
+  const { scanRewards } = rewardScanner;
+  const latestRoundRef = useRef({ timeLeft, blocksLeft, actualCurrentEpoch });
+  latestRoundRef.current = { timeLeft, blocksLeft, actualCurrentEpoch };
+
+  const handleManualMineCallback = useCallback(
+    (amount: string) => {
+      const {
+        timeLeft: currentLeft,
+        blocksLeft: currentBlocksLeft,
+        actualCurrentEpoch: currentEpoch,
+      } = latestRoundRef.current;
+      const roundEnded =
+        currentBlocksLeft !== null && currentBlocksLeft !== undefined
+          ? currentBlocksLeft <= 0
+          : currentLeft === 0;
+      return handleManualMine(
+        amount,
+        roundEnded && currentEpoch != null ? currentEpoch + 1n : currentEpoch,
+      );
+    },
+    [handleManualMine],
+  );
+
+  const handleDirectMineCallback = useCallback(
+    (tiles: number[], amount: string) => {
+      const {
+        timeLeft: currentLeft,
+        blocksLeft: currentBlocksLeft,
+        actualCurrentEpoch: currentEpoch,
+      } = latestRoundRef.current;
+      const roundEnded =
+        currentBlocksLeft !== null && currentBlocksLeft !== undefined
+          ? currentBlocksLeft <= 0
+          : currentLeft === 0;
+      return handleDirectMine(
+        tiles,
+        amount,
+        roundEnded && currentEpoch != null ? currentEpoch + 1n : currentEpoch,
+      );
+    },
+    [handleDirectMine],
+  );
+
+  const handleBetConfirmed = useCallback(() => {
+    playSound("bet");
+  }, [playSound]);
+
+  const handleReinvestSuccess = useCallback(() => {
+    refetchAllowance();
+    refetchEpoch();
+    refetchGridEpochData();
+    refetchTileData();
+    refetchUserBets();
+    void refetchTokenBalance?.();
+    setTiles([]);
+    playSound("bet");
+    void scanRewards();
+  }, [
+    playSound,
+    refetchAllowance,
+    refetchEpoch,
+    refetchGridEpochData,
+    refetchTileData,
+    refetchTokenBalance,
+    refetchUserBets,
+    scanRewards,
+    setTiles,
+  ]);
+
+  const vaultState = useVaultAndStandingOrder({
+    actorAddress: miningEmbeddedWalletAddress ?? address ?? null,
+    publicClient,
+    actualCurrentEpoch,
+    isPageVisible,
+    sendTransactionSilent: miningSendTransactionSilent,
+    writeContractAsync,
+    ensureAllowance: mining.ensureAllowance,
+    notify,
+    onStateMutated: handleReinvestSuccess,
+  });
+
+  const vaultProps = useMemo(
+    () => ({
+      vaultBalanceWei: vaultState.vaultBalanceWei,
+      standingOrder: vaultState.standingOrder,
+      totalClaimable: vaultState.totalClaimable,
+      isSoloStandingPaused: vaultState.isSoloStandingPaused,
+      maxStandingEpochs: vaultState.maxStandingEpochs,
+      activeAction: vaultState.activeAction,
+      isBusy: vaultState.isBusy,
+      onDepositToVault: vaultState.depositToVault,
+      onWithdrawFromVault: vaultState.withdrawFromVault,
+      onClaimAndWithdrawAll: vaultState.claimAndWithdrawAll,
+      onPlaceStandingOrder: vaultState.placeStandingOrder,
+      onCancelStandingOrder: vaultState.cancelStandingOrder,
+      onSettleStandingOrder: vaultState.settleStandingOrder,
+    }),
+    [
+      vaultState.activeAction,
+      vaultState.cancelStandingOrder,
+      vaultState.claimAndWithdrawAll,
+      vaultState.depositToVault,
+      vaultState.isBusy,
+      vaultState.isSoloStandingPaused,
+      vaultState.maxStandingEpochs,
+      vaultState.placeStandingOrder,
+      vaultState.settleStandingOrder,
+      vaultState.standingOrder,
+      vaultState.totalClaimable,
+      vaultState.vaultBalanceWei,
+      vaultState.withdrawFromVault,
+    ],
+  );
 
   const miningGuards = useMiningGuards({
     connectedWalletAddress: address,
@@ -163,21 +291,12 @@ export function useLineaOreHubRuntime({
     readOnlyReason,
     selectedTiles: mining.selectedTiles,
     minEthForGas,
-    onManualMine: (amount) =>
-      mining.handleManualMine(
-        amount,
-        timeLeft === 0 && actualCurrentEpoch != null ? actualCurrentEpoch + 1n : actualCurrentEpoch,
-      ),
-    onDirectMine: (tiles, amount) =>
-      mining.handleDirectMine(
-        tiles,
-        amount,
-        timeLeft === 0 && actualCurrentEpoch != null ? actualCurrentEpoch + 1n : actualCurrentEpoch,
-      ),
+    onManualMine: handleManualMineCallback,
+    onDirectMine: handleDirectMineCallback,
     onAutoMineToggle: mining.handleAutoMineToggle,
     notify,
     onOpenWalletSettings: openWalletSettings,
-    onBetConfirmed: () => playSound("bet"),
+    onBetConfirmed: handleBetConfirmed,
   });
 
   const miningReinvest = useMiningReinvest({
@@ -187,8 +306,10 @@ export function useLineaOreHubRuntime({
     publicClient,
     sendTransactionSilent: miningSendTransactionSilent,
     writeContractAsync,
+    ensureAllowance: mining.ensureAllowance,
     actualCurrentEpoch,
     timeLeft,
+    blocksLeft,
     alreadyBetThisEpoch: alreadyBetInCurrentRound,
     selectedTiles: mining.selectedTiles,
     unclaimedWins: rewardScanner.unclaimedWins,
@@ -198,16 +319,7 @@ export function useLineaOreHubRuntime({
     readOnlyReason,
     onOpenWalletSettings: openWalletSettings,
     notify,
-    onReinvestSuccess: () => {
-      refetchAllowance();
-      refetchEpoch();
-      refetchGridEpochData();
-      refetchTileData();
-      refetchUserBets();
-      setTiles([]);
-      playSound("bet");
-      void rewardScanner.scanRewards();
-    },
+    onReinvestSuccess: handleReinvestSuccess,
   });
 
   const runtimeEffects = usePageRuntimeEffects({
@@ -243,6 +355,7 @@ export function useLineaOreHubRuntime({
       runningParams: effectiveRunningParams,
       isAutoMining: effectiveIsAutoMining,
       readOnlyReason,
+      vaultProps,
     }),
     [
       effectiveAutoMinePhase,
@@ -256,6 +369,7 @@ export function useLineaOreHubRuntime({
       readOnlyReason,
       rewardScanner,
       runtimeEffects,
+      vaultProps,
     ],
   );
 }

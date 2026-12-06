@@ -577,8 +577,13 @@ export function runApiRecoveryStorageTests() {
   );
   assert.match(
     depositsRouteSource,
-    /addressToTopic[\s\S]*getAddress\(address\)/,
-    "deposits chain recovery must normalize user addresses before building indexed log topics",
+    /getAddress\(user\)[\s\S]*getLogsByTopicAndUser\(checksumUser/,
+    "deposits chain recovery must normalize user addresses before querying indexed logs",
+  );
+  assert.match(
+    depositsRouteSource,
+    /event:\s*BATCH_BET_PLACED_EVENT[\s\S]*args:\s*\{\s*user:\s*userAddress\s*\}/,
+    "deposits chain recovery must pass typed viem event and user args to publicClient.getLogs",
   );
   assert.match(
     depositsRouteSource,

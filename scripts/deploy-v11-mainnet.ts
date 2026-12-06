@@ -17,6 +17,7 @@ import {
 import { privateKeyToAccount } from "viem/accounts";
 
 import {
+  DEFAULT_MAINNET_EXPECTED_EPOCH_BLOCKS,
   DEFAULT_MAINNET_EXPECTED_EPOCH_DURATION,
   DEFAULT_MAINNET_LINEA_TOKEN_ADDRESS,
   getConfiguredLineaNetwork,
@@ -30,8 +31,10 @@ const CONFIRM_FLAG = "--confirm";
 const ALLOW_EOA_OWNER_FLAG = "--allow-eoa-owner";
 const CHECK_RPC_FLAG = "--check-rpc";
 const MAINNET_CHAIN_ID = 59144;
-const MIN_EPOCH_DURATION_SECONDS = 15;
+const MIN_EPOCH_DURATION_SECONDS = 30;
 const MAX_EPOCH_DURATION_SECONDS = 300;
+const MIN_EPOCH_BLOCKS = 5;
+const MAX_EPOCH_BLOCKS = 600;
 const CONTRACT_SOURCE_UNIT = "contracts/LineaOreV11.sol";
 const COMPILER_CONFIG_PATH = "contracts/LineaOreV11.compiler-config.json";
 const COMPILATION_MANIFEST_PATH = "contracts/LineaOreV11.compilation.json";
@@ -70,6 +73,21 @@ function parseEpochDuration(): bigint {
     throw new Error(`Invalid epoch duration ${seconds}s. Must be between ${MIN_EPOCH_DURATION_SECONDS} and ${MAX_EPOCH_DURATION_SECONDS} seconds.`);
   }
   return BigInt(seconds);
+}
+
+function parseEpochBlocks(): bigint {
+  const raw =
+    argValue("--epoch-blocks=") ||
+    process.env.MAINNET_EPOCH_BLOCKS?.trim() ||
+    String(DEFAULT_MAINNET_EXPECTED_EPOCH_BLOCKS);
+  if (!/^[1-9]\d*$/.test(raw)) {
+    throw new Error(`Invalid epoch blocks "${raw}". Expected decimal integer blocks in [${MIN_EPOCH_BLOCKS}, ${MAX_EPOCH_BLOCKS}].`);
+  }
+  const blocks = Number(raw);
+  if (blocks < MIN_EPOCH_BLOCKS || blocks > MAX_EPOCH_BLOCKS) {
+    throw new Error(`Invalid epoch blocks ${blocks}. Must be between ${MIN_EPOCH_BLOCKS} and ${MAX_EPOCH_BLOCKS} blocks.`);
+  }
+  return BigInt(blocks);
 }
 
 function resolveRequiredAddress(flagPrefix: string, envName: string, label: string) {
@@ -131,6 +149,7 @@ function compileLineaOreV11(repoRoot: string) {
     bytecodeSha256: string;
     runtimeBytecodeSha256: string;
     normalizedExecutableRuntimeSha256: string;
+    runtimeImmutableReferences?: Array<{ start: number; length: number }>;
   };
   const mainnetManifestRaw = fs.readFileSync(path.resolve(repoRoot, MAINNET_MANIFEST_PATH), "utf8");
   const mainnetManifest = parseV11MainnetDeploymentManifest(mainnetManifestRaw);
@@ -200,9 +219,43 @@ function compileLineaOreV11(repoRoot: string) {
     bytecodeSha256,
     runtimeBytecodeSha256,
     normalizedExecutableRuntimeSha256: mainnetManifest.normalizedExecutableRuntimeSha256,
+    runtimeImmutableReferences: compilationManifest.runtimeImmutableReferences ?? [],
     runtimeBytes: runtimeHex.length / 2,
     mainnetManifest,
   };
+}
+
+function stripSolidityMetadata(bytecodeHex: string): string {
+  if (bytecodeHex.length < 4) return bytecodeHex;
+  const encodedLength = bytecodeHex.slice(-4);
+  if (!/^[0-9a-f]{4}$/i.test(encodedLength)) return bytecodeHex;
+  const metadataBytes = Number.parseInt(encodedLength, 16);
+  const metadataHexLength = (metadataBytes + 2) * 2;
+  if (metadataBytes === 0 || metadataHexLength > bytecodeHex.length) return bytecodeHex;
+  return bytecodeHex.slice(0, -metadataHexLength);
+}
+
+function computeNormalizedExecutableRuntimeSha256(
+  rawCodeHex: string,
+  references: ReadonlyArray<{ start: number; length: number }>,
+): string {
+  const cleanHex = (rawCodeHex.startsWith("0x") ? rawCodeHex.slice(2) : rawCodeHex).toLowerCase();
+  const executable = stripSolidityMetadata(cleanHex);
+  let normalized = executable;
+  let previousEnd = 0;
+  for (const reference of references) {
+    if (
+      reference.length !== 32 ||
+      reference.start < previousEnd ||
+      reference.start + reference.length > normalized.length / 2
+    ) {
+      throw new Error("V11 immutable reference layout is invalid against deployed runtime bytecode.");
+    }
+    const start = reference.start * 2;
+    normalized = `${normalized.slice(0, start)}${"0".repeat(reference.length * 2)}${normalized.slice(start + reference.length * 2)}`;
+    previousEnd = reference.start + reference.length;
+  }
+  return sha256Hex(normalized);
 }
 
 async function main() {
@@ -253,7 +306,13 @@ async function main() {
       `Configured epoch duration ${epochDuration.toString()}s does not match ${MAINNET_MANIFEST_PATH} (${compiled.mainnetManifest.epochDurationSeconds}s).`,
     );
   }
-  const constructorArgs = [lineaToken, initialOwner, treasuryRecipient, epochDuration] as const;
+  const epochBlocks = parseEpochBlocks();
+  if (epochBlocks !== BigInt(compiled.mainnetManifest.epochBlocks)) {
+    throw new Error(
+      `Configured epoch blocks ${epochBlocks.toString()} does not match ${MAINNET_MANIFEST_PATH} (${compiled.mainnetManifest.epochBlocks}).`,
+    );
+  }
+  const constructorArgs = [lineaToken, initialOwner, treasuryRecipient, epochDuration, epochBlocks] as const;
 
   let rpcChecks: Record<string, unknown> | null = null;
   if (checkRpc) {
@@ -262,10 +321,11 @@ async function main() {
       getStableLineaReadRpcs(rpcInput, network).map((url) => http(url, { timeout: 25_000, retryCount: 2 })),
     );
     const publicClient = createPublicClient({ chain, transport: readTransport });
-    const [rpcChainId, tokenCode, ownerCode] = await Promise.all([
+    const [rpcChainId, tokenCode, ownerCode, treasuryCode] = await Promise.all([
       publicClient.getChainId(),
       publicClient.getCode({ address: lineaToken }),
       publicClient.getCode({ address: initialOwner }),
+      publicClient.getCode({ address: treasuryRecipient }),
     ]);
     if (rpcChainId !== MAINNET_CHAIN_ID) {
       throw new Error(`RPC chain ID mismatch: expected ${MAINNET_CHAIN_ID}, got ${rpcChainId}.`);
@@ -279,10 +339,17 @@ async function main() {
         `initialOwner ${initialOwner} has no deployed contract code (expected Safe multisig or TimelockController). Pass --allow-eoa-owner only if deliberately deploying with temporary EOA ownership transfer.`,
       );
     }
+    const treasuryHasContractCode = Boolean(treasuryCode && treasuryCode !== "0x");
+    if (!treasuryHasContractCode && !allowEoaOwner) {
+      throw new Error(
+        `treasuryRecipient ${treasuryRecipient} has no deployed contract code (expected Safe multisig). Pass --allow-eoa-owner only if deliberately deploying with an EOA treasury recipient.`,
+      );
+    }
     rpcChecks = {
       rpcChainId,
       tokenHasCode: true,
       ownerHasContractCode,
+      treasuryHasContractCode,
       allowEoaOwner,
     };
   }
@@ -302,6 +369,7 @@ async function main() {
             initialOwner,
             treasuryRecipient,
             epochDuration: epochDuration.toString(),
+            epochBlocks: epochBlocks.toString(),
           },
           compilation: {
             abiSha256: compiled.abiSha256,
@@ -348,7 +416,8 @@ async function main() {
   });
   const feeEstimate = await publicClient.estimateFeesPerGas();
   const maxFeePerGas = feeEstimate.maxFeePerGas ?? feeEstimate.gasPrice ?? 2_000_000_000n;
-  const maxPriorityFeePerGas = feeEstimate.maxPriorityFeePerGas ?? 100_000_000n;
+  const rawPriorityFee = feeEstimate.maxPriorityFeePerGas ?? 100_000_000n;
+  const maxPriorityFeePerGas = rawPriorityFee > maxFeePerGas ? maxFeePerGas : rawPriorityFee;
   const gasLimit = (estimatedGas * 120n) / 100n;
   const maxCostWei = gasLimit * maxFeePerGas;
 
@@ -379,14 +448,47 @@ async function main() {
   }
 
   const deployedAddress = getAddress(receipt.contractAddress);
-  const [onChainOwner, onChainTreasury, onChainToken, onChainEpochDuration, onChainEpoch] =
+  const [onChainOwner, onChainTreasury, onChainToken, onChainEpochDuration, onChainEpochBlocks, onChainEpoch, deployedCode] =
     await Promise.all([
       publicClient.readContract({ address: deployedAddress, abi: compiled.abi, functionName: "owner" }),
       publicClient.readContract({ address: deployedAddress, abi: compiled.abi, functionName: "treasuryRecipient" }),
       publicClient.readContract({ address: deployedAddress, abi: compiled.abi, functionName: "lineaToken" }),
       publicClient.readContract({ address: deployedAddress, abi: compiled.abi, functionName: "epochDuration" }),
+      publicClient.readContract({ address: deployedAddress, abi: compiled.abi, functionName: "epochBlocks" }),
       publicClient.readContract({ address: deployedAddress, abi: compiled.abi, functionName: "currentEpoch" }),
+      publicClient.getCode({ address: deployedAddress }),
     ]);
+
+  if (!deployedCode || deployedCode === "0x") {
+    throw new Error(`Post-deploy verification failed: no contract bytecode found at ${deployedAddress}.`);
+  }
+  const onChainNormalizedExecutableSha256 = computeNormalizedExecutableRuntimeSha256(
+    deployedCode,
+    compiled.runtimeImmutableReferences,
+  );
+  if (onChainNormalizedExecutableSha256 !== compiled.normalizedExecutableRuntimeSha256) {
+    throw new Error(
+      `Post-deploy normalized runtime bytecode hash mismatch: expected ${compiled.normalizedExecutableRuntimeSha256}, got ${onChainNormalizedExecutableSha256}.`,
+    );
+  }
+  if (getAddress(String(onChainOwner)) !== initialOwner) {
+    throw new Error(`Post-deploy owner mismatch: expected ${initialOwner}, got ${String(onChainOwner)}.`);
+  }
+  if (getAddress(String(onChainTreasury)) !== treasuryRecipient) {
+    throw new Error(`Post-deploy treasuryRecipient mismatch: expected ${treasuryRecipient}, got ${String(onChainTreasury)}.`);
+  }
+  if (getAddress(String(onChainToken)) !== lineaToken) {
+    throw new Error(`Post-deploy lineaToken mismatch: expected ${lineaToken}, got ${String(onChainToken)}.`);
+  }
+  if (BigInt(onChainEpochDuration as bigint | number) !== epochDuration) {
+    throw new Error(`Post-deploy epochDuration mismatch: expected ${epochDuration.toString()}, got ${String(onChainEpochDuration)}.`);
+  }
+  if (BigInt(onChainEpochBlocks as bigint | number) !== epochBlocks) {
+    throw new Error(`Post-deploy epochBlocks mismatch: expected ${epochBlocks.toString()}, got ${String(onChainEpochBlocks)}.`);
+  }
+  if (BigInt(onChainEpoch as bigint | number) !== 1n) {
+    throw new Error(`Post-deploy currentEpoch mismatch: expected 1, got ${String(onChainEpoch)}.`);
+  }
 
   console.log(
     JSON.stringify(
@@ -400,11 +502,14 @@ async function main() {
         deploymentTransactionHash: txHash,
         deployBlock: receipt.blockNumber.toString(),
         gasUsed: receipt.gasUsed.toString(),
+        verifiedPostDeployInvariants: true,
+        onChainNormalizedExecutableSha256,
         onChain: {
           owner: String(onChainOwner),
           treasuryRecipient: String(onChainTreasury),
           lineaToken: String(onChainToken),
           epochDuration: String(onChainEpochDuration),
+          epochBlocks: String(onChainEpochBlocks),
           currentEpoch: String(onChainEpoch),
         },
         compilation: {

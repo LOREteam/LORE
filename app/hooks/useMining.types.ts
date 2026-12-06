@@ -24,6 +24,12 @@ export interface AutoMineUiState {
   runningParams: RunningParams;
 }
 
+export interface ManualBetLifecycleStage {
+  step: "settling" | "approving" | "signing" | "confirming" | "confirmed";
+  hadApproval: boolean;
+  txHash: `0x${string}` | null;
+}
+
 export interface UseMiningOptions {
   refetchAllowance: () => void;
   refetchTileData: () => void;
@@ -36,4 +42,5 @@ export interface UseMiningOptions {
   refreshSession?: RefreshSessionFn;
   onAutoMineBetConfirmed?: () => void;
   onNotify?: MiningNotifyFn;
+  writeContractAsync?: (args: unknown) => Promise<`0x${string}`>;
 }

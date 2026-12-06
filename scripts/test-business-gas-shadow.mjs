@@ -91,7 +91,7 @@ async function runMiningRuntimeHelperBehaviorTests() {
 
   events.length = 0;
   const bufferedGas = await helpers.estimateGas("placeBet", [1n, 2n], 1n);
-  assert.equal(bufferedGas, 181n, "the shadow result must not replace the buffered baseline gas limit");
+  assert.equal(bufferedGas, 126n, "the shadow result must not replace the buffered baseline gas limit");
   assert.deepEqual(events, [
     { kind: "baseline", functionName: "placeBet", args: [1n, 2n] },
     { kind: "shadow", baselineGas: 100n, tag: "wallet-mining" },
@@ -167,6 +167,19 @@ export async function runGasShadowBehaviorTests() {
   assert.equal(requests.length, 2);
   assert.equal(logs.at(-1).data.ratioBps, null);
 
+  await recorder(shadowOptions({
+    request: async (request) => {
+      requests.push(request);
+      return { baseFeePerGas: "0x7", gasLimit: "0x249f0", priorityFeePerGas: "0x1" };
+    },
+  }, {
+    tag: "object-response",
+    baselineGas: 100_000n,
+  }));
+  assert.equal(requests.length, 3);
+  assert.equal(logs.at(-1).data.lineaGas, 150_000n);
+  assert.equal(logs.at(-1).data.ratioBps, 15_000);
+
   const unavailableCases = [
     [new Error("request timed out token=timeout-secret"), "timeout"],
     [Object.assign(new Error("provider secret"), { code: -32601 }), "method-unsupported"],
@@ -228,11 +241,13 @@ export async function runGasShadowBehaviorTests() {
   assert.doesNotThrow(() => miningGasPolicy.assertSufficientNativeGasBalance(hugeRequiredCost, hugeRequiredCost));
   assert.doesNotThrow(() => miningGasPolicy.assertSufficientNativeGasBalance(hugeRequiredCost + 1n, hugeRequiredCost));
 
-  assert.equal(miningGasPolicy.getBufferedMiningGasLimit(100n, 100n, 1n), 181n);
+  assert.equal(miningGasPolicy.getBufferedMiningGasLimit(100n, 100n, 1n), 126n);
   assert.equal(miningGasPolicy.getBufferedMiningGasLimit(100n, 200n, 1n), 200n);
   const hugeBaseline = 9_007_199_254_740_993n;
   assert.equal(
     miningGasPolicy.getBufferedMiningGasLimit(hugeBaseline, 0n, 7n),
-    16_212_958_658_533_794n,
+    11_258_999_068_426_248n,
   );
+  assert.equal(miningGasPolicy.getDynamicPlaceBatchMinGas(1, false), 152_000n);
+  assert.equal(miningGasPolicy.getDynamicPlaceBatchMinGas(25, true), 550_000n);
 }

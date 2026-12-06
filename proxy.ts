@@ -31,10 +31,31 @@ function buildContentSecurityPolicy(nonce: string) {
     "base-uri 'self'",
     "form-action 'self'",
     !isDev ? "upgrade-insecure-requests" : "",
-  ].join("; ");
+  ].filter(Boolean).join("; ");
+}
+
+const API_CONTENT_SECURITY_POLICY = "default-src 'none'; frame-ancestors 'none'";
+
+function applyCommonSecurityHeaders(response: NextResponse, contentSecurityPolicy: string) {
+  response.headers.set("Content-Security-Policy", contentSecurityPolicy);
+  response.headers.set("X-Content-Type-Options", "nosniff");
+  response.headers.set("X-Frame-Options", "DENY");
+  response.headers.set("Referrer-Policy", "strict-origin-when-cross-origin");
+  response.headers.set("X-DNS-Prefetch-Control", "off");
+  response.headers.set("X-Permitted-Cross-Domain-Policies", "none");
+  response.headers.set("Cross-Origin-Resource-Policy", "same-site");
+  response.headers.set("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=(), usb=(), bluetooth=()");
+  if (!isDev) {
+    response.headers.set("Strict-Transport-Security", "max-age=31536000; includeSubDomains; preload");
+  }
+  return response;
 }
 
 export function proxy(request: NextRequest) {
+  if (request.nextUrl.pathname.startsWith("/api/")) {
+    return applyCommonSecurityHeaders(NextResponse.next(), API_CONTENT_SECURITY_POLICY);
+  }
+
   const nonce = createNonce();
   const contentSecurityPolicy = buildContentSecurityPolicy(nonce);
   const requestHeaders = new Headers(request.headers);
@@ -47,21 +68,9 @@ export function proxy(request: NextRequest) {
     },
   });
 
-  response.headers.set("Content-Security-Policy", contentSecurityPolicy);
-  response.headers.set("X-Content-Type-Options", "nosniff");
-  response.headers.set("X-Frame-Options", "DENY");
-  response.headers.set("Referrer-Policy", "strict-origin-when-cross-origin");
-  response.headers.set("X-DNS-Prefetch-Control", "off");
-  response.headers.set("X-Permitted-Cross-Domain-Policies", "none");
-  response.headers.set("Cross-Origin-Resource-Policy", "same-site");
-  response.headers.set("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=(), usb=(), bluetooth=()");
-  if (!isDev) {
-    response.headers.set("Strict-Transport-Security", "max-age=31536000; includeSubDomains; preload");
-  }
-
-  return response;
+  return applyCommonSecurityHeaders(response, contentSecurityPolicy);
 }
 
 export const config = {
-  matcher: ["/((?!_next/static|_next/image|favicon.ico|icon.png|.*\\.(?:svg|png|jpg|jpeg|gif|webp|ico)$).*)"],
+  matcher: ["/((?!_next/static|_next/image|favicon.ico|icon.png|early-runtime\\.js|.*\\.(?:svg|png|jpg|jpeg|gif|webp|avif|ico|woff2)$).*)"],
 };

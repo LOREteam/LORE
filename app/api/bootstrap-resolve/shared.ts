@@ -1,23 +1,27 @@
 import { timingSafeEqual } from "node:crypto";
-import { createPublicClient, http } from "viem";
+import { createPublicClient, fallback, http } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
-import { RESOLVE_ABI } from "../../../config/abi";
+import { GAME_ABI, RESOLVE_ABI } from "../../../config/abi";
+import { getPreferredLineaRpcs } from "../../../config/publicConfig";
 import { selectKeeperAgreementRpcUrls } from "../../../server/keeperSigningSafety";
 import {
   acquireExpiringLock,
+  releaseExpiringLock,
   reserveKeeperDailyBudget,
   type KeeperDailyBudgetReservationInput,
 } from "../../../server/storage";
 import {
   acquireExternalExpiringLock,
   hasPublicExternalRateLimitStore,
+  releaseExternalExpiringLock,
   reserveExternalKeeperDailyBudget,
   requiresExternalSharedLock,
 } from "../_lib/externalRateLimit";
-import { APP_CHAIN, CONTRACT_ADDRESS, SERVER_RPC_URLS } from "../_lib/dataBridge";
+import { APP_CHAIN, APP_NETWORK, CONTRACT_ADDRESS, SERVER_RPC_URLS } from "../_lib/dataBridge";
 import { logRouteError } from "../_lib/routeError";
 
 export const BOOTSTRAP_RESOLVE_ABI = RESOLVE_ABI;
+export const BOOTSTRAP_GAME_ABI = GAME_ABI;
 
 // Empty epochs advance on demand through the contract bet paths, so the keeper
 // is reserved for funded epochs that remain stuck after their deadline.
@@ -85,12 +89,14 @@ export function getResolveNoopReason(message: string): string | null {
     return "resolve_fee_bump_needed";
   }
   if (lower.includes("alreadyresolved")) return "epoch_already_resolved";
-  if (lower.includes("canonlyresolvecurrent")) return "epoch_no_longer_current";
+  if (lower.includes("canonlyresolvecurrent") || lower.includes("unexpectedepoch")) return "epoch_no_longer_current";
   if (lower.includes("timernotended")) return "epoch_not_expired";
   if (lower.includes("revealblocknotreached")) return "reveal_block_not_reached";
   if (lower.includes("resolvealreadycommitted")) return "resolve_already_committed";
+  if (lower.includes("revealwindowstillactive")) return "reveal_window_still_active";
   if (lower.includes("revealwindowexpired")) return "reveal_window_expired";
   if (lower.includes("resolvenotcommitted")) return "resolve_not_committed";
+  if (lower.includes("solostandingepochcannotresolve")) return "solo_standing_paused";
   return null;
 }
 
@@ -123,6 +129,31 @@ export function getBootstrapAgreementClients() {
     rpcUrls,
     clients: [createRpcClient(rpcUrls[0]), createRpcClient(rpcUrls[1])] as const,
   };
+}
+
+function isKnownReadOnlyLineaRpc(url: string) {
+  if (APP_NETWORK !== "sepolia") return false;
+  const normalized = url.toLowerCase();
+  return (
+    normalized.includes("linea-sepolia.drpc.org") ||
+    normalized.includes("rpc.sepolia.linea.build")
+  );
+}
+
+export function getBootstrapBroadcastRpcUrls() {
+  const preferred = getPreferredLineaRpcs(process.env.KEEPER_RPC_URL, APP_NETWORK);
+  const writable = preferred.filter((url) => !isKnownReadOnlyLineaRpc(url));
+  return writable.length > 0 ? writable : preferred;
+}
+
+export function getBootstrapBroadcastClient() {
+  const rpcUrls = getBootstrapBroadcastRpcUrls();
+  return createPublicClient({
+    chain: APP_CHAIN,
+    transport: fallback(
+      rpcUrls.map((url) => http(url, { timeout: 15_000, retryCount: 1 })),
+    ),
+  });
 }
 
 export async function acquireResolveLock(epoch: bigint) {
@@ -161,6 +192,28 @@ export async function acquireResolveLock(epoch: bigint) {
     if (now - lastResolveAttemptAt < RESOLVE_OPERATION_LOCK_TTL_MS) return false;
     lastResolveAttemptAt = now;
     return true;
+  }
+}
+
+export async function releaseResolveLock() {
+  lastResolveAttemptAt = 0;
+  if (requiresExternalSharedLock()) {
+    try {
+      await releaseExternalExpiringLock(RESOLVE_LOCK_PATH);
+    } catch (err) {
+      logRouteError("api/bootstrap-resolve", err, {
+        phase: "external-lock-release",
+      });
+    }
+    return;
+  }
+
+  try {
+    releaseExpiringLock(RESOLVE_LOCK_PATH, "keeper");
+  } catch (err) {
+    logRouteError("api/bootstrap-resolve", err, {
+      phase: "sqlite-lock-release",
+    });
   }
 }
 

@@ -120,7 +120,7 @@ export function parseLiveIndexerProgress(lines: readonly string[]): LiveIndexerP
       continue;
     }
 
-    if (/\[indexer\]\s+Chunk\s+(\d+)\/(\d+)\s+written to local SQLite/i.test(line)) {
+    if (/\[indexer\]\s+Chunk\s+(\d+)\/(\d+)\s+(?:written|committed) to local SQLite/i.test(line)) {
       wroteChunk = true;
     }
   }

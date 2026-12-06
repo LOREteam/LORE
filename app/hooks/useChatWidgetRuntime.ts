@@ -44,8 +44,26 @@ export function useChatWidgetRuntime({
       return;
     }
 
-    const nextTarget = document.getElementById("chat-panel-slot") ?? document.body;
-    setMountTarget((current) => (current === nextTarget ? current : nextTarget));
+    const resolveTarget = () => {
+      const slot = document.getElementById("chat-panel-slot");
+      const nextTarget = slot && slot.isConnected ? slot : document.body;
+      setMountTarget((current) => (current === nextTarget && current?.isConnected ? current : nextTarget));
+    };
+
+    resolveTarget();
+    let rafId = 0;
+    const scheduleResolve = () => {
+      window.cancelAnimationFrame(rafId);
+      rafId = window.requestAnimationFrame(resolveTarget);
+    };
+
+    window.addEventListener("resize", scheduleResolve);
+    window.addEventListener("lore:sync-chat-portal", scheduleResolve);
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      window.removeEventListener("resize", scheduleResolve);
+      window.removeEventListener("lore:sync-chat-portal", scheduleResolve);
+    };
   }, [open, portalReady]);
 
   useEffect(() => {

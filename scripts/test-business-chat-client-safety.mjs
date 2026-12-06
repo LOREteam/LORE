@@ -96,9 +96,23 @@ try {
       publicClient: {
         multicall: async (request) => {
           multicallRequests.push(request);
-          return request.contracts[0]?.functionName === "userTileBets" || request.contracts[0]?.functionName === "userBets"
-            ? [{ result: 2n }]
-            : [{ result: 4n }];
+          return request.contracts.map((contractCall) => {
+            if (contractCall?.functionName === "getUserBets") {
+              const bets = Array(25).fill(0n);
+              bets[0] = 2n;
+              return { status: "success", result: bets };
+            }
+            if (contractCall?.functionName === "userTileBets" || contractCall?.functionName === "userBets") {
+              return { status: "success", result: 2n };
+            }
+            if (contractCall?.functionName === "epochs") {
+              return {
+                status: "success",
+                result: [10n, 10n, 0n, 0n, 0n, 1, true, true, false, false, "0x0000000000000000000000000000000000000000", 0n],
+              };
+            }
+            return { status: "success", result: 4n };
+          });
         },
       },
     },
@@ -146,7 +160,10 @@ try {
     invalidSummaryRejected = true;
   }
   const userBetsRequest = multicallRequests.find(
-    (request) => request.contracts[0]?.functionName === "userTileBets" || request.contracts[0]?.functionName === "userBets",
+    (request) =>
+      request.contracts[0]?.functionName === "getUserBets" ||
+      request.contracts[0]?.functionName === "userTileBets" ||
+      request.contracts[0]?.functionName === "userBets",
   );
 
   let routeCalls = 0;
@@ -193,9 +210,15 @@ try {
   }));
   const invalidBody = await invalidResponse.json();
 
+  const firstContractCall = userBetsRequest?.contracts[0];
+  const normalizedUserArg =
+    firstContractCall?.functionName === "getUserBets"
+      ? (firstContractCall.args?.[1] ?? null)
+      : (firstContractCall?.args?.[2] ?? null);
+
   probeResult = {
     summary: {
-      normalizedUserArg: userBetsRequest?.contracts[0]?.args[2] ?? null,
+      normalizedUserArg,
       invalidRejected: invalidSummaryRejected,
       storageMockCalls,
       multicallMockCalls: multicallRequests.length,
@@ -1571,7 +1594,7 @@ export async function runChatAndClientSafetyTests() {
       normalizedUserArg: "0x52908400098527886e0f7030069857d2e4169ee7",
       invalidRejected: true,
       storageMockCalls: 1,
-      multicallMockCalls: 2,
+      multicallMockCalls: 1,
       recoveryMockCalls: 0,
       reward: "5",
       fetchCalls: 0,

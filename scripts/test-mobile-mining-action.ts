@@ -6,13 +6,27 @@ import {
   deriveAutoMinerAction,
   deriveManualMiningAction,
   deriveWalletCta,
+  scaleManualBetAmount,
 } from "../app/components/BetPanel";
 import {
   formatExactMobileBetTotal,
   HubSidePanel,
   summarizeMobileTileSelection,
 } from "../app/components/HubSidePanel";
+import {
+  pickFresherEpochTuple,
+  resolveLatestPositiveEpoch,
+} from "../app/hooks/useGameEffectiveState";
 import { createWalletSetupGuard, runWalletSetupAttempt } from "../app/lib/walletSetup";
+
+assert.equal(resolveLatestPositiveEpoch(104n, 105n), 105n, "SSE epoch ahead of cached wagmi read must win");
+assert.equal(resolveLatestPositiveEpoch(106n, 105n), 106n, "live contract epoch ahead of SSE snapshot must win");
+assert.equal(resolveLatestPositiveEpoch(undefined, 105n), 105n, "disabled wagmi read must fall back to SSE epoch");
+assert.deepEqual(
+  pickFresherEpochTuple([10n, 9n, 0n, false, false, false], [10n, 9n, 7n, true, false, false]),
+  [10n, 9n, 7n, true, false, false],
+  "resolved SSE epoch tuple must supersede an unresolved wagmi cache entry",
+);
 
 assert.equal(
   formatExactMobileBetTotal("0.123456789123456789", 25),
@@ -28,6 +42,8 @@ assert.equal(formatExactMobileBetTotal("1,25", 4), "5", "localized decimal input
 assert.equal(formatExactMobileBetTotal("1e3", 2), null, "exponential notation must fail closed");
 assert.equal(formatExactMobileBetTotal("0.0000000000000000001", 2), null, "precision overflow must fail closed");
 assert.equal(formatExactMobileBetTotal("1", 26), null, "out-of-grid selection counts must fail closed");
+assert.equal(formatExactMobileBetTotal("0.5", 4, 1), null, "protocol minimum stake must reject sub-1 LINEA totals");
+assert.equal(scaleManualBetAmount("1", 0.5), "1", "0.5x quick button must clamp at MIN_BET_PER_TILE_LINEA = 1");
 
 assert.deepEqual(
   summarizeMobileTileSelection([25, 3, 3, 1, 12, 0, 26]),
@@ -154,6 +170,24 @@ assert.deepEqual(
   deriveAutoMinerAction({ ...autoBase, isAutoMining: true }),
   { disabled: false, label: "STOP BOT", variant: "danger" },
   "active Auto-Miner must keep the guarded stop action available",
+);
+assert.deepEqual(
+  deriveAutoMinerAction({
+    ...autoBase,
+    isAutoMining: true,
+    isDisabled: true,
+    isPending: true,
+    liveStateReady: false,
+    readOnlyReason: "Protocol paused",
+    autoMinePhase: "retry-wait",
+  }),
+  { disabled: false, label: "STOP BOT", variant: "danger" },
+  "STOP BOT must stay clickable during reveal, sync loss, pending tx, and read-only pause",
+);
+assert.deepEqual(
+  deriveAutoMinerAction({ ...autoBase, demoMode: true }),
+  { disabled: true, label: "DEMO MANUAL ONLY", variant: "locked" },
+  "Demo Mode must lock Auto-Miner start action to isolate real funds",
 );
 assert.deepEqual(
   deriveAutoMinerAction({ ...autoBase, autoMinePhase: "retry-wait", isDisabled: true }),
@@ -293,15 +327,10 @@ assert.equal(
 assert.match(betPanelSource, /mobileActionDocked && "max-\[899px\]:hidden"/);
 assert.match(sidePanelSource, /window\.visualViewport/);
 assert.match(sidePanelSource, /env\(safe-area-inset-bottom\)/);
-assert.match(
-  gameplayStageClass,
-  /min-\[900px\]:backdrop-blur-md/,
-  "mobile gameplay must not create a backdrop-filter containing block around the fixed action dock",
-);
 assert.doesNotMatch(
   gameplayStageClass,
-  /(?:^|\s)backdrop-blur-md(?:\s|$)/,
-  "an unscoped mobile backdrop filter would move and clip the fixed action dock",
+  /backdrop-blur/,
+  "gameplay-stage must not apply backdrop-blur across the stage (avoids full-stage GPU blur over particles and fixed dock containing blocks)",
 );
 assert.doesNotMatch(hubSource, /MobileManualActionBar/, "the obsolete second mobile action implementation must be removed");
 

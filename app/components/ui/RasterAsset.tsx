@@ -1,0 +1,169 @@
+"use client";
+
+import React, { useEffect, useState } from "react";
+import { cn } from "../../lib/cn";
+
+type AssetAvailability = "ok" | "missing";
+
+const assetStatusCache = new Map<string, AssetAvailability>();
+const pendingAssetProbes = new Map<string, Promise<AssetAvailability>>();
+// Keep decoded sprite references alive so state transitions (e.g. tile click -> tile-selected.png) paint in <1ms
+const decodedSpriteKeepAlive = new Map<string, HTMLImageElement>();
+
+function probeRasterAsset(src: string): Promise<AssetAvailability> {
+  const cached = assetStatusCache.get(src);
+  if (cached) return Promise.resolve(cached);
+
+  const inFlight = pendingAssetProbes.get(src);
+  if (inFlight) return inFlight;
+
+  const probe = new Promise<AssetAvailability>((resolve) => {
+    if (typeof window === "undefined") {
+      resolve("missing");
+      return;
+    }
+
+    const img = new window.Image();
+    img.decoding = "async";
+    img.onload = () => {
+      const finish = () => {
+        const status: AssetAvailability = img.naturalWidth > 0 ? "ok" : "missing";
+        assetStatusCache.set(src, status);
+        if (status === "ok") {
+          decodedSpriteKeepAlive.set(src, img);
+        }
+        pendingAssetProbes.delete(src);
+        resolve(status);
+      };
+      if (typeof img.decode === "function") {
+        img.decode().then(finish, finish);
+      } else {
+        finish();
+      }
+    };
+    img.onerror = () => {
+      assetStatusCache.set(src, "missing");
+      pendingAssetProbes.delete(src);
+      resolve("missing");
+    };
+    img.src = src;
+  });
+
+  pendingAssetProbes.set(src, probe);
+  return probe;
+}
+
+export function preloadRasterAssets(srcs: readonly string[]): void {
+  if (typeof window === "undefined") return;
+  for (const src of srcs) {
+    if (src) void probeRasterAsset(src);
+  }
+}
+
+function useResilientRasterSrc(src: string, fallbackSrc?: string): {
+  activeSrc: string | null;
+  onError: () => void;
+} {
+  const [failedPrimary, setFailedPrimary] = useState(
+    () => assetStatusCache.get(src) === "missing",
+  );
+  const [failedFallback, setFailedFallback] = useState(
+    () => Boolean(fallbackSrc && assetStatusCache.get(fallbackSrc) === "missing"),
+  );
+
+  useEffect(() => {
+    setFailedPrimary(assetStatusCache.get(src) === "missing");
+    setFailedFallback(Boolean(fallbackSrc && assetStatusCache.get(fallbackSrc) === "missing"));
+  }, [src, fallbackSrc]);
+
+  const activeSrc = !failedPrimary
+    ? src
+    : fallbackSrc && fallbackSrc !== src && !failedFallback
+      ? fallbackSrc
+      : null;
+
+  const onError = () => {
+    if (!failedPrimary) {
+      assetStatusCache.set(src, "missing");
+      setFailedPrimary(true);
+    } else if (fallbackSrc) {
+      assetStatusCache.set(fallbackSrc, "missing");
+      setFailedFallback(true);
+    }
+  };
+
+  return { activeSrc, onError };
+}
+
+/**
+ * Renders a raster UI asset from `/public/assets/ui/` as an immediate non-blocking layer.
+ * Renders directly on first paint (avoiding blank flashes and Chromium compositing glitches),
+ * while gracefully falling back via `onError` if any asset file is absent.
+ */
+export const RasterLayer = React.memo(function RasterLayer({
+  src,
+  fallbackSrc,
+  fit = "fill",
+  className,
+}: {
+  src: string;
+  fallbackSrc?: string;
+  fit?: "cover" | "contain" | "fill";
+  className?: string;
+}) {
+  const { activeSrc, onError } = useResilientRasterSrc(src, fallbackSrc);
+
+  if (!activeSrc) return null;
+
+  const fitClass =
+    fit === "cover"
+      ? "object-cover"
+      : fit === "contain"
+        ? "object-contain"
+        : "object-fill";
+
+  return (
+    // eslint-disable-next-line @next/next/no-img-element
+    <img
+      src={activeSrc}
+      alt=""
+      aria-hidden="true"
+      draggable={false}
+      onError={onError}
+      className={cn(
+        "pointer-events-none absolute inset-0 z-0 h-full w-full select-none",
+        fitClass,
+        className,
+      )}
+    />
+  );
+});
+
+export const RasterIcon = React.memo(function RasterIcon({
+  src,
+  alt,
+  className,
+  fallback,
+}: {
+  src: string;
+  alt: string;
+  className?: string;
+  fallback?: React.ReactNode;
+}) {
+  const { activeSrc, onError } = useResilientRasterSrc(src);
+
+  if (!activeSrc) {
+    return <>{fallback ?? null}</>;
+  }
+
+  return (
+    // eslint-disable-next-line @next/next/no-img-element
+    <img
+      src={activeSrc}
+      alt={alt}
+      draggable={false}
+      onError={onError}
+      className={cn("select-none object-contain", className)}
+    />
+  );
+});

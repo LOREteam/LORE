@@ -7,7 +7,6 @@ import {
   getAddress,
   http,
   toFunctionSelector,
-  type Abi,
   type Address,
   type PublicClient,
 } from "viem";
@@ -52,8 +51,6 @@ const SINGLE_AMOUNT = parsePositiveLineaAmountWeiOrFallback(process.env.TEST_WAL
 const BATCH_AMOUNT = parsePositiveLineaAmountWeiOrFallback(process.env.TEST_WALLET_BATCH_BET_AMOUNT, "1");
 const BATCH_TILE_COUNT = parseOptionalPositiveIntegerInRangeEnv(process.env.TEST_WALLET_BATCH_TILE_COUNT, 3, 1, 24);
 const APPROVE_GAS_FALLBACK = 80_000n;
-const SINGLE_GAS_FALLBACK = 140_000n;
-const BATCH_GAS_FALLBACK = 240_000n;
 const PLAYTEST_GAS_BUFFER_PERCENT = 150n;
 const MAX_UINT256 = (1n << 256n) - 1n;
 const EPOCH_BOUND_BITMAP_SELECTOR = toFunctionSelector(
@@ -168,10 +165,6 @@ function getBudgetedPlaytestGasLimit(
     throw new PlaytestFeeBudgetError("playtest wallet has insufficient native balance for the fixed fee budget");
   }
   return gas;
-}
-
-function isPlaytestFeeBudgetError(error: unknown) {
-  return error instanceof PlaytestFeeBudgetError || isLineaFeePolicyError(error);
 }
 
 async function supportsEpochBoundBets(publicClient: PublicClient) {

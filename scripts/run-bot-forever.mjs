@@ -23,16 +23,19 @@ const SECRET_PATTERNS = [
   /\b0x[a-fA-F0-9]{40,}\b/g,
 ];
 
+const INDEXER_OPERATOR_BLOCKED_EXIT_CODE = 78;
+const tsxCliPath = path.join(projectRoot, "node_modules", "tsx", "dist", "cli.mjs");
+
 const managed = {
   bot: {
-    command: "npm run bot",
+    args: [tsxCliPath, "bot.ts"],
     child: null,
     startedAt: 0,
     restartAttempt: 0,
     consecutiveFastCrashes: 0,
   },
   indexer: {
-    command: "npm run indexer",
+    args: [tsxCliPath, "scripts/indexer.ts", "--watch"],
     child: null,
     startedAt: 0,
     restartAttempt: 0,
@@ -92,10 +95,11 @@ function startManaged(name) {
   meta.startedAt = Date.now();
   console.log(`[bot-supervisor] Starting ${name} at ${new Date().toISOString()}`);
 
-  const child = spawn(meta.command, {
+  const child = spawn(process.execPath, meta.args, {
     cwd: projectRoot,
     stdio: "inherit",
-    shell: true,
+    shell: false,
+    windowsHide: true,
   });
   meta.child = child;
 
@@ -109,6 +113,18 @@ function startManaged(name) {
 
     const uptimeMs = Date.now() - meta.startedAt;
     const reason = signal ? `signal ${signal}` : `code ${String(code ?? "null")}`;
+
+    if (name === "indexer" && code === INDEXER_OPERATOR_BLOCKED_EXIT_CODE) {
+      console.error(
+        `[bot-supervisor] indexer exited with operator-blocked code ${INDEXER_OPERATOR_BLOCKED_EXIT_CODE}. Keeping bot alive, indexer disabled until operator intervenes.`,
+      );
+      void sendAlert(
+        `indexer exited with operator-blocked code ${INDEXER_OPERATOR_BLOCKED_EXIT_CODE} and was disabled; operator intervention required.`,
+        "supervisor-indexer-operator-blocked",
+        60000,
+      );
+      return;
+    }
 
     if (uptimeMs < MIN_UPTIME_MS) {
       meta.consecutiveFastCrashes += 1;

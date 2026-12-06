@@ -64,7 +64,34 @@ export async function planAutoMineRound({
     functionName: "currentEpoch",
   }), "plan.currentEpoch")) as bigint;
 
-  const epochNeedsResolve = lastPlacedEpoch !== null && liveEpoch <= lastPlacedEpoch;
+  let epochNeedsResolve = lastPlacedEpoch !== null && liveEpoch <= lastPlacedEpoch;
+  if (!epochNeedsResolve && lastPlacedEpoch === null && typeof client.getBlockNumber === "function") {
+    try {
+      const [endBlockRaw, epochData, headBlock] = await Promise.all([
+        withMiningRpcTimeout(client.readContract({
+          address: CONTRACT_ADDRESS,
+          abi: GAME_ABI,
+          functionName: "epochEndBlock",
+        }), "plan.epochEndBlock", 8_000) as Promise<bigint | number>,
+        withMiningRpcTimeout(client.readContract({
+          address: CONTRACT_ADDRESS,
+          abi: GAME_ABI,
+          functionName: "epochs",
+          args: [liveEpoch],
+        }), "plan.epochState", 8_000) as Promise<readonly unknown[]>,
+        withMiningRpcTimeout(client.getBlockNumber(), "plan.blockNumber", 8_000),
+      ]);
+      const epochEndBlock = BigInt(endBlockRaw);
+      const resolved = Array.isArray(epochData) && epochData.length >= 8
+        ? Boolean(epochData[7])
+        : Boolean(epochData?.[3]);
+      if (headBlock >= epochEndBlock && !resolved) {
+        epochNeedsResolve = true;
+      }
+    } catch {
+      // Keep liveEpoch fallback if optional block-expiry check fails.
+    }
+  }
   const targetEpoch = epochNeedsResolve ? liveEpoch + 1n : liveEpoch;
   const effectiveBlocks = Math.min(blocks, GRID_SIZE);
   let tilesToAdd = effectiveBlocks;

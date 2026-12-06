@@ -1,25 +1,83 @@
 "use client";
 
-import { useCallback, useRef, useState } from "react";
-import { encodeFunctionData, maxUint256, type PublicClient } from "viem";
+import { useCallback, useMemo, useRef, useState } from "react";
+import { encodeFunctionData, maxUint256, type Abi, type PublicClient } from "viem";
 import {
   APP_CHAIN_ID,
   CONTRACT_ADDRESS,
   GAME_ABI,
   LINEA_TOKEN_ADDRESS,
+  MIN_BET_PER_TILE_LINEA,
+  MIN_BET_PER_TILE_WEI,
   TOKEN_ABI,
   TX_RECEIPT_TIMEOUT_MS,
 } from "../lib/constants";
 import { acquireEoaNonceLockLease } from "../lib/eoaNonceLock";
+import { estimateLineaGasAndFees } from "../lib/lineaEstimateGasShadow";
+import {
+  assertNormalFeeBudget,
+  getFallbackFeeOverrides,
+  getLineaFeeOverrides,
+} from "../lib/lineaFees";
 import { log } from "../lib/logger";
+import { assertSufficientNativeGasBalance, getBufferedMiningGasLimit } from "../lib/miningGasPolicy";
+import {
+  createPendingMiningAgreementClients,
+  readPendingMiningTxState,
+  recoverAndClearPendingMiningTx,
+  waitForPendingMiningReceiptAgreement,
+} from "../lib/miningTxPath";
+import {
+  ensureExpiredEpochReadyForBet,
+  parseEpochWakeupState,
+} from "../lib/mining/dormantEpochWakeup";
 import { tileIdsToMask } from "../lib/tileMask";
 import { parsePositiveLineaAmountWei } from "../lib/tokenAmountMath";
 import { isUserRejection } from "../lib/utils";
-import { normalizeTiles } from "./useMining.shared";
-import type { SilentSendFn } from "./useMining.types";
+import {
+  getBetErrorMessage,
+  normalizeTiles,
+  withMiningRpcTimeout,
+} from "./useMining.shared";
+import type { GasOverrides, SilentSendFn } from "./useMining.types";
 import type { UnclaimedWin } from "../lib/types";
 
+export const MAX_REINVEST_CLAIM_EPOCHS = 128;
+const MIN_GAS_REINVEST = 260_000n;
+
 type NotifyFn = (message: string, tone?: "info" | "success" | "warning" | "danger") => void;
+
+export function selectReinvestWins(
+  unclaimedWins: readonly UnclaimedWin[],
+  maxEpochs = MAX_REINVEST_CLAIM_EPOCHS,
+) {
+  const selectedWins = unclaimedWins.slice(0, maxEpochs);
+  return {
+    selectedWins,
+    claimEpochs: selectedWins.map((entry) => BigInt(entry.epoch)),
+    selectedEpochIds: selectedWins.map((entry) => entry.epoch),
+  };
+}
+
+export function computeReinvestNetPullWei({
+  totalCostWei,
+  claimableWinWei,
+  claimableNearMissWei,
+  vaultBalanceWei,
+}: {
+  totalCostWei: bigint;
+  claimableWinWei: bigint;
+  claimableNearMissWei: bigint;
+  vaultBalanceWei: bigint;
+}): bigint {
+  const safeWin = claimableWinWei > 0n ? claimableWinWei : 0n;
+  const safeNearMiss = claimableNearMissWei > 0n ? claimableNearMissWei : 0n;
+  const safeVault = vaultBalanceWei > 0n ? vaultBalanceWei : 0n;
+  const totalCredit = safeWin + safeNearMiss + safeVault;
+  return totalCostWei > totalCredit ? totalCostWei - totalCredit : 0n;
+}
+
+// Dormant epoch resolution is shared via ensureExpiredEpochReadyForBet in dormantEpochWakeup.ts.
 
 interface UseMiningReinvestOptions {
   address?: `0x${string}`;
@@ -28,8 +86,14 @@ interface UseMiningReinvestOptions {
   publicClient?: PublicClient;
   sendTransactionSilent?: SilentSendFn;
   writeContractAsync?: (args: unknown) => Promise<`0x${string}`>;
+  ensureAllowance?: (
+    requiredAmount: bigint,
+    assertBeforeSend?: () => Promise<void> | void,
+    approvalAmount?: bigint,
+  ) => Promise<void>;
   actualCurrentEpoch: bigint | null | undefined;
   timeLeft?: number;
+  blocksLeft?: number | null;
   alreadyBetThisEpoch?: boolean;
   selectedTiles: number[];
   unclaimedWins: readonly UnclaimedWin[];
@@ -49,8 +113,10 @@ export function useMiningReinvest({
   publicClient,
   sendTransactionSilent,
   writeContractAsync,
+  ensureAllowance,
   actualCurrentEpoch,
   timeLeft = 1,
+  blocksLeft = null,
   alreadyBetThisEpoch = false,
   selectedTiles,
   unclaimedWins,
@@ -63,7 +129,10 @@ export function useMiningReinvest({
   onReinvestSuccess,
 }: UseMiningReinvestOptions) {
   const [isReinvesting, setIsReinvesting] = useState(false);
+  const agreementClients = useMemo(() => createPendingMiningAgreementClients(), []);
   const inFlightRef = useRef(false);
+  const roundStateRef = useRef({ timeLeft, blocksLeft });
+  roundStateRef.current = { timeLeft, blocksLeft };
 
   const handleReinvestWithGuard = useCallback(
     async (betAmountStr: string) => {
@@ -104,6 +173,10 @@ export function useMiningReinvest({
         notify("Enter a valid positive bet amount.", "warning");
         return;
       }
+      if (amountWei < MIN_BET_PER_TILE_WEI) {
+        notify(`Minimum bet is ${MIN_BET_PER_TILE_LINEA} LINEA per tile.`, "warning");
+        return;
+      }
       if (!publicClient) {
         notify("Blockchain RPC client is not ready yet.", "warning");
         return;
@@ -117,121 +190,311 @@ export function useMiningReinvest({
 
       const actorAddr = actor as `0x${string}`;
       const tileMask = tileIdsToMask(normalizedTiles);
-      const claimEpochs = unclaimedWins.map((entry) => BigInt(entry.epoch));
+      const { selectedWins, claimEpochs, selectedEpochIds } = selectReinvestWins(unclaimedWins);
       const totalCostWei = amountWei * BigInt(normalizedTiles.length);
-      const totalClaimableWei = unclaimedWins.reduce((sum, entry) => {
+      const selectedFallbackClaimableWei = selectedWins.reduce((sum, entry) => {
         try {
           return sum + BigInt(entry.amountWei || "0");
         } catch {
           return sum;
         }
       }, 0n);
-      const netPullWei = totalCostWei > totalClaimableWei ? totalCostWei - totalClaimableWei : 0n;
 
       inFlightRef.current = true;
       setIsReinvesting(true);
-      let lease: { release: () => void } | null = null;
       try {
-        lease = await acquireEoaNonceLockLease({
-          chainId: APP_CHAIN_ID,
-          actor: actorAddr.toLowerCase(),
-        });
-
-        if (netPullWei > 0n) {
-          const currentAllowance = (await publicClient.readContract({
-            address: LINEA_TOKEN_ADDRESS,
-            abi: TOKEN_ABI,
-            functionName: "allowance",
-            args: [actorAddr, CONTRACT_ADDRESS],
-          })) as bigint;
-          if (currentAllowance < netPullWei) {
-            notify("Approving LINEA allowance for reinvest delta...", "info");
-            const approveData = encodeFunctionData({
-              abi: TOKEN_ABI,
-              functionName: "approve",
-              args: [CONTRACT_ADDRESS, maxUint256],
-            });
-            const approveHash = useSilent && sendTransactionSilent
-              ? await sendTransactionSilent({
-                  to: LINEA_TOKEN_ADDRESS,
-                  data: approveData,
-                  gas: 90_000n,
-                })
-              : await writeContractAsync!({
-                  address: LINEA_TOKEN_ADDRESS,
-                  abi: TOKEN_ABI,
-                  functionName: "approve",
-                  args: [CONTRACT_ADDRESS, maxUint256],
-                  chainId: APP_CHAIN_ID,
-                });
-            await publicClient.waitForTransactionReceipt({
-              hash: approveHash,
-              timeout: TX_RECEIPT_TIMEOUT_MS,
-            });
+        const existingPending = readPendingMiningTxState(APP_CHAIN_ID, CONTRACT_ADDRESS, actorAddr);
+        if (existingPending) {
+          if (!agreementClients) {
+            notify("Another mining transaction is pending confirmation.", "info");
+            return;
+          }
+          const pendingRecovery = await recoverAndClearPendingMiningTx(agreementClients, existingPending);
+          if (pendingRecovery === "pending" || pendingRecovery === "manual-reconciliation-required") {
+            notify("Wait for the pending mining transaction to finalize before reinvesting.", "info");
+            return;
           }
         }
 
-        const targetEpoch = timeLeft === 0 ? actualCurrentEpoch + 1n : actualCurrentEpoch;
-        const data = encodeFunctionData({
-          abi: GAME_ABI,
-          functionName: "reinvestBetsBitmapForEpoch",
-          args: [targetEpoch, tileMask, amountWei, claimEpochs],
-        });
+        const getNormalFees = async (bump = 0n): Promise<GasOverrides | undefined> => {
+          try {
+            const fees = await withMiningRpcTimeout(publicClient.estimateFeesPerGas(), "reinvest.fees");
+            return getLineaFeeOverrides(fees, APP_CHAIN_ID, 105n + bump, 100n + bump);
+          } catch {
+            return getFallbackFeeOverrides(APP_CHAIN_ID, "normal");
+          }
+        };
 
-        await publicClient.simulateContract({
-          address: CONTRACT_ADDRESS,
-          abi: GAME_ABI,
-          functionName: "reinvestBetsBitmapForEpoch",
-          args: [targetEpoch, tileMask, amountWei, claimEpochs],
-          account: actorAddr,
-        });
+        const assertGasBalance = async (gas: bigint, overrides?: GasOverrides) => {
+          const feePerGas =
+            (overrides &&
+              ("gasPrice" in overrides
+                ? overrides.gasPrice
+                : "maxFeePerGas" in overrides
+                  ? overrides.maxFeePerGas
+                  : undefined)) ?? 0n;
+          const nativeBal = await withMiningRpcTimeout(
+            publicClient.getBalance({ address: actorAddr }),
+            "reinvest.nativeBalance",
+          );
+          assertSufficientNativeGasBalance(nativeBal, gas * feePerGas);
+        };
 
-        let gas = 420_000n;
+        let claimableWinWei = selectedFallbackClaimableWei;
+        let claimableNearMissWei = 0n;
+        let vaultBalWei = 0n;
+        let summaryVerifiedOnChain = false;
         try {
-          const estimated = await publicClient.estimateGas({
-            account: actorAddr,
-            to: CONTRACT_ADDRESS,
-            data,
-          });
-          gas = estimated + 80_000n;
+          let summaryRes: unknown = null;
+          let vaultRes: unknown = null;
+          try {
+            const mcResults = await withMiningRpcTimeout(
+              publicClient.multicall({
+                allowFailure: true,
+                contracts: [
+                  {
+                    address: CONTRACT_ADDRESS,
+                    abi: GAME_ABI,
+                    functionName: "getClaimableSummary",
+                    args: [actorAddr, claimEpochs],
+                  },
+                  {
+                    address: CONTRACT_ADDRESS,
+                    abi: GAME_ABI,
+                    functionName: "vaultBalance",
+                    args: [actorAddr],
+                  },
+                ],
+              }),
+              "reinvest.creditSummary",
+            );
+            summaryRes = mcResults[0]?.status === "success" ? mcResults[0].result : null;
+            vaultRes = mcResults[1]?.status === "success" ? mcResults[1].result : null;
+          } catch {
+            [summaryRes, vaultRes] = await Promise.all([
+              withMiningRpcTimeout(
+                publicClient.readContract({
+                  address: CONTRACT_ADDRESS,
+                  abi: GAME_ABI,
+                  functionName: "getClaimableSummary",
+                  args: [actorAddr, claimEpochs],
+                }),
+                "reinvest.getClaimableSummary",
+              ).catch(() => null),
+              withMiningRpcTimeout(
+                publicClient.readContract({
+                  address: CONTRACT_ADDRESS,
+                  abi: GAME_ABI,
+                  functionName: "vaultBalance",
+                  args: [actorAddr],
+                }),
+                "reinvest.vaultBalance",
+              ).catch(() => null),
+            ]);
+          }
+          if (typeof vaultRes === "bigint" && vaultRes >= 0n) {
+            vaultBalWei = vaultRes;
+          }
+          if (Array.isArray(summaryRes) && summaryRes.length >= 2) {
+            claimableWinWei = BigInt((summaryRes[0] as bigint | number | undefined) ?? 0);
+            claimableNearMissWei = BigInt((summaryRes[1] as bigint | number | undefined) ?? 0);
+            summaryVerifiedOnChain = true;
+          }
         } catch {
-          // Keep conservative fallback gas limit after simulation succeeds
+          // Keep selectedWins off-chain sum fallback when view reads are unavailable
+        }
+        if (summaryVerifiedOnChain && claimableWinWei + claimableNearMissWei === 0n) {
+          notify("Selected reward epochs are no longer claimable on-chain.", "info");
+          return;
+        }
+        const netPullWei = computeReinvestNetPullWei({
+          totalCostWei,
+          claimableWinWei,
+          claimableNearMissWei,
+          vaultBalanceWei: vaultBalWei,
+        });
+
+        // Run ensureAllowance before acquiring EOA nonce lease to avoid Web Lock self-contention.
+        if (netPullWei > 0n) {
+          if (ensureAllowance) {
+            await ensureAllowance(netPullWei, undefined, maxUint256);
+          } else {
+            const currentAllowance = (await withMiningRpcTimeout(
+              publicClient.readContract({
+                address: LINEA_TOKEN_ADDRESS,
+                abi: TOKEN_ABI,
+                functionName: "allowance",
+                args: [actorAddr, CONTRACT_ADDRESS],
+              }),
+              "reinvest.allowance",
+            )) as bigint;
+            if (currentAllowance < netPullWei) {
+              notify("Approve LINEA allowance before reinvesting.", "warning");
+              return;
+            }
+          }
         }
 
-        notify("Submitting reinvest & bet transaction...", "info");
-        const hash = useSilent && sendTransactionSilent
-          ? await sendTransactionSilent({
-              to: CONTRACT_ADDRESS,
-              data,
-              gas,
-            })
-          : await writeContractAsync!({
-              address: CONTRACT_ADDRESS,
-              abi: GAME_ABI,
-              functionName: "reinvestBetsBitmapForEpoch",
-              args: [targetEpoch, tileMask, amountWei, claimEpochs],
-              chainId: APP_CHAIN_ID,
-              gas,
-            });
+        let hash: `0x${string}`;
+        let lease: { release: () => void } | null = null;
+        try {
+          lease = await acquireEoaNonceLockLease({
+            chainId: APP_CHAIN_ID,
+            actor: actorAddr.toLowerCase(),
+          });
+          let targetEpoch = actualCurrentEpoch;
+          const { timeLeft: currentTimeLeft, blocksLeft: currentBlocksLeft } = roundStateRef.current;
+          const roundEnded =
+            currentBlocksLeft !== null && currentBlocksLeft !== undefined
+              ? currentBlocksLeft <= 0
+              : currentTimeLeft === 0;
+          if (roundEnded) {
+            const waitSimpleReceipt = async (receiptHash: `0x${string}`) => {
+              if (agreementClients) {
+                return waitForPendingMiningReceiptAgreement(agreementClients, receiptHash, TX_RECEIPT_TIMEOUT_MS);
+              }
+              const r = await publicClient.waitForTransactionReceipt({ hash: receiptHash, timeout: TX_RECEIPT_TIMEOUT_MS });
+              if (r.status !== "success") throw new Error(`Dormant wakeup reverted (tx: ${receiptHash})`);
+              return "confirmed" as const;
+            };
+            const [epTuple, liveEp] = await Promise.all([
+              publicClient.readContract({
+                address: CONTRACT_ADDRESS,
+                abi: GAME_ABI,
+                functionName: "epochs",
+                args: [actualCurrentEpoch],
+              }) as Promise<readonly unknown[]>,
+              publicClient.readContract({
+                address: CONTRACT_ADDRESS,
+                abi: GAME_ABI,
+                functionName: "currentEpoch",
+              }) as Promise<bigint>,
+            ]);
+            const parsedCurrent = parseEpochWakeupState(epTuple);
+            if (liveEp > actualCurrentEpoch) {
+              targetEpoch = liveEp;
+            } else if (parsedCurrent.totalPool === 0n) {
+              targetEpoch = actualCurrentEpoch;
+            } else {
+              const nextCandidate = actualCurrentEpoch + 1n;
+              await ensureExpiredEpochReadyForBet({
+                mode: useSilent ? "silent" : "wallet",
+                expectedEpoch: nextCandidate,
+                client: publicClient,
+                agreementClients,
+                getActorAddress: () => actorAddr,
+                getBumpedFees: getNormalFees,
+                assertNativeGasBalance: assertGasBalance,
+                waitReceipt: waitSimpleReceipt,
+                silentSend: sendTransactionSilent,
+                writeContractAsync,
+                runWithNonceLock: async (_a, op) => op(),
+              });
+              targetEpoch = nextCandidate;
+            }
+          }
+          const data = encodeFunctionData({
+            abi: GAME_ABI,
+            functionName: "reinvestBetsBitmapForEpoch",
+            args: [targetEpoch, tileMask, amountWei, claimEpochs],
+          });
 
-        await publicClient.waitForTransactionReceipt({
-          hash,
-          timeout: TX_RECEIPT_TIMEOUT_MS,
-        });
+          await publicClient.simulateContract({
+            address: CONTRACT_ADDRESS,
+            abi: GAME_ABI,
+            functionName: "reinvestBetsBitmapForEpoch",
+            args: [targetEpoch, tileMask, amountWei, claimEpochs],
+            account: actorAddr,
+          });
+
+          let gas = MIN_GAS_REINVEST;
+          let overrides: GasOverrides | undefined;
+          const lineaEst = await estimateLineaGasAndFees({
+            publicClient,
+            account: actorAddr,
+            to: CONTRACT_ADDRESS,
+            abi: GAME_ABI as Abi,
+            functionName: "reinvestBetsBitmapForEpoch",
+            args: [targetEpoch, tileMask, amountWei, claimEpochs],
+          });
+          if (lineaEst && lineaEst.gasLimit > 0n) {
+            gas = getBufferedMiningGasLimit(lineaEst.gasLimit, MIN_GAS_REINVEST, 25_000n);
+            if (lineaEst.baseFeePerGas !== undefined && lineaEst.priorityFeePerGas !== undefined) {
+              overrides = getLineaFeeOverrides(
+                {
+                  maxFeePerGas: lineaEst.baseFeePerGas * 2n + lineaEst.priorityFeePerGas,
+                  maxPriorityFeePerGas: lineaEst.priorityFeePerGas,
+                },
+                APP_CHAIN_ID,
+                105n,
+                100n,
+              );
+            }
+          } else {
+            try {
+              const estimated = await publicClient.estimateGas({
+                account: actorAddr,
+                to: CONTRACT_ADDRESS,
+                data,
+              });
+              gas = getBufferedMiningGasLimit(estimated, MIN_GAS_REINVEST, 25_000n);
+            } catch {
+              // Keep conservative fallback gas limit after simulation succeeds
+            }
+          }
+
+          if (!overrides) overrides = await getNormalFees();
+          assertNormalFeeBudget(overrides, gas, APP_CHAIN_ID);
+          await assertGasBalance(gas, overrides);
+
+          notify("Submitting reinvest & bet transaction...", "info");
+          hash = useSilent && sendTransactionSilent
+            ? await sendTransactionSilent({ to: CONTRACT_ADDRESS, data, gas }, overrides)
+            : await writeContractAsync!({
+                ...(overrides ?? {}),
+                address: CONTRACT_ADDRESS,
+                abi: GAME_ABI,
+                functionName: "reinvestBetsBitmapForEpoch",
+                args: [targetEpoch, tileMask, amountWei, claimEpochs],
+                chainId: APP_CHAIN_ID,
+                gas,
+              });
+        } finally {
+          lease?.release();
+        }
+
+        if (agreementClients) {
+          const receiptState = await waitForPendingMiningReceiptAgreement(
+            agreementClients,
+            hash,
+            TX_RECEIPT_TIMEOUT_MS,
+          );
+          if (receiptState === "pending") {
+            notify(`Reinvest transaction submitted and awaiting finality (tx: ${hash}).`, "info");
+            return;
+          }
+        } else {
+          const receipt = await publicClient.waitForTransactionReceipt({
+            hash,
+            timeout: TX_RECEIPT_TIMEOUT_MS,
+          });
+          if (receipt.status !== "success") {
+            throw new Error(`Reinvest transaction reverted on-chain (tx: ${hash})`);
+          }
+        }
         notify(
-          `Reinvested ${claimEpochs.length} reward epoch(s) into ${normalizedTiles.length} tile(s).`,
+          `Reinvested ${claimEpochs.length} reward epoch(s) into ${normalizedTiles.length} tile(s) (tx: ${hash}).`,
           "success",
         );
-        onReinvestSuccess(unclaimedWins.map((entry) => entry.epoch));
+        onReinvestSuccess(selectedEpochIds);
       } catch (err) {
         if (isUserRejection(err)) {
           notify("Reinvest transaction rejected in wallet.", "info");
         } else {
           log.warn("Reinvest", "reinvestBetsBitmapForEpoch failed", err);
-          notify(err instanceof Error ? err.message : "Reinvest transaction failed.", "danger");
+          notify(getBetErrorMessage(err), "danger");
         }
       } finally {
-        lease?.release();
         inFlightRef.current = false;
         setIsReinvesting(false);
       }
@@ -239,9 +502,11 @@ export function useMiningReinvest({
     [
       actualCurrentEpoch,
       address,
+      agreementClients,
       alreadyBetThisEpoch,
       embeddedWalletAddress,
       embeddedWalletReady,
+      ensureAllowance,
       isAutoMining,
       isPending,
       liveStateReady,
@@ -252,14 +517,16 @@ export function useMiningReinvest({
       readOnlyReason,
       selectedTiles,
       sendTransactionSilent,
-      timeLeft,
       unclaimedWins,
       writeContractAsync,
     ],
   );
 
-  return {
-    isReinvesting,
-    handleReinvestWithGuard,
-  };
+  return useMemo(
+    () => ({
+      isReinvesting,
+      handleReinvestWithGuard,
+    }),
+    [isReinvesting, handleReinvestWithGuard],
+  );
 }

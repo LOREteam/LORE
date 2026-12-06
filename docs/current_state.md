@@ -1,6 +1,6 @@
 # Current State
 
-Last updated: 2026-11-28.
+Last updated: 2026-12-06.
 
 This file is the current repository truth. Historical detail is retained under
 [`docs/archive/`](archive/). The active queue is
@@ -9,19 +9,20 @@ are in [`testnet-hardening-plan.md`](testnet-hardening-plan.md).
 
 ## Release-candidate snapshot
 
-- Branch: `codex/repo-cleanup` — consolidating the **V11.1** upgrade, dependency
-  remediation (`0` high/critical advisories), compiler advisory verification
-  (`solc 0.8.36`), V11 documentation/script modernization, Mainnet deploy tooling,
-  and immutable deployment manifest `sourceArtifactGitSha` binding into a clean
-  commit followed by sealed build provenance (`npm run build:sealed`).
-- Active contract is **LineaOreV11 (V11.1)** on Linea Sepolia (`59141`) at
-  `0x04Ea2A646699Ca02dfc87bF3aEcE1900687B0EE0` (deploy block `33890447`, deploy tx
-  `0x1fe77e798112bf348ab0482d453aa89d931668d1f7564b47ad7fcb66aa1cf11e`).
+- Branch: `comprehensive_project_audit_optimization` (uncommitted V11.3 audit &
+  remediation worktree on top of `d3904936b` / `d289dd6ab` V11.1 baseline).
+- Active contract is **LineaOreV11 (V11.4, configurable block-anchored `epochBlocks = 10` on Sepolia)** on Linea Sepolia (`59141`) at
+  `0x935d811157e8d789794f64ec5efcccedef4c2ffb` (deploy block `34069356`, deploy tx
+  `0x7709009f402a59227b251a6a26f4d7c5bf8d4599658ad5c69f65150dcb2c9f56`).
   `contracts/LineaOreV11.compilation.json` and `scripts/check-contract-compilation-provenance.mjs --target=v11`
-  verify `runtimeBytecodeBytes: 15623`, `executableRuntimeBytes: 15570`, and
-  `normalizedExecutableRuntimeSha256: 88325cc5191c20571fb40943e806759ac7dcbc308ef895b83942ced12742c019`.
+  verify `runtimeBytecodeBytes: 23981`, `executableRuntimeBytes: 23928`, `eip170Limit: 24576` (`595` B EIP-170 headroom),
+  `MAX_STANDING_EPOCHS = 1000` with `MAX_AUTO_SETTLE_EPOCHS = 250` chunking and overwrite protection, `uint16` schedule-delta overflow check, single-pass `getTileData`, `0` applicable solc `0.8.36` advisories, and
+  `normalizedExecutableRuntimeSha256: d5d31572241e7d73f5e89525b9af65d328a7d8ab5abb59be1f181889b5195329`.
+  Prior Sepolia V11.3 (`0x7ac83443b19c1673358ee994ad3e945757c43647`, block `33999512`) is archived in `historicalContractAddresses`.
   Previous Sepolia deployments (`0xf38f9bfafbf03eb6ae9ba35e905d6d947de98fba`,
-  `0x985c71613bb73fac5653c253a8ba37cd0ec8ab9a`, `0x9fd7501d426c72fd8eeb6cc4f765547877e05e82`)
+  `0x985c71613bb73fac5653c253a8ba37cd0ec8ab9a`, `0x9fd7501d426c72fd8eeb6cc4f765547877e05e82`,
+  V11.1 `0x04ea2a646699ca02dfc87bf3aece1900687b0ee0`, V11.2 30-block `0x427a8bf3661d9786b16630061675b28f1c454515`,
+  and V11.2 10-block `0x5447fbc8db5f9a0ad749acb1562b7458769b40c6`)
   are archived in `historicalContractAddresses`; legacy `LineaOreV9.*` /
   `LineaOreV10.*` contracts and V9/V10 manifest/invariant scripts have been removed.
 - Mainnet pre-deploy readiness: `scripts/deploy-v11-mainnet.ts` (dry-run default,
@@ -202,7 +203,7 @@ at `C:\Users\bogda\lore-db-backups\lore-v10-20261125-319488.sqlite`
 | V11.1 manifests & Mainnet prep | Bound `config/lineaV11SepoliaDeploymentManifest.json` (`0x04Ea2A646699Ca02dfc87bF3aEcE1900687B0EE0`, block `33890447`, `15623` B) and added `config/lineaV11MainnetDeploymentManifest.json` (`pending-deployment`, chain `59144`, LINEA token `0x1789e0043623282D5DCc7F213d703C6D8BAfBB04`) + `scripts/deploy-v11-mainnet.ts` + `scripts/verify-v11-mainnet-deployment-manifest.mjs`. Fixed `smoke-live-state-recovery.mjs` (`8/8`) and `indexer.ts` (`100`-block dRPC slicing). | Pass locally; Mainnet deploy & hosted/soak gates remain open |
 | Canary Preview/consent | Preview environment checks, canonical envelope, analyzer (`--profile=v11-matrix`), one-shot store, runtime enforcement, fee policy, and release-operations suite pass locally. No live canary authorization is active. | Local implementation pass only; no live authorization or campaign evidence |
 | P1.17 mechanism | Self-tests pass (`87/87` collector, `85/85` verifier, schema `4`). Final two-hour native-hidden run on clean sealed SHA remains open. | Open: final clean SHA headed two-hour run & strict verification |
-| Sepolia V11.1 target | Active target is `0x04Ea2A646699Ca02dfc87bF3aEcE1900687B0EE0` at block `33890447`; managed runtime sets `NEXT_PUBLIC_CONTRACT_REQUIRES_EPOCH_BOUND_BETS=1` (`0xd2815478`). | Live Sepolia E2E complete; 50-epoch soak & Mainnet deployment remain open |
+| Sepolia V11.3 target | Active target is `0x7ac83443b19c1673358ee994ad3e945757c43647` at block `33999512` (deploy tx `0xe12480af6a0c5b2b7d88cd3350fd8e6a3b022be26d9a2927d13dd39e8fb4c75b`, `24136` B runtime / `440` B EIP-170 headroom reserved for a separate later stage; managed runtime sets `NEXT_PUBLIC_CONTRACT_REQUIRES_EPOCH_BOUND_BETS=1`, `0xd2815478`). Historical Sepolia targets including V11.2 10-block `0x5447fbc8db5f9a0ad749acb1562b7458769b40c6` (block `33913826`), V11.2 30-block `0x427a8bf3661d9786b16630061675b28f1c454515` (block `33913168`), and V11.1 `0x04Ea2A646699Ca02dfc87bF3aEcE1900687B0EE0` (block `33890447`) are archived. | Active Sepolia V11.3 target; `proof:contract-compile:v11:summary` and `test:contract:summary` pass; deployed manifest `git diff` checks fail solely on uncommitted V11.3 contract/ABI files vs `sourceArtifactGitSha` `d289dd6ab` |
 | Production HTTPS | A fresh guest in-app browser navigation on 2026-08-23 failed at TLS with `ERR_CERT_COMMON_NAME_INVALID`; the safety interstitial was not bypassed. | External hosting/domain remediation; Privy/modal QA remains blocked |
 | Privy embedded modal | `@privy-io/react-auth` remains locked/installed at `3.27.2`; the `Submit` accessible name and 24x24 provider close target are formally accepted only as the upstream exception recorded in [`docs/privy-upstream-accessibility-boundary.md`](privy-upstream-accessibility-boundary.md). The focused app-owned boundary test passes `17` cases without DOM/CSS or `node_modules` overrides. | Upstream exception accepted; real public-HTTPS keyboard/mobile/connect/recovery QA remains open |
 | Supported Standard security scan | Supported entitlement remains unavailable locally | External entitlement blocker |

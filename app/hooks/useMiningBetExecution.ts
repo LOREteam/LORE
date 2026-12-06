@@ -29,6 +29,7 @@ interface UseMiningBetExecutionOptions {
   readSilentSend: () => SilentSendFn | undefined;
   readWriteContractAsync: () => (args: unknown) => Promise<`0x${string}`>;
   ensurePreferredWallet: () => Promise<void> | void;
+  onBetStageChange?: (stage: "settling" | "signing" | "confirming", txHash: `0x${string}` | null) => void;
 }
 
 export function useMiningBetExecution({
@@ -44,6 +45,7 @@ export function useMiningBetExecution({
   readSilentSend,
   readWriteContractAsync,
   ensurePreferredWallet,
+  onBetStageChange,
 }: UseMiningBetExecutionOptions) {
   const { placeBets, placeBetsSilent } = useMiningStandardBetPath({
     assertNativeGasBalance,
@@ -58,6 +60,7 @@ export function useMiningBetExecution({
     readWriteContractAsync,
     ensurePreferredWallet,
     getActorAddress,
+    onBetStageChange,
   });
 
   /** Try silent, then wallet-write, in order of preference. */

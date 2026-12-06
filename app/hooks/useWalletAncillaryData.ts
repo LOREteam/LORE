@@ -16,6 +16,8 @@ interface UseWalletAncillaryDataOptions {
   externalWalletAddress?: string | null;
   notify: NotifyFn;
   sendTransactionSilent?: SilentSendFn;
+  writeContractAsync?: (args: unknown) => Promise<`0x${string}`>;
+  onRewardClaimed?: () => void;
 }
 
 export function useWalletAncillaryData({
@@ -23,6 +25,8 @@ export function useWalletAncillaryData({
   externalWalletAddress,
   notify,
   sendTransactionSilent,
+  writeContractAsync,
+  onRewardClaimed,
 }: UseWalletAncillaryDataOptions) {
   const {
     data: walletTransfers,
@@ -39,7 +43,13 @@ export function useWalletAncillaryData({
     stop: deepScanStop,
     claimOne: deepClaimOne,
     claimAllDeep,
-  } = useDeepRewardScan(sendTransactionSilent, notify, embeddedWalletAddress);
+  } = useDeepRewardScan(
+    sendTransactionSilent,
+    notify,
+    embeddedWalletAddress ?? externalWalletAddress,
+    writeContractAsync,
+    onRewardClaimed,
+  );
 
   return useMemo(
     () => ({

@@ -7,8 +7,8 @@ import { resolveTrustedGitExecutable } from "./build-provenance.mjs";
 
 const V11_MANIFEST_PATH = "config/lineaV11SepoliaDeploymentManifest.json";
 const PUBLIC_CONFIG_PATH = "config/publicConfig.ts";
-const V11_SEPOLIA_CONTRACT_ADDRESS = "0x04ea2a646699ca02dfc87bf3aece1900687b0ee0";
-const V11_SEPOLIA_DEPLOY_BLOCK_LITERAL = "33_890_447";
+const V11_SEPOLIA_CONTRACT_ADDRESS = "0x935d811157e8d789794f64ec5efcccedef4c2ffb";
+const V11_SEPOLIA_DEPLOY_BLOCK_LITERAL = "34_069_356";
 
 const V11_SPEC = {
   label: "V11",

@@ -20,6 +20,7 @@ export function runV11MainnetDeploymentManifestTests({ verifyGitArtifact = false
   assert.equal(manifest.epochBoundBetSelector, "0xd2815478");
   assert.equal(manifest.epochBoundBetsRequired, true);
   assert.equal(manifest.epochDurationSeconds, 60);
+  assert.equal(manifest.epochBlocks, 30);
 
   const sampleDeployed = parseV11MainnetDeploymentManifest(JSON.stringify({
     ...manifest,
@@ -43,6 +44,14 @@ export function runV11MainnetDeploymentManifestTests({ verifyGitArtifact = false
   assert.throws(
     () => parseV11MainnetDeploymentManifest(JSON.stringify({ ...manifest, epochBoundBetsRequired: false })),
     /epoch-bound mode is invalid/,
+  );
+  assert.throws(
+    () => parseV11MainnetDeploymentManifest(JSON.stringify({ ...manifest, epochBlocks: 4 })),
+    /epochBlocks is invalid/,
+  );
+  assert.throws(
+    () => parseV11MainnetDeploymentManifest(JSON.stringify({ ...manifest, epochDurationSeconds: 29 })),
+    /epochDurationSeconds is invalid/,
   );
   assert.throws(
     () => parseV11MainnetDeploymentManifest(JSON.stringify({
@@ -107,6 +116,7 @@ export function runV11MainnetDeploymentManifestTests({ verifyGitArtifact = false
   assert.equal(parsedDryRun.transactionSent, false);
   assert.equal(parsedDryRun.chainId, 59144);
   assert.equal(parsedDryRun.constructorArgs.lineaToken, "0x1789e0043623282D5DCc7F213d703C6D8BAfBB04");
+  assert.equal(parsedDryRun.constructorArgs.epochBlocks, "30");
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

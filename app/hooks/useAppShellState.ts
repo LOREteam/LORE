@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { TabId } from "../lib/types";
 import type { NoticeItem, NoticeTone } from "../components/NoticeStack";
-import { GRID_SIZE } from "../lib/constants";
+import { APP_CHAIN_ID, CONTRACT_ADDRESS, GRID_SIZE } from "../lib/constants";
 import { log } from "../lib/logger";
 
 const VALID_TABS: TabId[] = ["hub", "analytics", "rewards", "leaderboards", "whitepaper", "faq"];
@@ -12,7 +12,7 @@ const DIRECT_TAB_PATHS: Partial<Record<TabId, string>> = {
   whitepaper: "/whitepaper",
   leaderboards: "/leaderboards",
 };
-export const HOT_TILES_STORAGE_KEY = "lore:hot-tiles:v1";
+export const HOT_TILES_STORAGE_KEY = `lore:hot-tiles:v1:${APP_CHAIN_ID}:${CONTRACT_ADDRESS.toLowerCase()}`;
 export const ACTIVE_TAB_STORAGE_KEY = "lore:active-tab:v1";
 const MAX_SAFE_INTEGER_BIGINT = BigInt(Number.MAX_SAFE_INTEGER);
 
@@ -156,10 +156,11 @@ export function useAppShellState(initialTab: TabId = "hub") {
   useEffect(() => {
     log.info("App", "mounted", createAppMountDiagnostic(window.location, readRequestedTab()));
     const syncFromHash = () => {
-      setActiveTab((current) => {
-        const next = readRequestedTab();
-        return current === next ? current : next;
-      });
+      const next = readRequestedTab();
+      setActiveTab((current) => (current === next ? current : next));
+      if (next !== "hub") {
+        setChatOpen(false);
+      }
     };
     window.addEventListener("hashchange", syncFromHash);
     window.addEventListener("popstate", syncFromHash);
@@ -190,6 +191,9 @@ export function useAppShellState(initialTab: TabId = "hub") {
 
   const handleTabChange = useCallback((tab: TabId) => {
     setActiveTab(tab);
+    if (tab !== "hub") {
+      setChatOpen(false);
+    }
     saveActiveTab(tab);
     const destination = getAppShellTabDestination(tab);
     history.replaceState(null, "", destination);
@@ -245,12 +249,29 @@ export function useAppShellState(initialTab: TabId = "hub") {
 
   const notify = useCallback((message: string, tone: NoticeTone = "info") => {
     const id = noticeIdRef.current++;
-    setNotices((current) => [...current.slice(-3), { id, message, tone }]);
     const timeoutId = window.setTimeout(() => {
       noticeTimeoutsRef.current.delete(id);
       setNotices((current) => current.filter((notice) => notice.id !== id));
     }, tone === "danger" ? 7000 : 5000);
     noticeTimeoutsRef.current.set(id, timeoutId);
+
+    setNotices((current) => {
+      const matching = current.filter(
+        (item) => item.message === message && item.tone === tone,
+      );
+      const filtered = current.filter(
+        (item) => !(item.message === message && item.tone === tone),
+      );
+      const evicted = filtered.slice(0, Math.max(0, filtered.length - 1));
+      for (const removed of [...matching, ...evicted]) {
+        const prevTimeoutId = noticeTimeoutsRef.current.get(removed.id);
+        if (prevTimeoutId !== undefined) {
+          clearTimeout(prevTimeoutId);
+          noticeTimeoutsRef.current.delete(removed.id);
+        }
+      }
+      return [...filtered.slice(-1), { id, message, tone }];
+    });
   }, []);
 
   useEffect(() => {
@@ -258,7 +279,7 @@ export function useAppShellState(initialTab: TabId = "hub") {
     const handleAchievementUnlocked = (event: Event) => {
       const detail = (event as CustomEvent<{ title?: string; icon?: string }>).detail;
       if (!detail?.title) return;
-      notify(`${detail.icon ?? "🏆"} Achievement unlocked: ${detail.title}`, "success");
+      notify(`Achievement unlocked: ${detail.title}`, "success");
     };
     window.addEventListener("lore:achievement-unlocked", handleAchievementUnlocked);
     return () => {

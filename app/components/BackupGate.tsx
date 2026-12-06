@@ -1,11 +1,16 @@
 "use client";
 
 import React, { useCallback, useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { getAddress } from "viem";
 import { useDialogFocusTrap } from "../hooks/useDialogFocusTrap";
 import { uiTokens } from "./ui/tokens";
 
 const STORAGE_KEY = "lineaore:privy-backup-confirmed";
+
+function getPerAddressBackupKey(normalizedAddress: `0x${string}`) {
+  return `${STORAGE_KEY}:${normalizedAddress}`;
+}
 
 export function normalizeBackupAddress(address: string | null | undefined): `0x${string}` | null {
   if (!address) return null;
@@ -43,6 +48,7 @@ export function setBackupConfirmed(address: string): void {
   if (!normalizedAddress) return;
   try {
     window.localStorage.setItem(STORAGE_KEY, normalizedAddress);
+    window.localStorage.setItem(getPerAddressBackupKey(normalizedAddress), "1");
   } catch {
     /* ignore */
   }
@@ -52,6 +58,15 @@ export function isBackupConfirmedFor(embeddedWalletAddress: string | null): bool
   if (!embeddedWalletAddress) return true;
   const normalizedAddress = normalizeBackupAddress(embeddedWalletAddress);
   if (!normalizedAddress) return false;
+  if (typeof window !== "undefined") {
+    try {
+      if (window.localStorage.getItem(getPerAddressBackupKey(normalizedAddress)) === "1") {
+        return true;
+      }
+    } catch {
+      /* ignore */
+    }
+  }
   const confirmed = getBackupConfirmedAddress();
   return confirmed === normalizedAddress;
 }
@@ -60,19 +75,25 @@ interface BackupGateProps {
   embeddedWalletAddress: string | null;
   onExportPrivateKey: () => void | Promise<void>;
   onConfirm: () => void;
+  onLogout?: () => void;
+  exportError?: string | null;
 }
 
 export function BackupGate({
   embeddedWalletAddress,
   onExportPrivateKey,
   onConfirm,
+  onLogout,
+  exportError = null,
 }: BackupGateProps) {
   const [checked, setChecked] = useState(false);
   const [isExporting, setIsExporting] = useState(false);
+  const [localExportError, setLocalExportError] = useState<string | null>(null);
   const mountedRef = useRef(false);
   const isVisible = Boolean(embeddedWalletAddress && !isBackupConfirmedFor(embeddedWalletAddress));
   const actionState = getBackupGateActionState(checked, isExporting);
   const dialogRef = useDialogFocusTrap<HTMLDivElement>(isVisible);
+  const visibleExportError = localExportError ?? exportError;
 
   useEffect(() => {
     mountedRef.current = true;
@@ -81,12 +102,26 @@ export function BackupGate({
     };
   }, []);
 
+  useEffect(() => {
+    if (!isVisible) return;
+    document.documentElement.dataset.backupGateOpen = "true";
+    return () => {
+      delete document.documentElement.dataset.backupGateOpen;
+    };
+  }, [isVisible]);
+
   const handleExport = useCallback(async () => {
     if (mountedRef.current) {
       setIsExporting(true);
+      setLocalExportError(null);
     }
     try {
       await onExportPrivateKey();
+    } catch (error) {
+      const message = error instanceof Error ? error.message.trim() : "";
+      if (mountedRef.current && message && !/cancel|closed|dismiss/i.test(message)) {
+        setLocalExportError(message);
+      }
     } finally {
       if (mountedRef.current) {
         setIsExporting(false);
@@ -100,9 +135,15 @@ export function BackupGate({
     onConfirm();
   }, [embeddedWalletAddress, checked, onConfirm]);
 
+  const handleAlreadySaved = useCallback(() => {
+    if (!embeddedWalletAddress) return;
+    setBackupConfirmed(embeddedWalletAddress);
+    onConfirm();
+  }, [embeddedWalletAddress, onConfirm]);
+
   if (!isVisible) return null;
 
-  return (
+  const modalNode = (
     <div className="fixed inset-0 z-[360] flex items-center justify-center p-4 bg-black/95 backdrop-blur-md animate-fade-in">
       <div
         ref={dialogRef}
@@ -111,23 +152,23 @@ export function BackupGate({
         aria-labelledby="backup-gate-title"
         aria-describedby="backup-gate-description"
         tabIndex={-1}
-        className="relative w-full max-w-md rounded-2xl border-2 border-amber-500/40 bg-surface-raised shadow-2xl shadow-amber-500/10 overflow-hidden animate-slide-up"
+        className="relative w-full max-w-md rounded-2xl border-2 border-[#8c6b4d]/55 bg-linear-to-b from-[#221b24] to-[#17131c] shadow-[inset_0_1px_0_rgba(255,232,198,0.12),0_24px_64px_rgba(0,0,0,0.82)] overflow-hidden animate-slide-up"
       >
         <div className="p-6 sm:p-8 space-y-5">
-          <div className="flex items-center justify-center gap-2 text-amber-400">
+          <div className="flex items-center justify-center gap-2 text-amber-300">
             <svg className="w-10 h-10 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
               <path strokeLinecap="round" strokeLinejoin="round" d="M12 9v3.75m-9.303 3.376c-.866 1.5.217 3.374 1.948 3.374h14.71c1.73 0 2.813-1.874 1.948-3.374L13.949 3.378c-.866-1.5-3.032-1.5-3.898 0L2.697 16.126zM12 15.75h.007v.008H12v-.008z" />
             </svg>
-            <h2 id="backup-gate-title" className="text-xl font-black uppercase tracking-wider text-white">
+            <h2 id="backup-gate-title" className="lore-display text-xl font-black uppercase tracking-wider text-[#fff8ec]">
               Save your wallet
             </h2>
           </div>
 
-          <p id="backup-gate-description" className="text-sm text-gray-300 leading-relaxed text-center">
-            Your Privy wallet normally returns when you sign in with the same enabled method that created it (email or your external wallet) while that method remains available. <span className="text-amber-300 font-semibold">A private-key backup is your independent recovery route</span> if that access changes. We cannot reset or recover the key for you.
+          <p id="backup-gate-description" className="text-sm text-[#dfd4c3] leading-relaxed text-center">
+            Your Privy wallet normally returns when you sign in with the same enabled method that created it (email or your external wallet) while that method remains available. <span className="text-amber-200 font-semibold">A private-key backup is your independent recovery route</span> if that access changes. We cannot reset or recover the key for you.
           </p>
 
-          <p className="text-xs text-gray-500 text-center">
+          <p className="text-xs text-[#cbbda9] text-center">
             Export the key, copy it to a safe place (password manager or paper), then confirm below.
           </p>
 
@@ -136,7 +177,7 @@ export function BackupGate({
               type="button"
               onClick={handleExport}
               disabled={actionState.exportDisabled}
-              className={`w-full px-4 py-3 rounded-xl border-2 border-amber-500/50 bg-amber-500/10 text-amber-300 font-bold uppercase tracking-widest text-sm hover:bg-amber-500/20 hover:border-amber-400/60 transition-all duration-200 disabled:opacity-50 flex items-center justify-center gap-2 ${uiTokens.focusRing}`}
+              className={`min-h-11 w-full px-4 py-3 rounded-xl border-2 border-amber-400/55 bg-amber-500/14 text-amber-200 font-bold uppercase tracking-widest text-sm hover:bg-amber-500/24 hover:border-amber-300/70 transition-colors duration-200 disabled:opacity-50 flex items-center justify-center gap-2 ${uiTokens.focusRing} focus-visible:ring-violet-400`}
             >
               {actionState.exportDisabled ? (
                 <>
@@ -151,14 +192,20 @@ export function BackupGate({
               )}
             </button>
 
-            <label className="flex items-start gap-3 cursor-pointer group">
+            {visibleExportError && (
+              <p role="alert" className="text-xs font-medium text-red-200">
+                Export failed: {visibleExportError}
+              </p>
+            )}
+
+            <label className="flex min-h-11 items-start gap-3 py-1 cursor-pointer group">
               <input
                 type="checkbox"
                 checked={checked}
                 onChange={(e) => setChecked(e.target.checked)}
-                className="mt-1 w-4 h-4 rounded border-2 border-amber-500/50 bg-black/30 text-amber-500 focus:ring-amber-500/50"
+                className="mt-0.5 h-4.5 w-4.5 shrink-0 rounded border-2 border-amber-400/60 bg-black/40 accent-amber-400 focus:ring-amber-400/60"
               />
-              <span className="text-xs text-gray-400 group-hover:text-gray-300">
+              <span className="text-xs leading-relaxed text-[#dfd4c3] group-hover:text-[#f3ece1]">
                 I have copied or saved my private key in a safe place and understand that anyone with it can control my funds.
               </span>
             </label>
@@ -167,13 +214,39 @@ export function BackupGate({
               type="button"
               onClick={handleContinue}
               disabled={actionState.continueDisabled}
-              className={`w-full px-4 py-3 rounded-xl bg-emerald-500/20 border-2 border-emerald-500/50 text-emerald-300 font-bold uppercase tracking-widest text-sm hover:bg-emerald-500/30 disabled:opacity-40 disabled:cursor-not-allowed transition-all duration-200 ${uiTokens.focusRing}`}
+              className={`min-h-11 w-full px-4 py-3 rounded-xl bg-emerald-500/20 border-2 border-emerald-400/55 text-emerald-200 font-bold uppercase tracking-widest text-sm hover:bg-emerald-500/30 disabled:opacity-40 disabled:cursor-not-allowed transition-colors duration-200 ${uiTokens.focusRing} focus-visible:ring-violet-400`}
             >
               I&apos;ve saved it, continue
             </button>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-[#8c6b4d]/28">
+              <button
+                type="button"
+                data-testid="backup-gate-already-saved"
+                onClick={handleAlreadySaved}
+                className="inline-flex min-h-11 items-center justify-center rounded-lg px-2.5 py-1.5 text-xs font-semibold text-[#dfd4c3] underline underline-offset-2 transition-colors hover:text-[#fff8ec] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300/80"
+              >
+                I already saved my key
+              </button>
+              {onLogout && (
+                <button
+                  type="button"
+                  data-testid="backup-gate-logout"
+                  onClick={onLogout}
+                  className="inline-flex min-h-11 items-center justify-center rounded-lg border border-red-400/45 bg-red-500/14 px-3 py-1.5 text-xs font-semibold text-red-100 transition-colors hover:bg-red-500/24 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300/80"
+                >
+                  Log out
+                </button>
+              )}
+            </div>
           </div>
         </div>
       </div>
     </div>
   );
+
+  if (typeof document !== "undefined" && typeof HTMLElement !== "undefined" && document.body instanceof HTMLElement) {
+    return createPortal(modalNode, document.body);
+  }
+  return modalNode;
 }

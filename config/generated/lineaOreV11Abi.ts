@@ -3,7 +3,7 @@
 
 import type { Abi } from "viem";
 
-export const LINEA_ORE_V11_ABI_SHA256 = "70a4fc18fca0d2504511e92979ee2a57e6c1d4cf976d4b9c09e4ef5cc4c05a0c" as const;
+export const LINEA_ORE_V11_ABI_SHA256 = "32f176048dfe9f5786c8b9d127b982581985522c8e6499ddd3448a6409ec46c7" as const;
 
 export const LINEA_ORE_V11_ABI = [
   {
@@ -27,6 +27,11 @@ export const LINEA_ORE_V11_ABI = [
         "internalType": "uint256",
         "name": "_epochDuration",
         "type": "uint256"
+      },
+      {
+        "internalType": "uint256",
+        "name": "_epochBlocks",
+        "type": "uint256"
       }
     ],
     "stateMutability": "nonpayable",
@@ -44,6 +49,11 @@ export const LINEA_ORE_V11_ABI = [
   },
   {
     "inputs": [],
+    "name": "BetBelowMinimum",
+    "type": "error"
+  },
+  {
+    "inputs": [],
     "name": "BettingClosed",
     "type": "error"
   },
@@ -54,7 +64,17 @@ export const LINEA_ORE_V11_ABI = [
   },
   {
     "inputs": [],
+    "name": "InsufficientVaultBalance",
+    "type": "error"
+  },
+  {
+    "inputs": [],
     "name": "InsufficientXpPool",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "InvalidEpochBlocks",
     "type": "error"
   },
   {
@@ -79,7 +99,7 @@ export const LINEA_ORE_V11_ABI = [
   },
   {
     "inputs": [],
-    "name": "InvalidTile",
+    "name": "InvalidStandingEpochs",
     "type": "error"
   },
   {
@@ -100,6 +120,11 @@ export const LINEA_ORE_V11_ABI = [
   {
     "inputs": [],
     "name": "NoPendingChange",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "NothingToCancel",
     "type": "error"
   },
   {
@@ -207,6 +232,16 @@ export const LINEA_ORE_V11_ABI = [
   },
   {
     "inputs": [],
+    "name": "SoloStandingEpochCannotResolve",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "StandingOrderAlreadyActive",
+    "type": "error"
+  },
+  {
+    "inputs": [],
     "name": "TimelockNotReached",
     "type": "error"
   },
@@ -310,6 +345,38 @@ export const LINEA_ORE_V11_ABI = [
       }
     ],
     "name": "ClaimedAll",
+    "type": "event"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "newBlocks",
+        "type": "uint256"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint64",
+        "name": "eta",
+        "type": "uint64"
+      }
+    ],
+    "name": "EpochBlocksQueued",
+    "type": "event"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "newBlocks",
+        "type": "uint256"
+      }
+    ],
+    "name": "EpochBlocksUpdated",
     "type": "event"
   },
   {
@@ -503,13 +570,19 @@ export const LINEA_ORE_V11_ABI = [
         "type": "address"
       },
       {
+        "indexed": true,
+        "internalType": "uint256",
+        "name": "epoch",
+        "type": "uint256"
+      },
+      {
         "indexed": false,
         "internalType": "uint256",
         "name": "amount",
         "type": "uint256"
       }
     ],
-    "name": "ResolverRewardClaimed",
+    "name": "ResolverRewardAccrued",
     "type": "event"
   },
   {
@@ -618,6 +691,111 @@ export const LINEA_ORE_V11_ABI = [
       {
         "indexed": true,
         "internalType": "address",
+        "name": "user",
+        "type": "address"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint64",
+        "name": "cancelledFromEpoch",
+        "type": "uint64"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "refundedAmount",
+        "type": "uint256"
+      },
+      {
+        "indexed": false,
+        "internalType": "bool",
+        "name": "withdrawnToWallet",
+        "type": "bool"
+      }
+    ],
+    "name": "StandingOrderCancelled",
+    "type": "event"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": true,
+        "internalType": "address",
+        "name": "user",
+        "type": "address"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint64",
+        "name": "startEpoch",
+        "type": "uint64"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint64",
+        "name": "endEpoch",
+        "type": "uint64"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint32",
+        "name": "tileMask",
+        "type": "uint32"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "amountPerTile",
+        "type": "uint256"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "totalCost",
+        "type": "uint256"
+      }
+    ],
+    "name": "StandingOrderPlaced",
+    "type": "event"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": true,
+        "internalType": "address",
+        "name": "user",
+        "type": "address"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint64",
+        "name": "fromEpoch",
+        "type": "uint64"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint64",
+        "name": "toEpoch",
+        "type": "uint64"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "totalSettled",
+        "type": "uint256"
+      }
+    ],
+    "name": "StandingOrderSettled",
+    "type": "event"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": true,
+        "internalType": "address",
         "name": "recipient",
         "type": "address"
       },
@@ -664,17 +842,42 @@ export const LINEA_ORE_V11_ABI = [
     "type": "event"
   },
   {
-    "inputs": [],
-    "name": "BLOCKHASH_WINDOW",
-    "outputs": [
+    "anonymous": false,
+    "inputs": [
       {
+        "indexed": true,
+        "internalType": "address",
+        "name": "user",
+        "type": "address"
+      },
+      {
+        "indexed": false,
         "internalType": "uint256",
-        "name": "",
+        "name": "amount",
         "type": "uint256"
       }
     ],
-    "stateMutability": "view",
-    "type": "function"
+    "name": "VaultDeposited",
+    "type": "event"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": true,
+        "internalType": "address",
+        "name": "user",
+        "type": "address"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "amount",
+        "type": "uint256"
+      }
+    ],
+    "name": "VaultWithdrawn",
+    "type": "event"
   },
   {
     "inputs": [],
@@ -691,64 +894,12 @@ export const LINEA_ORE_V11_ABI = [
   },
   {
     "inputs": [],
-    "name": "EPOCH_DURATION_TIMELOCK",
-    "outputs": [
-      {
-        "internalType": "uint256",
-        "name": "",
-        "type": "uint256"
-      }
-    ],
-    "stateMutability": "view",
-    "type": "function"
-  },
-  {
-    "inputs": [],
-    "name": "FULL_GRID_MASK",
+    "name": "GRAND_PITY_ROUNDS",
     "outputs": [
       {
         "internalType": "uint32",
         "name": "",
         "type": "uint32"
-      }
-    ],
-    "stateMutability": "view",
-    "type": "function"
-  },
-  {
-    "inputs": [],
-    "name": "GRAND_INTERVAL",
-    "outputs": [
-      {
-        "internalType": "uint256",
-        "name": "",
-        "type": "uint256"
-      }
-    ],
-    "stateMutability": "view",
-    "type": "function"
-  },
-  {
-    "inputs": [],
-    "name": "GRAND_JACKPOT_BPS",
-    "outputs": [
-      {
-        "internalType": "uint256",
-        "name": "",
-        "type": "uint256"
-      }
-    ],
-    "stateMutability": "view",
-    "type": "function"
-  },
-  {
-    "inputs": [],
-    "name": "GRID_SIDE",
-    "outputs": [
-      {
-        "internalType": "uint256",
-        "name": "",
-        "type": "uint256"
       }
     ],
     "stateMutability": "view",
@@ -769,7 +920,7 @@ export const LINEA_ORE_V11_ABI = [
   },
   {
     "inputs": [],
-    "name": "MAX_EPOCH_DURATION",
+    "name": "MAX_EPOCH_BLOCKS",
     "outputs": [
       {
         "internalType": "uint256",
@@ -782,7 +933,20 @@ export const LINEA_ORE_V11_ABI = [
   },
   {
     "inputs": [],
-    "name": "MIN_EPOCH_DURATION",
+    "name": "MAX_STANDING_EPOCHS",
+    "outputs": [
+      {
+        "internalType": "uint32",
+        "name": "",
+        "type": "uint32"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [],
+    "name": "MIN_BET_PER_TILE",
     "outputs": [
       {
         "internalType": "uint256",
@@ -795,7 +959,7 @@ export const LINEA_ORE_V11_ABI = [
   },
   {
     "inputs": [],
-    "name": "NEAR_MISS_BPS",
+    "name": "MIN_EPOCH_BLOCKS",
     "outputs": [
       {
         "internalType": "uint256",
@@ -808,38 +972,12 @@ export const LINEA_ORE_V11_ABI = [
   },
   {
     "inputs": [],
-    "name": "RESOLVER_COMMIT_BPS",
+    "name": "MIN_JACKPOT_UNIQUE_BETTORS",
     "outputs": [
       {
-        "internalType": "uint256",
+        "internalType": "uint32",
         "name": "",
-        "type": "uint256"
-      }
-    ],
-    "stateMutability": "view",
-    "type": "function"
-  },
-  {
-    "inputs": [],
-    "name": "RESOLVER_REVEAL_BPS",
-    "outputs": [
-      {
-        "internalType": "uint256",
-        "name": "",
-        "type": "uint256"
-      }
-    ],
-    "stateMutability": "view",
-    "type": "function"
-  },
-  {
-    "inputs": [],
-    "name": "REVEAL_DELAY_BLOCKS",
-    "outputs": [
-      {
-        "internalType": "uint256",
-        "name": "",
-        "type": "uint256"
+        "type": "uint32"
       }
     ],
     "stateMutability": "view",
@@ -860,38 +998,12 @@ export const LINEA_ORE_V11_ABI = [
   },
   {
     "inputs": [],
-    "name": "SURGE_INTERVAL",
+    "name": "SURGE_PITY_ROUNDS",
     "outputs": [
       {
-        "internalType": "uint256",
+        "internalType": "uint32",
         "name": "",
-        "type": "uint256"
-      }
-    ],
-    "stateMutability": "view",
-    "type": "function"
-  },
-  {
-    "inputs": [],
-    "name": "SURGE_JACKPOT_BPS",
-    "outputs": [
-      {
-        "internalType": "uint256",
-        "name": "",
-        "type": "uint256"
-      }
-    ],
-    "stateMutability": "view",
-    "type": "function"
-  },
-  {
-    "inputs": [],
-    "name": "TREASURY_BPS",
-    "outputs": [
-      {
-        "internalType": "uint256",
-        "name": "",
-        "type": "uint256"
+        "type": "uint32"
       }
     ],
     "stateMutability": "view",
@@ -912,20 +1024,14 @@ export const LINEA_ORE_V11_ABI = [
   },
   {
     "inputs": [],
-    "name": "XP_MERKLE_BPS",
-    "outputs": [
-      {
-        "internalType": "uint256",
-        "name": "",
-        "type": "uint256"
-      }
-    ],
-    "stateMutability": "view",
+    "name": "acceptOwnership",
+    "outputs": [],
+    "stateMutability": "nonpayable",
     "type": "function"
   },
   {
     "inputs": [],
-    "name": "acceptOwnership",
+    "name": "applyEpochBlocks",
     "outputs": [],
     "stateMutability": "nonpayable",
     "type": "function"
@@ -941,6 +1047,25 @@ export const LINEA_ORE_V11_ABI = [
     "inputs": [],
     "name": "applyTreasuryRecipient",
     "outputs": [],
+    "stateMutability": "nonpayable",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "bool",
+        "name": "withdrawToWallet",
+        "type": "bool"
+      }
+    ],
+    "name": "cancelStandingOrder",
+    "outputs": [
+      {
+        "internalType": "uint256",
+        "name": "refundedAmount",
+        "type": "uint256"
+      }
+    ],
     "stateMutability": "nonpayable",
     "type": "function"
   },
@@ -965,8 +1090,14 @@ export const LINEA_ORE_V11_ABI = [
   },
   {
     "inputs": [],
-    "name": "claimResolverRewards",
-    "outputs": [],
+    "name": "claimAndWithdraw",
+    "outputs": [
+      {
+        "internalType": "uint256",
+        "name": "totalWithdrawn",
+        "type": "uint256"
+      }
+    ],
     "stateMutability": "nonpayable",
     "type": "function"
   },
@@ -1027,6 +1158,32 @@ export const LINEA_ORE_V11_ABI = [
     "type": "function"
   },
   {
+    "inputs": [
+      {
+        "internalType": "uint256",
+        "name": "amount",
+        "type": "uint256"
+      }
+    ],
+    "name": "deposit",
+    "outputs": [],
+    "stateMutability": "nonpayable",
+    "type": "function"
+  },
+  {
+    "inputs": [],
+    "name": "epochBlocks",
+    "outputs": [
+      {
+        "internalType": "uint64",
+        "name": "",
+        "type": "uint64"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
     "inputs": [],
     "name": "epochDuration",
     "outputs": [
@@ -1034,6 +1191,19 @@ export const LINEA_ORE_V11_ABI = [
         "internalType": "uint256",
         "name": "",
         "type": "uint256"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [],
+    "name": "epochEndBlock",
+    "outputs": [
+      {
+        "internalType": "uint64",
+        "name": "",
+        "type": "uint64"
       }
     ],
     "stateMutability": "view",
@@ -1053,6 +1223,25 @@ export const LINEA_ORE_V11_ABI = [
     "type": "function"
   },
   {
+    "inputs": [
+      {
+        "internalType": "uint256",
+        "name": "epoch",
+        "type": "uint256"
+      }
+    ],
+    "name": "epochHasManualBet",
+    "outputs": [
+      {
+        "internalType": "bool",
+        "name": "",
+        "type": "bool"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
     "inputs": [],
     "name": "epochStartTime",
     "outputs": [
@@ -1060,6 +1249,25 @@ export const LINEA_ORE_V11_ABI = [
         "internalType": "uint64",
         "name": "",
         "type": "uint64"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "uint256",
+        "name": "epoch",
+        "type": "uint256"
+      }
+    ],
+    "name": "epochUniqueBettors",
+    "outputs": [
+      {
+        "internalType": "uint32",
+        "name": "",
+        "type": "uint32"
       }
     ],
     "stateMutability": "view",
@@ -1145,6 +1353,45 @@ export const LINEA_ORE_V11_ABI = [
         "internalType": "address",
         "name": "user",
         "type": "address"
+      }
+    ],
+    "name": "getActiveBet",
+    "outputs": [
+      {
+        "internalType": "uint64",
+        "name": "epoch",
+        "type": "uint64"
+      },
+      {
+        "internalType": "uint32",
+        "name": "tileMask",
+        "type": "uint32"
+      },
+      {
+        "internalType": "uint128",
+        "name": "amount",
+        "type": "uint128"
+      },
+      {
+        "internalType": "bool",
+        "name": "winClaimed",
+        "type": "bool"
+      },
+      {
+        "internalType": "bool",
+        "name": "nearMissClaimed",
+        "type": "bool"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "address",
+        "name": "user",
+        "type": "address"
       },
       {
         "internalType": "uint256[]",
@@ -1163,6 +1410,45 @@ export const LINEA_ORE_V11_ABI = [
         "internalType": "uint256",
         "name": "totalNearMiss",
         "type": "uint256"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "address",
+        "name": "user",
+        "type": "address"
+      }
+    ],
+    "name": "getStandingOrder",
+    "outputs": [
+      {
+        "internalType": "uint64",
+        "name": "startEpoch",
+        "type": "uint64"
+      },
+      {
+        "internalType": "uint64",
+        "name": "endEpoch",
+        "type": "uint64"
+      },
+      {
+        "internalType": "uint64",
+        "name": "settledThroughEpoch",
+        "type": "uint64"
+      },
+      {
+        "internalType": "uint32",
+        "name": "tileMask",
+        "type": "uint32"
+      },
+      {
+        "internalType": "uint128",
+        "name": "amountPerTile",
+        "type": "uint128"
       }
     ],
     "stateMutability": "view",
@@ -1195,6 +1481,50 @@ export const LINEA_ORE_V11_ABI = [
   {
     "inputs": [
       {
+        "internalType": "address",
+        "name": "user",
+        "type": "address"
+      }
+    ],
+    "name": "getTotalClaimable",
+    "outputs": [
+      {
+        "internalType": "uint256",
+        "name": "vaultBal",
+        "type": "uint256"
+      },
+      {
+        "internalType": "uint256",
+        "name": "activeBetWin",
+        "type": "uint256"
+      },
+      {
+        "internalType": "uint256",
+        "name": "activeBetNearMiss",
+        "type": "uint256"
+      },
+      {
+        "internalType": "uint256",
+        "name": "standingWin",
+        "type": "uint256"
+      },
+      {
+        "internalType": "uint256",
+        "name": "standingNearMiss",
+        "type": "uint256"
+      },
+      {
+        "internalType": "uint32",
+        "name": "unsettledStandingEpochs",
+        "type": "uint32"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
         "internalType": "uint256",
         "name": "epoch",
         "type": "uint256"
@@ -1211,6 +1541,19 @@ export const LINEA_ORE_V11_ABI = [
         "internalType": "uint256[]",
         "name": "bets",
         "type": "uint256[]"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [],
+    "name": "grandActiveRounds",
+    "outputs": [
+      {
+        "internalType": "uint32",
+        "name": "",
+        "type": "uint32"
       }
     ],
     "stateMutability": "view",
@@ -1244,6 +1587,19 @@ export const LINEA_ORE_V11_ABI = [
   },
   {
     "inputs": [],
+    "name": "isSoloStandingPaused",
+    "outputs": [
+      {
+        "internalType": "bool",
+        "name": "",
+        "type": "bool"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [],
     "name": "lineaToken",
     "outputs": [
       {
@@ -1259,12 +1615,12 @@ export const LINEA_ORE_V11_ABI = [
     "inputs": [
       {
         "internalType": "uint256",
-        "name": "",
+        "name": "epoch",
         "type": "uint256"
       },
       {
         "internalType": "address",
-        "name": "",
+        "name": "user",
         "type": "address"
       }
     ],
@@ -1287,6 +1643,32 @@ export const LINEA_ORE_V11_ABI = [
         "internalType": "address",
         "name": "",
         "type": "address"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [],
+    "name": "pendingEpochBlocks",
+    "outputs": [
+      {
+        "internalType": "uint64",
+        "name": "",
+        "type": "uint64"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [],
+    "name": "pendingEpochBlocksEta",
+    "outputs": [
+      {
+        "internalType": "uint64",
+        "name": "",
+        "type": "uint64"
       }
     ],
     "stateMutability": "view",
@@ -1326,25 +1708,6 @@ export const LINEA_ORE_V11_ABI = [
         "internalType": "address",
         "name": "",
         "type": "address"
-      }
-    ],
-    "stateMutability": "view",
-    "type": "function"
-  },
-  {
-    "inputs": [
-      {
-        "internalType": "address",
-        "name": "",
-        "type": "address"
-      }
-    ],
-    "name": "pendingResolverRewards",
-    "outputs": [
-      {
-        "internalType": "uint256",
-        "name": "",
-        "type": "uint256"
       }
     ],
     "stateMutability": "view",
@@ -1403,6 +1766,34 @@ export const LINEA_ORE_V11_ABI = [
     "inputs": [
       {
         "internalType": "uint256",
+        "name": "expectedEpoch",
+        "type": "uint256"
+      },
+      {
+        "internalType": "uint32",
+        "name": "tileMask",
+        "type": "uint32"
+      },
+      {
+        "internalType": "uint256",
+        "name": "amountPerTile",
+        "type": "uint256"
+      },
+      {
+        "internalType": "uint32",
+        "name": "numEpochs",
+        "type": "uint32"
+      }
+    ],
+    "name": "placeStandingOrder",
+    "outputs": [],
+    "stateMutability": "nonpayable",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "uint256",
         "name": "week",
         "type": "uint256"
       },
@@ -1418,6 +1809,19 @@ export const LINEA_ORE_V11_ABI = [
       }
     ],
     "name": "publishSeasonMerkleRoot",
+    "outputs": [],
+    "stateMutability": "nonpayable",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "uint256",
+        "name": "newBlocks",
+        "type": "uint256"
+      }
+    ],
+    "name": "queueEpochBlocks",
     "outputs": [],
     "stateMutability": "nonpayable",
     "type": "function"
@@ -1558,12 +1962,12 @@ export const LINEA_ORE_V11_ABI = [
     "inputs": [
       {
         "internalType": "uint256",
-        "name": "",
+        "name": "epoch",
         "type": "uint256"
       },
       {
         "internalType": "address",
-        "name": "",
+        "name": "user",
         "type": "address"
       }
     ],
@@ -1673,6 +2077,38 @@ export const LINEA_ORE_V11_ABI = [
     "type": "function"
   },
   {
+    "inputs": [
+      {
+        "internalType": "uint32",
+        "name": "maxEpochsToSettle",
+        "type": "uint32"
+      }
+    ],
+    "name": "settleStandingOrder",
+    "outputs": [
+      {
+        "internalType": "uint256",
+        "name": "totalSettled",
+        "type": "uint256"
+      }
+    ],
+    "stateMutability": "nonpayable",
+    "type": "function"
+  },
+  {
+    "inputs": [],
+    "name": "surgeActiveRounds",
+    "outputs": [
+      {
+        "internalType": "uint32",
+        "name": "",
+        "type": "uint32"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
     "inputs": [],
     "name": "surgeJackpotPool",
     "outputs": [
@@ -1723,6 +2159,19 @@ export const LINEA_ORE_V11_ABI = [
     "type": "function"
   },
   {
+    "inputs": [],
+    "name": "totalStandingEscrow",
+    "outputs": [
+      {
+        "internalType": "uint128",
+        "name": "",
+        "type": "uint128"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
     "inputs": [
       {
         "internalType": "address",
@@ -1765,12 +2214,12 @@ export const LINEA_ORE_V11_ABI = [
     "inputs": [
       {
         "internalType": "uint256",
-        "name": "",
+        "name": "epoch",
         "type": "uint256"
       },
       {
         "internalType": "address",
-        "name": "",
+        "name": "user",
         "type": "address"
       }
     ],
@@ -1817,6 +2266,38 @@ export const LINEA_ORE_V11_ABI = [
       }
     ],
     "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "address",
+        "name": "",
+        "type": "address"
+      }
+    ],
+    "name": "vaultBalance",
+    "outputs": [
+      {
+        "internalType": "uint256",
+        "name": "",
+        "type": "uint256"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "uint256",
+        "name": "amount",
+        "type": "uint256"
+      }
+    ],
+    "name": "withdraw",
+    "outputs": [],
+    "stateMutability": "nonpayable",
     "type": "function"
   },
   {
@@ -1921,6 +2402,38 @@ export const GAME_EVENTS_ABI = [
       }
     ],
     "name": "ClaimedAll",
+    "type": "event"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "newBlocks",
+        "type": "uint256"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint64",
+        "name": "eta",
+        "type": "uint64"
+      }
+    ],
+    "name": "EpochBlocksQueued",
+    "type": "event"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "newBlocks",
+        "type": "uint256"
+      }
+    ],
+    "name": "EpochBlocksUpdated",
     "type": "event"
   },
   {
@@ -2114,13 +2627,19 @@ export const GAME_EVENTS_ABI = [
         "type": "address"
       },
       {
+        "indexed": true,
+        "internalType": "uint256",
+        "name": "epoch",
+        "type": "uint256"
+      },
+      {
         "indexed": false,
         "internalType": "uint256",
         "name": "amount",
         "type": "uint256"
       }
     ],
-    "name": "ResolverRewardClaimed",
+    "name": "ResolverRewardAccrued",
     "type": "event"
   },
   {
@@ -2229,6 +2748,111 @@ export const GAME_EVENTS_ABI = [
       {
         "indexed": true,
         "internalType": "address",
+        "name": "user",
+        "type": "address"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint64",
+        "name": "cancelledFromEpoch",
+        "type": "uint64"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "refundedAmount",
+        "type": "uint256"
+      },
+      {
+        "indexed": false,
+        "internalType": "bool",
+        "name": "withdrawnToWallet",
+        "type": "bool"
+      }
+    ],
+    "name": "StandingOrderCancelled",
+    "type": "event"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": true,
+        "internalType": "address",
+        "name": "user",
+        "type": "address"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint64",
+        "name": "startEpoch",
+        "type": "uint64"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint64",
+        "name": "endEpoch",
+        "type": "uint64"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint32",
+        "name": "tileMask",
+        "type": "uint32"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "amountPerTile",
+        "type": "uint256"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "totalCost",
+        "type": "uint256"
+      }
+    ],
+    "name": "StandingOrderPlaced",
+    "type": "event"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": true,
+        "internalType": "address",
+        "name": "user",
+        "type": "address"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint64",
+        "name": "fromEpoch",
+        "type": "uint64"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint64",
+        "name": "toEpoch",
+        "type": "uint64"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "totalSettled",
+        "type": "uint256"
+      }
+    ],
+    "name": "StandingOrderSettled",
+    "type": "event"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": true,
+        "internalType": "address",
         "name": "recipient",
         "type": "address"
       },
@@ -2273,6 +2897,44 @@ export const GAME_EVENTS_ABI = [
     ],
     "name": "TreasuryRecipientUpdated",
     "type": "event"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": true,
+        "internalType": "address",
+        "name": "user",
+        "type": "address"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "amount",
+        "type": "uint256"
+      }
+    ],
+    "name": "VaultDeposited",
+    "type": "event"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": true,
+        "internalType": "address",
+        "name": "user",
+        "type": "address"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "amount",
+        "type": "uint256"
+      }
+    ],
+    "name": "VaultWithdrawn",
+    "type": "event"
   }
 ] as const satisfies Abi;
 export const RESOLVE_ABI = [
@@ -2297,6 +2959,32 @@ export const RESOLVE_ABI = [
         "internalType": "uint256",
         "name": "",
         "type": "uint256"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [],
+    "name": "epochBlocks",
+    "outputs": [
+      {
+        "internalType": "uint64",
+        "name": "",
+        "type": "uint64"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [],
+    "name": "epochEndBlock",
+    "outputs": [
+      {
+        "internalType": "uint64",
+        "name": "",
+        "type": "uint64"
       }
     ],
     "stateMutability": "view",

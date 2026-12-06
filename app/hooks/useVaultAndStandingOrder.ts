@@ -1,0 +1,627 @@
+"use client";
+
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { encodeFunctionData, formatUnits, maxUint256, type Abi, type PublicClient } from "viem";
+import { APP_CHAIN_ID, CONTRACT_ADDRESS, GAME_ABI, TX_RECEIPT_TIMEOUT_MS } from "../lib/constants";
+import { estimateLineaGasAndFees } from "../lib/lineaEstimateGasShadow";
+import {
+  assertNormalFeeBudget,
+  getFallbackFeeOverrides,
+  getLineaFeeOverrides,
+  isLineaFeePolicyError,
+} from "../lib/lineaFees";
+import { log } from "../lib/logger";
+import { assertSufficientNativeGasBalance, getBufferedMiningGasLimit } from "../lib/miningGasPolicy";
+import { acquireEoaNonceLockLease } from "../lib/eoaNonceLock";
+import { tileIdsToMask } from "../lib/tileMask";
+import { createPendingMiningAgreementClients, waitForPendingMiningReceiptAgreement } from "../lib/miningTxPath";
+import type { GasOverrides, MiningNotifyFn, SilentSendFn } from "./useMining.types";
+import { isUserRejection } from "../lib/utils";
+import { flattenErrorMessage, withMiningRpcTimeout } from "./useMining.shared";
+
+const parsedEnvMaxStandingEpochs = Number.parseInt(process.env.NEXT_PUBLIC_MAX_STANDING_EPOCHS ?? "", 10);
+export const MAX_STANDING_EPOCHS =
+  Number.isSafeInteger(parsedEnvMaxStandingEpochs) &&
+  parsedEnvMaxStandingEpochs >= 2 &&
+  parsedEnvMaxStandingEpochs <= 10_000
+    ? parsedEnvMaxStandingEpochs
+    : 1000;
+
+export function formatVaultActionError(error: unknown): string {
+  const flat = flattenErrorMessage(error);
+  if (flat.includes("solostandingepochcannotresolve")) {
+    return "Round paused by Solo Guard (waiting for a 2nd player).";
+  }
+  if (flat.includes("standingorderalreadyactive")) {
+    return "An active Batch order already exists. Cancel or wait for it to finish first.";
+  }
+  if (flat.includes("nothingtocancel") || flat.includes("nostandingorder")) {
+    return "No active Batch order to cancel.";
+  }
+  if (flat.includes("alreadybetinepoch")) {
+    return "You already placed a bet in this epoch. Enable 'Start from next round' instead.";
+  }
+  if (flat.includes("invalidstandingepochs") || flat.includes("invalidnumepochs")) {
+    return `Batch length must be between 2 and ${MAX_STANDING_EPOCHS} rounds.`;
+  }
+  if (flat.includes("insufficientvaultbalance")) {
+    return "Insufficient Vault balance for this withdrawal.";
+  }
+  if (
+    flat.includes("erc20insufficientbalance") ||
+    flat.includes("erc20insufficientallowance") ||
+    flat.includes("insufficient allowance") ||
+    flat.includes("safeerc20failedoperation")
+  ) {
+    return "Insufficient LINEA balance or token approval.";
+  }
+  if (
+    flat.includes("epochended") ||
+    flat.includes("epoch ended") ||
+    flat.includes("epochalreadyended") ||
+    flat.includes("unexpectedepoch")
+  ) {
+    return "Round already advanced — please retry for the new epoch.";
+  }
+  if (flat.includes("bettingclosed")) {
+    return "Betting is closed while this round settles — please retry in a moment.";
+  }
+  if (flat.includes("revealblocknotreached")) {
+    return "Previous round is finalizing (~2-4s block delay). Retry in a moment.";
+  }
+  if (flat.includes("resolvenotcommitted")) {
+    return "Round settlement commit is pending. Retry in a moment.";
+  }
+  if (flat.includes("revealwindowexpired")) {
+    return "Reveal window expired — round needs recommit before continuing.";
+  }
+  if (flat.includes("revealwindowstillactive")) {
+    return "Previous round reveal window is still active. Wait a moment and retry.";
+  }
+  if (flat.includes("invalidtilemask")) {
+    return "Select at least 1 valid tile.";
+  }
+  if (flat.includes("zeroamount")) {
+    return "Amount must be greater than zero.";
+  }
+  if (flat.includes("betbelowminimum")) {
+    return "Bet amount is below the minimum per tile.";
+  }
+  if (flat.includes("amountoverflow")) {
+    return "Amount exceeds contract maximum.";
+  }
+  if (flat.includes("nothingtoclaim")) {
+    return "No claimable Vault rewards available yet.";
+  }
+  if (flat.includes("eoanoncelockerror") || flat.includes("another tab is already reserving")) {
+    return "Another transaction is already being submitted for this wallet. Retry in a moment.";
+  }
+  const withShort = error as { shortMessage?: unknown } | null;
+  if (withShort && typeof withShort.shortMessage === "string" && withShort.shortMessage.trim()) {
+    const shortMsg = withShort.shortMessage.trim();
+    if (!/^The contract function ".+" reverted\.?$/i.test(shortMsg)) {
+      return shortMsg.slice(0, 140);
+    }
+  }
+  const message = error instanceof Error ? error.message : String(error);
+  return message.slice(0, 140);
+}
+
+export async function resolveVaultTxGasAndFees({
+  publicClient,
+  account,
+  functionName,
+  args,
+  fallbackMinGas,
+  estimateLineaFn = estimateLineaGasAndFees,
+}: {
+  publicClient: PublicClient;
+  account: `0x${string}`;
+  functionName:
+    | "deposit"
+    | "withdraw"
+    | "claimAndWithdraw"
+    | "placeStandingOrder"
+    | "cancelStandingOrder"
+    | "settleStandingOrder";
+  args: readonly unknown[];
+  fallbackMinGas: bigint;
+  estimateLineaFn?: typeof estimateLineaGasAndFees;
+}): Promise<{ gas: bigint; overrides: GasOverrides | undefined }> {
+  let gas: bigint | null = null;
+  let overrides: GasOverrides | undefined;
+
+  const lineaEst = await estimateLineaFn({
+    publicClient,
+    account,
+    to: CONTRACT_ADDRESS,
+    abi: GAME_ABI as Abi,
+    functionName,
+    args,
+  });
+  if (lineaEst && lineaEst.gasLimit > 0n) {
+    gas = getBufferedMiningGasLimit(lineaEst.gasLimit, fallbackMinGas, 25_000n);
+    if (lineaEst.baseFeePerGas !== undefined && lineaEst.priorityFeePerGas !== undefined) {
+      overrides = getLineaFeeOverrides(
+        {
+          maxFeePerGas: lineaEst.baseFeePerGas * 2n + lineaEst.priorityFeePerGas,
+          maxPriorityFeePerGas: lineaEst.priorityFeePerGas,
+        },
+        APP_CHAIN_ID,
+        105n,
+        100n,
+      );
+    }
+  } else {
+    const est = await withMiningRpcTimeout(
+      publicClient.estimateContractGas({
+        account,
+        address: CONTRACT_ADDRESS,
+        abi: GAME_ABI as Abi,
+        functionName,
+        args,
+      } as never),
+      `estimate:${functionName}`,
+    );
+    gas = getBufferedMiningGasLimit(est, fallbackMinGas, 25_000n);
+  }
+
+  if (!overrides) {
+    try {
+      const fees = await withMiningRpcTimeout(publicClient.estimateFeesPerGas(), `fees:${functionName}`);
+      overrides = getLineaFeeOverrides(fees, APP_CHAIN_ID, 105n, 100n);
+    } catch {
+      overrides = getFallbackFeeOverrides(APP_CHAIN_ID, "normal");
+    }
+  }
+
+  return { gas, overrides };
+}
+
+export interface StandingOrderSnapshot {
+  startEpoch: bigint;
+  endEpoch: bigint;
+  settledThroughEpoch: bigint;
+  tileMask: number;
+  amountPerTileWei: bigint;
+}
+
+export interface TotalClaimableSnapshot {
+  vaultBal: bigint;
+  activeBetWin: bigint;
+  activeBetNearMiss: bigint;
+  standingWin: bigint;
+  standingNearMiss: bigint;
+  unsettledStandingEpochs: number;
+}
+
+export type VaultActionKind =
+  | "deposit"
+  | "withdraw"
+  | "claim"
+  | "place-order"
+  | "cancel-order"
+  | "settle-order";
+
+interface UseVaultAndStandingOrderOptions {
+  actorAddress: string | null;
+  publicClient: PublicClient | undefined;
+  actualCurrentEpoch: bigint | null | undefined;
+  isPageVisible: boolean;
+  sendTransactionSilent?: SilentSendFn;
+  writeContractAsync?: (args: unknown) => Promise<`0x${string}`>;
+  ensureAllowance?: (
+    requiredAmount: bigint,
+    assertBeforeSend?: () => Promise<void> | void,
+    approvalAmount?: bigint,
+  ) => Promise<void>;
+  notify?: MiningNotifyFn;
+  onStateMutated?: () => void;
+}
+
+function formatLineaShort(wei: bigint): string {
+  const num = Number.parseFloat(formatUnits(wei, 18));
+  if (!Number.isFinite(num)) return "0";
+  return num >= 100 ? num.toFixed(2) : num >= 1 ? num.toFixed(3) : num.toFixed(4);
+}
+
+export function useVaultAndStandingOrder({
+  actorAddress,
+  publicClient,
+  actualCurrentEpoch,
+  isPageVisible,
+  sendTransactionSilent,
+  writeContractAsync,
+  ensureAllowance,
+  notify,
+  onStateMutated,
+}: UseVaultAndStandingOrderOptions) {
+  const [vaultBalanceWei, setVaultBalanceWei] = useState<bigint | null>(null);
+  const [standingOrder, setStandingOrder] = useState<StandingOrderSnapshot | null>(null);
+  const [totalClaimable, setTotalClaimable] = useState<TotalClaimableSnapshot | null>(null);
+  const [isSoloStandingPaused, setIsSoloStandingPaused] = useState(false);
+  const [activeAction, setActiveAction] = useState<VaultActionKind | null>(null);
+
+  const agreementClients = useMemo(() => createPendingMiningAgreementClients(), []);
+  const mountedRef = useRef(true);
+  const inFlightRef = useRef(false);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const refreshVaultState = useCallback(async () => {
+    if (!publicClient) return;
+    try {
+      const soloPromise = withMiningRpcTimeout(
+        publicClient.readContract({
+          address: CONTRACT_ADDRESS,
+          abi: GAME_ABI,
+          functionName: "isSoloStandingPaused",
+        }),
+        "vault.isSoloStandingPaused",
+      )
+        .then((v) => Boolean(v))
+        .catch(() => false);
+
+      if (!actorAddress) {
+        const solo = await soloPromise;
+        if (mountedRef.current) {
+          setIsSoloStandingPaused(solo);
+          setVaultBalanceWei(null);
+          setStandingOrder(null);
+          setTotalClaimable(null);
+        }
+        return;
+      }
+
+      const actor = actorAddress as `0x${string}`;
+      let solo = false;
+      let vaultRaw: unknown = null;
+      let soRaw: unknown = null;
+      let claimableRaw: unknown = null;
+
+      try {
+        const mcResults = await withMiningRpcTimeout(
+          publicClient.multicall({
+            allowFailure: true,
+            contracts: [
+              { address: CONTRACT_ADDRESS, abi: GAME_ABI, functionName: "isSoloStandingPaused" },
+              { address: CONTRACT_ADDRESS, abi: GAME_ABI, functionName: "vaultBalance", args: [actor] },
+              { address: CONTRACT_ADDRESS, abi: GAME_ABI, functionName: "getStandingOrder", args: [actor] },
+              { address: CONTRACT_ADDRESS, abi: GAME_ABI, functionName: "getTotalClaimable", args: [actor] },
+            ],
+          }),
+          "vault.multicall",
+        );
+        solo = mcResults[0]?.status === "success" ? Boolean(mcResults[0].result) : false;
+        vaultRaw = mcResults[1]?.status === "success" ? mcResults[1].result : null;
+        soRaw = mcResults[2]?.status === "success" ? mcResults[2].result : null;
+        claimableRaw = mcResults[3]?.status === "success" ? mcResults[3].result : null;
+      } catch {
+        [solo, vaultRaw, soRaw, claimableRaw] = await Promise.all([
+          soloPromise,
+          withMiningRpcTimeout(
+            publicClient.readContract({
+              address: CONTRACT_ADDRESS,
+              abi: GAME_ABI,
+              functionName: "vaultBalance",
+              args: [actor],
+            }),
+            "vault.vaultBalance",
+          ).catch(() => null),
+          withMiningRpcTimeout(
+            publicClient.readContract({
+              address: CONTRACT_ADDRESS,
+              abi: GAME_ABI,
+              functionName: "getStandingOrder",
+              args: [actor],
+            }),
+            "vault.getStandingOrder",
+          ).catch(() => null),
+          withMiningRpcTimeout(
+            publicClient.readContract({
+              address: CONTRACT_ADDRESS,
+              abi: GAME_ABI,
+              functionName: "getTotalClaimable",
+              args: [actor],
+            }),
+            "vault.getTotalClaimable",
+          ).catch(() => null),
+        ]);
+      }
+
+      if (!mountedRef.current) return;
+      setIsSoloStandingPaused(solo);
+      if (typeof vaultRaw === "bigint") {
+        setVaultBalanceWei(vaultRaw);
+      }
+      if (Array.isArray(soRaw) && soRaw.length >= 5) {
+        const tileMask = Number(soRaw[3] ?? 0);
+        if (tileMask > 0) {
+          setStandingOrder({
+            startEpoch: BigInt(soRaw[0] as bigint | number),
+            endEpoch: BigInt(soRaw[1] as bigint | number),
+            settledThroughEpoch: BigInt(soRaw[2] as bigint | number),
+            tileMask,
+            amountPerTileWei: BigInt(soRaw[4] as bigint | number),
+          });
+        } else {
+          setStandingOrder(null);
+        }
+      }
+      if (Array.isArray(claimableRaw) && claimableRaw.length >= 6) {
+        setTotalClaimable({
+          vaultBal: BigInt(claimableRaw[0] as bigint | number),
+          activeBetWin: BigInt(claimableRaw[1] as bigint | number),
+          activeBetNearMiss: BigInt(claimableRaw[2] as bigint | number),
+          standingWin: BigInt(claimableRaw[3] as bigint | number),
+          standingNearMiss: BigInt(claimableRaw[4] as bigint | number),
+          unsettledStandingEpochs: Number(claimableRaw[5] ?? 0),
+        });
+      }
+    } catch (error) {
+      log.warn("Vault", "refreshVaultState failed", error);
+    }
+  }, [actorAddress, publicClient]);
+
+  useEffect(() => {
+    if (!isPageVisible) return;
+    void refreshVaultState();
+  }, [actualCurrentEpoch, actorAddress, isPageVisible, refreshVaultState]);
+
+  const sendContractTx = useCallback(
+    async (
+      action: VaultActionKind,
+      functionName:
+        | "deposit"
+        | "withdraw"
+        | "claimAndWithdraw"
+        | "placeStandingOrder"
+        | "cancelStandingOrder"
+        | "settleStandingOrder",
+      args: readonly unknown[],
+      fallbackMinGas: bigint,
+      successMessage: string,
+      requiredApprovalWei = 0n,
+    ): Promise<boolean> => {
+      if (!actorAddress || !publicClient) {
+        notify?.("Wallet not ready yet.", "warning");
+        return false;
+      }
+      if (!sendTransactionSilent && !writeContractAsync) {
+        notify?.("Wallet signing transport unavailable.", "warning");
+        return false;
+      }
+      if (inFlightRef.current) {
+        notify?.("A Vault or Batch transaction is already in progress.", "info");
+        return false;
+      }
+      inFlightRef.current = true;
+      setActiveAction(action);
+      try {
+        // Run ensureAllowance before acquiring EOA nonce lease to prevent Web Lock self-contention.
+        if (requiredApprovalWei > 0n && ensureAllowance) {
+          await ensureAllowance(requiredApprovalWei, undefined, maxUint256);
+        }
+
+        const actor = actorAddress as `0x${string}`;
+        let hash: `0x${string}`;
+        let lease: { release: () => void } | null = null;
+        try {
+          lease = await acquireEoaNonceLockLease({
+            chainId: APP_CHAIN_ID,
+            actor: actor.toLowerCase(),
+          });
+          const { gas, overrides } = await resolveVaultTxGasAndFees({
+            publicClient,
+            account: actor,
+            functionName,
+            args,
+            fallbackMinGas,
+          });
+
+          assertNormalFeeBudget(overrides, gas, APP_CHAIN_ID);
+          const feePerGas =
+            (overrides &&
+              ("gasPrice" in overrides
+                ? overrides.gasPrice
+                : "maxFeePerGas" in overrides
+                  ? overrides.maxFeePerGas
+                  : undefined)) ?? 0n;
+          const nativeBalance = await withMiningRpcTimeout(
+            publicClient.getBalance({ address: actor }),
+            `balance:${functionName}`,
+          );
+          assertSufficientNativeGasBalance(nativeBalance, gas * feePerGas);
+
+          if (sendTransactionSilent) {
+            const data = encodeFunctionData({
+              abi: GAME_ABI,
+              functionName,
+              args: args as never,
+            });
+            hash = await sendTransactionSilent({ to: CONTRACT_ADDRESS, data, gas }, overrides);
+          } else {
+            hash = await writeContractAsync!({
+              address: CONTRACT_ADDRESS,
+              abi: GAME_ABI,
+              functionName,
+              args,
+              chainId: APP_CHAIN_ID,
+              gas,
+              ...(overrides ?? {}),
+            });
+          }
+        } finally {
+          lease?.release();
+        }
+
+        if (agreementClients) {
+          await waitForPendingMiningReceiptAgreement(agreementClients, hash, TX_RECEIPT_TIMEOUT_MS);
+        } else {
+          await publicClient.waitForTransactionReceipt({ hash, timeout: TX_RECEIPT_TIMEOUT_MS });
+        }
+
+        notify?.(successMessage, "success");
+        await refreshVaultState();
+        onStateMutated?.();
+        return true;
+      } catch (error) {
+        if (isUserRejection(error)) {
+          notify?.("Transaction cancelled.", "info");
+        } else if (isLineaFeePolicyError(error)) {
+          notify?.("Network gas fee exceeds configured safety limit.", "danger");
+        } else {
+          notify?.(formatVaultActionError(error), "danger");
+        }
+        return false;
+      } finally {
+        inFlightRef.current = false;
+        if (mountedRef.current) setActiveAction(null);
+      }
+    },
+    [
+      actorAddress,
+      agreementClients,
+      ensureAllowance,
+      notify,
+      onStateMutated,
+      publicClient,
+      refreshVaultState,
+      sendTransactionSilent,
+      writeContractAsync,
+    ],
+  );
+
+  const depositToVault = useCallback(
+    async (amountWei: bigint) => {
+      if (amountWei <= 0n) return false;
+      return sendContractTx(
+        "deposit",
+        "deposit",
+        [amountWei],
+        95_000n,
+        `Deposited ${formatLineaShort(amountWei)} LINEA into Vault.`,
+        amountWei,
+      );
+    },
+    [sendContractTx],
+  );
+
+  const withdrawFromVault = useCallback(
+    async (amountWei: bigint) => {
+      if (amountWei <= 0n) return false;
+      return sendContractTx(
+        "withdraw",
+        "withdraw",
+        [amountWei],
+        85_000n,
+        `Withdrew ${formatLineaShort(amountWei)} LINEA from Vault.`,
+      );
+    },
+    [sendContractTx],
+  );
+
+  const claimAndWithdrawAll = useCallback(async () => {
+    return sendContractTx(
+      "claim",
+      "claimAndWithdraw",
+      [],
+      180_000n,
+      "Claimed and withdrew Vault rewards to wallet.",
+    );
+  }, [sendContractTx]);
+
+  const placeStandingOrder = useCallback(
+    async (tileIds: number[], amountPerTileWei: bigint, numEpochs: number, expectedEpoch?: bigint) => {
+      const targetEpoch = expectedEpoch ?? actualCurrentEpoch;
+      if (!targetEpoch || targetEpoch <= 0n) {
+        notify?.("Current round is still syncing.", "warning");
+        return false;
+      }
+      const tileMask = tileIdsToMask(tileIds);
+      if (tileMask === 0) {
+        notify?.("Select at least 1 tile.", "warning");
+        return false;
+      }
+      const count = BigInt(tileIds.length);
+      const totalCost = count * amountPerTileWei * BigInt(numEpochs);
+      const vaultAvail = vaultBalanceWei ?? 0n;
+      const walletPullNeeded = totalCost > vaultAvail ? totalCost - vaultAvail : 0n;
+
+      return sendContractTx(
+        "place-order",
+        "placeStandingOrder",
+        [targetEpoch, tileMask, amountPerTileWei, numEpochs],
+        340_000n,
+        `Batch order activated for ${numEpochs} rounds.`,
+        walletPullNeeded,
+      );
+    },
+    [actualCurrentEpoch, notify, sendContractTx, vaultBalanceWei],
+  );
+
+  const cancelStandingOrder = useCallback(
+    async (withdrawToWallet: boolean) => {
+      return sendContractTx(
+        "cancel-order",
+        "cancelStandingOrder",
+        [withdrawToWallet],
+        220_000n,
+        withdrawToWallet
+          ? "Batch order stopped and 100% of unused funds withdrawn to wallet."
+          : "Batch order stopped and 100% of unused funds refunded to Vault.",
+      );
+    },
+    [sendContractTx],
+  );
+
+  const settleStandingOrder = useCallback(
+    async (maxEpochs = 100) => {
+      return sendContractTx(
+        "settle-order",
+        "settleStandingOrder",
+        [maxEpochs],
+        280_000n,
+        "Settled Batch order winnings into Vault.",
+      );
+    },
+    [sendContractTx],
+  );
+
+  return useMemo(
+    () => ({
+      vaultBalanceWei,
+      standingOrder,
+      totalClaimable,
+      isSoloStandingPaused,
+      maxStandingEpochs: MAX_STANDING_EPOCHS,
+      activeAction,
+      isBusy: activeAction !== null,
+      refreshVaultState,
+      depositToVault,
+      withdrawFromVault,
+      claimAndWithdrawAll,
+      placeStandingOrder,
+      cancelStandingOrder,
+      settleStandingOrder,
+    }),
+    [
+      activeAction,
+      cancelStandingOrder,
+      claimAndWithdrawAll,
+      depositToVault,
+      isSoloStandingPaused,
+      placeStandingOrder,
+      refreshVaultState,
+      settleStandingOrder,
+      standingOrder,
+      totalClaimable,
+      vaultBalanceWei,
+      withdrawFromVault,
+    ],
+  );
+}

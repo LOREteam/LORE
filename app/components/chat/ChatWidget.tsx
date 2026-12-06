@@ -1,17 +1,25 @@
 "use client";
 
 import React from "react";
+import dynamic from "next/dynamic";
 import { createPortal } from "react-dom";
 import { useChatWidgetRuntime } from "../../hooks/useChatWidgetRuntime";
-import { ChatToggleButton, ChatWindow } from "./ChatWindow";
+import { ChatToggleButton } from "./ChatToggleButton";
+import type { ChatQuickBetProps } from "./ChatWindow";
+
+const LazyChatWindow = dynamic(
+  () => import("./ChatWindow").then((mod) => mod.ChatWindow),
+  { ssr: false },
+);
 
 interface Props {
   walletAddress: string | null;
   onOpenChange?: (open: boolean) => void;
   open?: boolean;
+  quickBet?: ChatQuickBetProps;
 }
 
-export const ChatWidget = React.memo(function ChatWidget({ walletAddress, onOpenChange, open: controlledOpen }: Props) {
+export const ChatWidget = React.memo(function ChatWidget({ walletAddress, onOpenChange, open: controlledOpen, quickBet }: Props) {
   const {
     open,
     unread,
@@ -34,7 +42,7 @@ export const ChatWidget = React.memo(function ChatWidget({ walletAddress, onOpen
   return (
     <>
       {open && portalReady && mountTarget && createPortal(
-        <ChatWindow
+        <LazyChatWindow
           messages={messages}
           walletAddress={walletAddress}
           profile={profile}
@@ -48,6 +56,7 @@ export const ChatWidget = React.memo(function ChatWidget({ walletAddress, onOpen
           onUpdateProfile={updateProfile}
           onClose={handleClose}
           variant={mountTarget.id === "chat-panel-slot" ? "embedded" : "floating"}
+          quickBet={quickBet}
         />,
         mountTarget,
       )}

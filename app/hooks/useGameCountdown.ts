@@ -5,6 +5,8 @@ import { computePollPhase, type PollPhase } from "./useGameEpochPresentation";
 
 interface UseGameCountdownOptions {
   effectiveEpochEndTime?: bigint;
+  hasBlockCountdown?: boolean;
+  liveContractReadsEnabled?: boolean;
   liveStateReady: boolean;
   isRevealing: boolean;
   visualEpoch: string | null;
@@ -25,8 +27,36 @@ export function normalizeEpochEndMs(epochEndTime?: bigint): number | null {
   return Number.isSafeInteger(endMs) ? endMs : null;
 }
 
+export function shouldTriggerZeroCountdownRefetch({
+  nextTimeLeft,
+  liveContractReadsEnabled,
+  isRevealing,
+  isPageVisible,
+  nowMs,
+  lastRetryAtMs,
+  retryIntervalMs = 5_000,
+}: {
+  nextTimeLeft: number;
+  liveContractReadsEnabled: boolean;
+  isRevealing: boolean;
+  isPageVisible: boolean;
+  nowMs: number;
+  lastRetryAtMs: number;
+  retryIntervalMs?: number;
+}): boolean {
+  return (
+    nextTimeLeft === 0 &&
+    liveContractReadsEnabled &&
+    !isRevealing &&
+    isPageVisible &&
+    nowMs - lastRetryAtMs >= retryIntervalMs
+  );
+}
+
 export function useGameCountdown({
   effectiveEpochEndTime,
+  hasBlockCountdown = false,
+  liveContractReadsEnabled = true,
   liveStateReady,
   isRevealing,
   visualEpoch,
@@ -39,12 +69,16 @@ export function useGameCountdown({
   setPollPhase,
 }: UseGameCountdownOptions) {
   const timeLeftRef = useRef(0);
+  const lastPublishedTimeLeftRef = useRef<number | null>(null);
+  const lastPublishedPollPhaseRef = useRef<PollPhase | null>(null);
   const didRefetchAtZeroRef = useRef(false);
   const lastZeroRetryAtRef = useRef(0);
 
   // Single ref container for props that change frequently, avoids stale closures
   // while keeping the code DRY and reducing individual ref bookkeeping.
   const latestRef = useRef({
+    hasBlockCountdown,
+    liveContractReadsEnabled,
     isRevealing,
     visualEpoch,
     lockedGridEpoch,
@@ -53,6 +87,8 @@ export function useGameCountdown({
     refetchEpochEndTime,
   });
   latestRef.current = {
+    hasBlockCountdown,
+    liveContractReadsEnabled,
     isRevealing,
     visualEpoch,
     lockedGridEpoch,
@@ -63,9 +99,15 @@ export function useGameCountdown({
 
   useEffect(() => {
     if (!liveStateReady || !effectiveEpochEndTime) {
-      setTimeLeft(0);
       timeLeftRef.current = 0;
-      setPollPhase("slow");
+      if (lastPublishedTimeLeftRef.current !== 0) {
+        lastPublishedTimeLeftRef.current = 0;
+        setTimeLeft(0);
+      }
+      if (!latestRef.current.hasBlockCountdown && lastPublishedPollPhaseRef.current !== "slow") {
+        lastPublishedPollPhaseRef.current = "slow";
+        setPollPhase("slow");
+      }
       return;
     }
 
@@ -73,6 +115,8 @@ export function useGameCountdown({
       const endMs = normalizeEpochEndMs(effectiveEpochEndTime);
       if (endMs === null) {
         timeLeftRef.current = 0;
+        lastPublishedTimeLeftRef.current = 0;
+        lastPublishedPollPhaseRef.current = "slow";
         setTimeLeft(0);
         setPollPhase("slow");
         return;
@@ -81,12 +125,18 @@ export function useGameCountdown({
       const nextTimeLeft = endMs > now ? Math.floor((endMs - now) / 1000) : 0;
       const previousTimeLeft = timeLeftRef.current;
       timeLeftRef.current = nextTimeLeft;
-      setTimeLeft(nextTimeLeft);
+      if (lastPublishedTimeLeftRef.current !== nextTimeLeft) {
+        lastPublishedTimeLeftRef.current = nextTimeLeft;
+        setTimeLeft(nextTimeLeft);
+      }
 
-      const previousPhase = computePollPhase(previousTimeLeft);
-      const nextPhase = computePollPhase(nextTimeLeft);
-      if (previousPhase !== nextPhase) {
-        setPollPhase(nextPhase);
+      if (!latestRef.current.hasBlockCountdown) {
+        const previousPhase = computePollPhase(previousTimeLeft);
+        const nextPhase = computePollPhase(nextTimeLeft);
+        if (previousPhase !== nextPhase || lastPublishedPollPhaseRef.current !== nextPhase) {
+          lastPublishedPollPhaseRef.current = nextPhase;
+          setPollPhase(nextPhase);
+        }
       }
 
       if (nextTimeLeft === 0 && previousTimeLeft > 0) {
@@ -95,17 +145,29 @@ export function useGameCountdown({
       if (nextTimeLeft === 0 && !didRefetchAtZeroRef.current) {
         didRefetchAtZeroRef.current = true;
         lastZeroRetryAtRef.current = now;
-        const { isRevealing: rev, visualEpoch: ve, lockedGridEpoch: lge } = latestRef.current;
+        const {
+          liveContractReadsEnabled: directReadsEnabled,
+          isRevealing: rev,
+          visualEpoch: ve,
+          lockedGridEpoch: lge,
+        } = latestRef.current;
         if (ve && !lge && !rev) {
           setLockedGridEpoch(ve);
         }
-        latestRef.current.refetchEpoch();
-        latestRef.current.refetchGridEpochData();
-        latestRef.current.refetchEpochEndTime();
+        if (directReadsEnabled) {
+          latestRef.current.refetchEpoch();
+          latestRef.current.refetchGridEpochData();
+          latestRef.current.refetchEpochEndTime();
+        }
       } else if (
-        nextTimeLeft === 0 &&
-        !latestRef.current.isRevealing &&
-        now - lastZeroRetryAtRef.current >= 5_000
+        shouldTriggerZeroCountdownRefetch({
+          nextTimeLeft,
+          liveContractReadsEnabled: latestRef.current.liveContractReadsEnabled,
+          isRevealing: latestRef.current.isRevealing,
+          isPageVisible: typeof document === "undefined" || !document.hidden,
+          nowMs: now,
+          lastRetryAtMs: lastZeroRetryAtRef.current,
+        })
       ) {
         lastZeroRetryAtRef.current = now;
         latestRef.current.refetchEpoch();

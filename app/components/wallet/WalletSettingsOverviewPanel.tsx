@@ -3,11 +3,12 @@
 import React from "react";
 import { getAddress } from "viem";
 import type { SoundName } from "../../hooks/useSound";
-import { SOUND_LABELS } from "../../hooks/useSound";
+import { SOUND_LABELS, useSound } from "../../hooks/useSound";
 import { DEMO_REOPEN_TUTORIAL_EVENT, useDemoMode } from "../../hooks/useDemoMode";
 import { shortenAddress } from "../../lib/utils";
 import { UiButton } from "../ui/UiButton";
 import { UiPanel } from "../ui/UiPanel";
+import { uiTokens } from "../ui/tokens";
 
 interface WalletSettingsOverviewPanelProps {
   connectedWalletAddress?: string | null;
@@ -24,6 +25,7 @@ interface WalletSettingsOverviewPanelProps {
   onSoundSettingChange?: (name: SoundName, enabled: boolean) => void;
   reducedMotion: boolean;
   onReducedMotionChange?: (enabled: boolean) => void;
+  onCloseModal?: () => void;
 }
 
 export function WalletSettingsOverviewPanel({
@@ -41,8 +43,10 @@ export function WalletSettingsOverviewPanel({
   onSoundSettingChange,
   reducedMotion,
   onReducedMotionChange,
+  onCloseModal,
 }: WalletSettingsOverviewPanelProps) {
   const { demoState, setDemoEnabled, resetDemoBalance } = useDemoMode();
+  const { previewSound, muted: soundMuted } = useSound();
   const normalizeWalletAddress = (address: string | null | undefined) => {
     if (!address) return null;
     try {
@@ -79,21 +83,24 @@ export function WalletSettingsOverviewPanel({
               {isClaimingConnectedResolverRewards ? connectedResolverClaimLabel : embeddedResolverClaimLabel}
             </span>
           )}
-          <div className="flex items-baseline justify-between gap-2 mb-1.5">
-            <span className="text-[9px] text-gray-400 font-semibold uppercase tracking-wider">Resolver Rewards</span>
-            <span className="text-[8px] text-gray-400">claimable LINEA</span>
+          <div className="flex items-baseline justify-between gap-2 mb-1">
+            <span className="text-[11px] text-slate-300 font-semibold uppercase tracking-wider">Vault & Rewards</span>
+            <span className="text-[10px] text-slate-400">Vault + pending payouts</span>
           </div>
+          <p className="text-[11px] text-slate-400 leading-relaxed mb-2">
+            Includes Vault deposits, Batch refunds, resolver fees, and unsettled round/Batch payouts. Claiming settles pending payouts and withdraws the full Vault balance to your wallet.
+          </p>
           <div className="space-y-2">
             {showConnectedResolverRow && connectedWalletAddress && (
               <div className="rounded-lg border border-white/6 bg-black/15 px-3 py-2">
                 <div className="flex items-center justify-between gap-3">
                   <div className="min-w-0">
-                    <div className="text-[10px] text-gray-300 font-semibold">Connected wallet</div>
-                    <div className="text-[10px] text-gray-500 truncate">{shortenAddress(connectedWalletAddress)}</div>
+                    <div className="text-[11px] text-slate-300 font-semibold">Connected wallet</div>
+                    <div className="text-[11px] text-slate-400 truncate font-mono">{shortenAddress(connectedWalletAddress)}</div>
                   </div>
                   <div className="text-right">
-                    <div className="text-xs font-bold text-emerald-400">{connectedResolverRewards} LINEA</div>
-                    <div className="text-[10px] text-gray-500">pending</div>
+                    <div className="lore-nums tabular-nums text-xs font-bold text-emerald-400">{connectedResolverRewards} LINEA</div>
+                    <div className="text-[10px] text-slate-400">Vault + payouts</div>
                   </div>
                 </div>
                 <div className="mt-2 flex justify-end">
@@ -107,7 +114,7 @@ export function WalletSettingsOverviewPanel({
                     title={connectedResolverClaimLabel}
                     onClick={onClaimConnectedResolverRewards}
                   >
-                    Claim Connected
+                    Withdraw & Claim Connected
                   </UiButton>
                 </div>
               </div>
@@ -117,12 +124,12 @@ export function WalletSettingsOverviewPanel({
               <div className="rounded-lg border border-white/6 bg-black/15 px-3 py-2">
                 <div className="flex items-center justify-between gap-3">
                   <div className="min-w-0">
-                    <div className="text-[10px] text-gray-300 font-semibold">Privy wallet</div>
-                    <div className="text-[10px] text-gray-500 truncate">{shortenAddress(embeddedWalletAddress)}</div>
+                    <div className="text-[11px] text-slate-300 font-semibold">Privy wallet</div>
+                    <div className="text-[11px] text-slate-400 truncate font-mono">{shortenAddress(embeddedWalletAddress)}</div>
                   </div>
                   <div className="text-right">
-                    <div className="text-xs font-bold text-emerald-400">{embeddedResolverRewards} LINEA</div>
-                    <div className="text-[10px] text-gray-500">pending</div>
+                    <div className="lore-nums tabular-nums text-xs font-bold text-emerald-400">{embeddedResolverRewards} LINEA</div>
+                    <div className="text-[10px] text-slate-400">Vault + payouts</div>
                   </div>
                 </div>
                 <div className="mt-2 flex justify-end">
@@ -136,7 +143,7 @@ export function WalletSettingsOverviewPanel({
                     title={embeddedResolverClaimLabel}
                     onClick={onClaimEmbeddedResolverRewards}
                   >
-                    Claim Privy
+                    Withdraw & Claim Privy
                   </UiButton>
                 </div>
               </div>
@@ -147,25 +154,66 @@ export function WalletSettingsOverviewPanel({
 
       {soundSettings && onSoundSettingChange && (
         <UiPanel tone="subtle" padding="sm" className="animate-slide-up" style={{ animationDelay: "0.02s" }}>
-          <div className="flex items-baseline justify-between gap-2 mb-1.5">
-            <span className="text-[9px] text-gray-400 font-semibold uppercase tracking-wider">Sound</span>
-            <span className="text-[8px] text-gray-400">when unmuted</span>
+          <div className="mb-2.5 flex items-center justify-between gap-2">
+            <div className="flex items-baseline gap-2">
+              <span className="text-[13px] font-semibold text-[#f3f1ee]">Sound effects</span>
+              <span className="text-xs text-slate-400">{soundMuted ? "muted in header" : "active"}</span>
+            </div>
+            <UiButton
+              type="button"
+              variant="secondary"
+              size="xs"
+              data-testid="settings-test-sound"
+              onClick={() => previewSound("myWin")}
+              className="min-h-8 px-2.5 text-xs font-semibold"
+            >
+              Test sound
+            </UiButton>
           </div>
-          <div className="grid grid-cols-2 sm:grid-cols-3 gap-x-3 gap-y-0.5">
-            {(["bet", "autoBet", "reveal", "win", "myWin", "tick"] as SoundName[]).map((name) => (
-              <label
-                key={name}
-                className="flex items-center gap-2 py-1 rounded cursor-pointer hover:bg-white/3 transition-colors group"
-              >
-                <input
-                  type="checkbox"
-                  checked={soundSettings[name] !== false}
-                  onChange={(e) => onSoundSettingChange(name, e.target.checked)}
-                  className="w-3.5 h-3.5 rounded border-violet-500/30 bg-violet-500/10 text-violet-500 focus:ring-violet-500/50 focus:ring-offset-0 shrink-0"
-                />
-                <span className="text-[10px] text-gray-400 group-hover:text-gray-300">{SOUND_LABELS[name]}</span>
-              </label>
-            ))}
+          <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+            {(["bet", "autoBet", "reveal", "win", "myWin", "tick"] as SoundName[]).map((name) => {
+              const checked = soundSettings[name] !== false;
+              return (
+                <label
+                  key={name}
+                  className={`flex min-h-9 cursor-pointer items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 transition-colors group ${
+                    checked
+                      ? "border-violet-400/35 bg-violet-500/[0.10] hover:border-violet-400/50"
+                      : "border-white/[0.08] bg-[#0b0c15] hover:border-white/16"
+                  }`}
+                >
+                  <span className="text-xs font-medium text-slate-200 group-hover:text-white">{SOUND_LABELS[name]}</span>
+                  <span className="relative inline-flex shrink-0 items-center">
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={(e) => {
+                        const nextEnabled = e.target.checked;
+                        onSoundSettingChange(name, nextEnabled);
+                        if (nextEnabled && !soundMuted) previewSound(name);
+                      }}
+                      className="peer sr-only"
+                    />
+                    <span
+                      aria-hidden="true"
+                      className={`flex h-5 w-9 items-center rounded-full border p-0.5 transition-colors duration-150 peer-focus-visible:ring-2 peer-focus-visible:ring-violet-400 ${
+                        checked
+                          ? "border-violet-400/55 bg-violet-500/35"
+                          : "border-white/15 bg-[#151724]"
+                      }`}
+                    >
+                      <span
+                        className={`block h-3.5 w-3.5 rounded-full transition-transform duration-150 ${
+                          checked
+                            ? "translate-x-4 bg-violet-200"
+                            : "translate-x-0 bg-slate-500"
+                        }`}
+                      />
+                    </span>
+                  </span>
+                </label>
+              );
+            })}
           </div>
         </UiPanel>
       )}
@@ -174,8 +222,8 @@ export function WalletSettingsOverviewPanel({
         <UiPanel tone="subtle" padding="sm" className="animate-slide-up" style={{ animationDelay: "0.035s" }}>
           <div className="flex items-start justify-between gap-3">
             <div className="min-w-0">
-              <div className="text-[9px] text-gray-400 font-semibold uppercase tracking-wider mb-1">Animation</div>
-              <p className="text-[10px] text-gray-500 leading-relaxed">
+              <div className="text-[13px] text-[#f3f1ee] font-semibold mb-1">Animation</div>
+              <p className="text-xs text-slate-400 leading-relaxed">
                 Full visual effects, particles, winner highlights, and transitions across the site.
               </p>
             </div>
@@ -185,13 +233,17 @@ export function WalletSettingsOverviewPanel({
               aria-checked={animationEnabled}
               aria-label={animationEnabled ? "Disable animation effects" : "Enable animation effects"}
               onClick={() => onReducedMotionChange(animationEnabled)}
-              className={`mt-0.5 flex h-6 w-11 shrink-0 items-center rounded-full border p-0.5 transition-colors ${
+              className={`mt-0.5 flex h-7 w-12 shrink-0 items-center rounded-full border p-0.5 transition-colors duration-150 ${uiTokens.focusRing} ${
                 animationEnabled
-                  ? "justify-end border-emerald-400/40 bg-emerald-500/20"
-                  : "justify-start border-white/10 bg-white/5"
+                  ? "border-emerald-400/55 bg-emerald-500/30"
+                  : "border-white/20 bg-[#151724]"
               }`}
             >
-              <span className="block h-5 w-5 rounded-full bg-white shadow-sm" />
+              <span
+                className={`block h-5 w-5 rounded-full bg-white shadow-sm transition-transform duration-150 ${
+                  animationEnabled ? "translate-x-5" : "translate-x-0"
+                }`}
+              />
             </button>
           </div>
         </UiPanel>
@@ -200,31 +252,36 @@ export function WalletSettingsOverviewPanel({
       <UiPanel tone="subtle" padding="sm" className="animate-slide-up" style={{ animationDelay: "0.04s" }}>
         <div className="flex items-start justify-between gap-3">
           <div className="min-w-0">
-            <div className="text-[9px] text-cyan-300 font-semibold uppercase tracking-wider mb-1">Demo Mode</div>
-            <p className="text-[10px] text-gray-500 leading-relaxed">
+            <div className="text-[13px] text-cyan-300 font-semibold mb-1">Demo Mode</div>
+            <p className="text-xs text-slate-400 leading-relaxed">
               Practice rounds on the Hub with virtual LINEA ({demoState.balance.toFixed(2)} available) and zero on-chain transactions.
             </p>
-            <div className="mt-2 flex flex-wrap items-center gap-1.5">
-              <button
+            <div className="mt-2.5 flex flex-wrap items-center gap-2">
+              <UiButton
                 type="button"
+                variant="ghost"
+                size="xs"
                 data-testid="settings-demo-reset"
                 onClick={resetDemoBalance}
-                className="rounded-md border border-white/10 bg-white/5 px-2 py-1 text-[10px] font-semibold text-gray-300 hover:bg-white/10"
+                className="min-h-9 text-xs"
               >
                 Reset 1,000 Virtual LINEA
-              </button>
-              <button
+              </UiButton>
+              <UiButton
                 type="button"
+                variant="secondary"
+                size="xs"
                 data-testid="settings-replay-tutorial"
                 onClick={() => {
+                  onCloseModal?.();
                   if (typeof window !== "undefined") {
                     window.dispatchEvent(new CustomEvent(DEMO_REOPEN_TUTORIAL_EVENT));
                   }
                 }}
-                className="rounded-md border border-violet-400/25 bg-violet-500/10 px-2 py-1 text-[10px] font-semibold text-violet-200 hover:bg-violet-500/20"
+                className="min-h-9 text-xs"
               >
                 Replay 3-Step Guide
-              </button>
+              </UiButton>
             </div>
           </div>
           <button
@@ -234,13 +291,17 @@ export function WalletSettingsOverviewPanel({
             aria-checked={demoState.enabled}
             aria-label={demoState.enabled ? "Disable Demo Mode" : "Enable Demo Mode"}
             onClick={() => setDemoEnabled(!demoState.enabled)}
-            className={`mt-0.5 flex h-6 w-11 shrink-0 items-center rounded-full border p-0.5 transition-colors ${
+            className={`mt-0.5 flex h-7 w-12 shrink-0 items-center rounded-full border p-0.5 transition-colors duration-150 ${uiTokens.focusRing} ${
               demoState.enabled
-                ? "justify-end border-cyan-400/40 bg-cyan-500/25"
-                : "justify-start border-white/10 bg-white/5"
+                ? "border-cyan-400/55 bg-cyan-500/30"
+                : "border-white/20 bg-[#151724]"
             }`}
           >
-            <span className="block h-5 w-5 rounded-full bg-white shadow-sm" />
+            <span
+              className={`block h-5 w-5 rounded-full bg-white shadow-sm transition-transform duration-150 ${
+                demoState.enabled ? "translate-x-5" : "translate-x-0"
+              }`}
+            />
           </button>
         </div>
       </UiPanel>

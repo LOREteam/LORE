@@ -5,6 +5,8 @@ import { computeWinningAmountWei, parseLineaAmountWei } from "./tokenAmountMath"
 export const SEASON_MERKLE_META_KEY = "season:merkle:latest:v1";
 export const SEASON_MERKLE_HISTORY_META_KEY = "season:merkle:history:v1";
 export const SEASON_MERKLE_RETENTION_MS = 30 * 86_400_000;
+export const SEASON_XP_STAKE_UNIT_LINEA = 100;
+export const SEASON_XP_MAX_STAKE_BONUS_PER_EPOCH = 250;
 const WEI_FIXTURE_INTEGER_RE = /^\d+$/;
 
 export interface SeasonXpMinerSummary {
@@ -103,20 +105,16 @@ export function buildSeasonMerkleSnapshot({
   const totalXp = eligible.reduce((acc, item) => acc + item.xp, 0n);
   if (totalXp <= 0n) return null;
 
-  const leavesWithAddr = eligible
-    .map((item, idx) => {
-      const amountWei =
-        idx === eligible.length - 1
-          ? 0n // computed below after remainder check
-          : (totalBudgetWei * item.xp) / totalXp;
-      return { address: item.address, xp: item.xp, amountWei };
-    });
+  const leavesWithAddr = eligible.map((item, idx) => {
+    const amountWei = idx === 0 ? 0n : (totalBudgetWei * item.xp) / totalXp;
+    return { address: item.address, xp: item.xp, amountWei };
+  });
 
-  let allocatedSum = 0n;
-  for (let i = 0; i < leavesWithAddr.length - 1; i += 1) {
-    allocatedSum += leavesWithAddr[i]!.amountWei;
+  let allocatedOthersSum = 0n;
+  for (let i = 1; i < leavesWithAddr.length; i += 1) {
+    allocatedOthersSum += leavesWithAddr[i]!.amountWei;
   }
-  leavesWithAddr[leavesWithAddr.length - 1]!.amountWei = totalBudgetWei - allocatedSum;
+  leavesWithAddr[0]!.amountWei = totalBudgetWei - allocatedOthersSum;
 
   const nonZero = leavesWithAddr
     .filter((item) => item.amountWei > 0n)
@@ -313,13 +311,18 @@ export function computeSeasonXpBoard({
     }
   >();
 
+  const addressCache = new Map<string, string | null>();
   for (const bet of bets) {
-    let normalizedAddr: string;
-    try {
-      normalizedAddr = getAddress(bet.user);
-    } catch {
-      continue;
+    let normalizedAddr = addressCache.get(bet.user);
+    if (normalizedAddr === undefined) {
+      try {
+        normalizedAddr = getAddress(bet.user);
+      } catch {
+        normalizedAddr = null;
+      }
+      addressCache.set(bet.user, normalizedAddr);
     }
+    if (!normalizedAddr) continue;
     const weiFixture = isWeiFixtureBet(bet);
     if (weiFixture) weiFixtureEpochs.add(bet.epoch);
 
@@ -376,7 +379,12 @@ export function computeSeasonXpBoard({
     let maxStreakRounds = 0;
 
     for (const [epochKey, epochAgg] of orderedEpochs) {
-      let epochXp = 10 + Math.min(250, Math.max(0, Math.floor(epochAgg.totalStakeNum)));
+      let epochXp =
+        10 +
+        Math.min(
+          SEASON_XP_MAX_STAKE_BONUS_PER_EPOCH,
+          Math.max(0, Math.floor(epochAgg.totalStakeNum / SEASON_XP_STAKE_UNIT_LINEA)),
+        );
       if (miningHourEpochSet?.has(epochKey)) {
         epochXp += 50;
       }

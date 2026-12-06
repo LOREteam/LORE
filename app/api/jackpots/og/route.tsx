@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import { ImageResponse } from "next/og";
 import { type NextRequest, NextResponse } from "next/server";
 import {
@@ -5,6 +7,7 @@ import {
   releaseResponseConcurrencySlotOnSettled,
 } from "../../_lib/responseConcurrencyBudget";
 import { applyNoStoreHeaders } from "../../_lib/responseHeaders";
+import { logRouteError } from "../../_lib/routeError";
 import { enforceSharedRateLimit } from "../../_lib/sharedRateLimit";
 import { getTrustedAuthOrigin } from "../../_lib/trustedAuthOrigin";
 import { getJackpotVisualTheme } from "../../../lib/jackpotVisualTheme";
@@ -19,6 +22,73 @@ const CANONICAL_SITE_ORIGIN = "https://playlore.xyz";
 const OG_RENDER_BUDGET_KEY = "api-jackpots-og-render";
 const MAX_CONCURRENT_OG_RENDERS = 2;
 const OG_IMAGE_CACHE_CONTROL = "public, max-age=0, must-revalidate";
+const MAX_OG_ART_CACHE_ENTRIES = 16;
+const MAX_OG_ART_FETCH_BYTES = 5 * 1024 * 1024;
+const OG_ART_FETCH_TIMEOUT_MS = 5_000;
+const ogArtDataUrlCache = new Map<string, string>();
+
+function setBoundedOgArtCache(key: string, value: string): void {
+  if (ogArtDataUrlCache.has(key)) {
+    ogArtDataUrlCache.delete(key);
+  } else if (ogArtDataUrlCache.size >= MAX_OG_ART_CACHE_ENTRIES) {
+    const oldestKey = ogArtDataUrlCache.keys().next().value;
+    if (oldestKey !== undefined) {
+      ogArtDataUrlCache.delete(oldestKey);
+    }
+  }
+  ogArtDataUrlCache.set(key, value);
+}
+
+function readLocalOgArtDataUrl(ogArtPath: string): string | null {
+  if (!ogArtPath.startsWith("/") || ogArtPath.includes("..")) return null;
+  try {
+    const publicRoot = path.resolve(process.cwd(), "public");
+    const candidate = path.resolve(publicRoot, ogArtPath.slice(1));
+    if (!candidate.startsWith(publicRoot + path.sep)) {
+      return null;
+    }
+    const bytes = readFileSync(candidate);
+    const mime = ogArtPath.endsWith(".jpg") || ogArtPath.endsWith(".jpeg") ? "image/jpeg" : "image/png";
+    return `data:${mime};base64,${bytes.toString("base64")}`;
+  } catch {
+    return null;
+  }
+}
+
+async function resolveOgArtSrc(artUrl: string, ogArtPath: string): Promise<string> {
+  const cached = ogArtDataUrlCache.get(artUrl);
+  if (cached) {
+    ogArtDataUrlCache.delete(artUrl);
+    ogArtDataUrlCache.set(artUrl, cached);
+    return cached;
+  }
+  try {
+    const response = await fetch(artUrl, { signal: AbortSignal.timeout(OG_ART_FETCH_TIMEOUT_MS) });
+    if (response.ok) {
+      const contentLengthHeader = response.headers.get("content-length");
+      const declaredLength = contentLengthHeader ? Number.parseInt(contentLengthHeader, 10) : NaN;
+      if (Number.isFinite(declaredLength) && declaredLength > MAX_OG_ART_FETCH_BYTES) {
+        throw new Error("OG art response exceeds byte cap");
+      }
+      const bytes = Buffer.from(await response.arrayBuffer());
+      if (bytes.byteLength <= MAX_OG_ART_FETCH_BYTES) {
+        const contentType = response.headers.get("content-type")?.split(";")[0]?.trim()
+          || (ogArtPath.endsWith(".jpg") || ogArtPath.endsWith(".jpeg") ? "image/jpeg" : "image/png");
+        const dataUrl = `data:${contentType};base64,${bytes.toString("base64")}`;
+        setBoundedOgArtCache(artUrl, dataUrl);
+        return dataUrl;
+      }
+    }
+  } catch {
+    // Fall back to local public asset when loopback fetch is unavailable or exceeds bounds.
+  }
+  const localDataUrl = readLocalOgArtDataUrl(ogArtPath);
+  if (localDataUrl) {
+    setBoundedOgArtCache(artUrl, localDataUrl);
+    return localDataUrl;
+  }
+  return artUrl;
+}
 
 async function enforceOgRateLimit(request: NextRequest) {
   return await enforceSharedRateLimit(request, {
@@ -29,19 +99,25 @@ async function enforceOgRateLimit(request: NextRequest) {
 }
 
 function renderBudgetExceededResponse() {
-  return applyNoStoreHeaders(NextResponse.json(
+  const response = NextResponse.json(
     { error: "OpenGraph render capacity is busy", retryAfter: 1 },
     { status: 503, headers: { "Retry-After": "1" } },
-  ));
+  );
+  return applyNoStoreHeaders(response);
 }
 
 export async function GET(request: NextRequest) {
   const rateLimited = await enforceOgRateLimit(request);
   if (rateLimited) return applyNoStoreHeaders(rateLimited);
 
-  const share = await readVerifiedJackpotShare(
-    request.nextUrl.searchParams.get("event") ?? request.nextUrl.searchParams.get("tx"),
-  );
+  let share;
+  try {
+    share = await readVerifiedJackpotShare(
+      request.nextUrl.searchParams.get("event") ?? request.nextUrl.searchParams.get("tx"),
+    );
+  } catch {
+    return applyNoStoreHeaders(NextResponse.json({ error: "Jackpot share service unavailable" }, { status: 503 }));
+  }
   if (!share) {
     return applyNoStoreHeaders(NextResponse.json({ error: "Verified jackpot event not found" }, { status: 404 }));
   }
@@ -51,6 +127,19 @@ export async function GET(request: NextRequest) {
   const artUrl = new URL(theme.ogArt, artOrigin).toString();
   const rewardDisplay = amount ? amount : "REWARD";
   const rewardUnit = amount ? "LINEA" : "CONFIRMED";
+
+  const releaseRenderSlot = acquireResponseConcurrencySlot(
+    OG_RENDER_BUDGET_KEY,
+    MAX_CONCURRENT_OG_RENDERS,
+  );
+  if (!releaseRenderSlot) return renderBudgetExceededResponse();
+
+  let artSrc = artUrl;
+  try {
+    artSrc = await resolveOgArtSrc(artUrl, theme.ogArt);
+  } catch {
+    artSrc = artUrl;
+  }
 
   const image = (
     <div
@@ -67,7 +156,7 @@ export async function GET(request: NextRequest) {
         }}
       >
         <img
-          src={artUrl}
+          src={artSrc}
           alt=""
           width="1200"
           height="630"
@@ -253,18 +342,21 @@ export async function GET(request: NextRequest) {
       </div>
   );
 
-  const releaseRenderSlot = acquireResponseConcurrencySlot(
-    OG_RENDER_BUDGET_KEY,
-    MAX_CONCURRENT_OG_RENDERS,
-  );
-  if (!releaseRenderSlot) return renderBudgetExceededResponse();
-
   try {
-    const imageResponse = new ImageResponse(image, { ...SIZE });
+    const imageResponse = new ImageResponse(image, {
+      ...SIZE,
+      headers: {
+        "Cache-Control": OG_IMAGE_CACHE_CONTROL,
+        "Cross-Origin-Resource-Policy": "cross-origin",
+      },
+    });
     return releaseResponseConcurrencySlotOnSettled(imageResponse, releaseRenderSlot);
   } catch (error) {
     releaseRenderSlot();
-    throw error;
+    logRouteError("api/jackpots/og", error);
+    return applyNoStoreHeaders(
+      NextResponse.json({ error: "OpenGraph image render failed" }, { status: 500 }),
+    );
   }
 }
 
@@ -272,9 +364,14 @@ export async function HEAD(request: NextRequest) {
   const rateLimited = await enforceOgRateLimit(request);
   if (rateLimited) return applyNoStoreHeaders(rateLimited);
 
-  const share = await readVerifiedJackpotShare(
-    request.nextUrl.searchParams.get("event") ?? request.nextUrl.searchParams.get("tx"),
-  );
+  let share;
+  try {
+    share = await readVerifiedJackpotShare(
+      request.nextUrl.searchParams.get("event") ?? request.nextUrl.searchParams.get("tx"),
+    );
+  } catch {
+    return applyNoStoreHeaders(NextResponse.json({ error: "Jackpot share service unavailable" }, { status: 503 }));
+  }
   if (!share) {
     return applyNoStoreHeaders(NextResponse.json({ error: "Verified jackpot event not found" }, { status: 404 }));
   }
@@ -284,6 +381,7 @@ export async function HEAD(request: NextRequest) {
     headers: {
       "Cache-Control": OG_IMAGE_CACHE_CONTROL,
       "Content-Type": "image/png",
+      "Cross-Origin-Resource-Policy": "cross-origin",
     },
   });
 }

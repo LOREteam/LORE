@@ -1,15 +1,70 @@
 "use client";
 
-import React, { useEffect, useRef, useState } from "react";
+import React, { useMemo, useState } from "react";
 import { safeToFixed, shortenAddress } from "../lib/utils";
 import type { LeaderboardEntry, LuckyTileEntry } from "../lib/types";
 import { loadingQuotes, emptyStates, leaderboardLore } from "../lib/loreTexts";
 import { LoreText } from "./LoreText";
 import { cn } from "../lib/cn";
+import { SecondaryPageHeader, SubPanelHeader } from "./ui/SecondaryPageHeader";
 import { UiBadge } from "./ui/UiBadge";
 import { UiButton } from "./ui/UiButton";
 import { UiPanel } from "./ui/UiPanel";
+import { UiSkeleton } from "./ui/UiSkeleton";
+import { UiTable, UiTableBody, UiTableHead, UiTableRow } from "./ui/UiTable";
+import { UiTabs, type UiTabItem } from "./ui/UiTabs";
 import { uiTokens } from "./ui/tokens";
+import { RasterIcon } from "./ui/RasterAsset";
+
+type LeaderboardCategory =
+  | "all"
+  | "biggest-win"
+  | "luckiest"
+  | "one-tile"
+  | "most-wins"
+  | "whales"
+  | "underdog"
+  | "lucky-tile";
+
+const CATEGORY_TABS: readonly UiTabItem<LeaderboardCategory>[] = [
+  { id: "all", label: "All" },
+  { id: "biggest-win", label: "Biggest Win" },
+  { id: "luckiest", label: "Luckiest" },
+  { id: "one-tile", label: "Sniper" },
+  { id: "most-wins", label: "Most Wins" },
+  { id: "whales", label: "Whales" },
+  { id: "underdog", label: "Underdog" },
+  { id: "lucky-tile", label: "Lucky Tiles" },
+];
+
+function RankBadge({ rank }: { rank: number }) {
+  if (rank === 1) {
+    return (
+      <span className="lore-nums inline-flex h-6 min-w-8 items-center justify-center rounded-md border border-amber-400/50 bg-amber-500/18 px-1.5 text-xs font-extrabold tabular-nums text-amber-200">
+        #1
+      </span>
+    );
+  }
+  if (rank === 2) {
+    return (
+      <span className="lore-nums inline-flex h-6 min-w-8 items-center justify-center rounded-md border border-violet-300/45 bg-violet-400/16 px-1.5 text-xs font-extrabold tabular-nums text-violet-200">
+        #2
+      </span>
+    );
+  }
+  if (rank === 3) {
+    return (
+      <span className="lore-nums inline-flex h-6 min-w-8 items-center justify-center rounded-md border border-emerald-400/42 bg-emerald-500/15 px-1.5 text-xs font-extrabold tabular-nums text-emerald-200">
+        #3
+      </span>
+    );
+  }
+  return (
+    <span className="lore-nums inline-flex h-6 min-w-8 items-center justify-center text-xs font-semibold tabular-nums text-[#cbbda9]">
+      #{rank}
+    </span>
+  );
+}
 
 function Section({
   id,
@@ -17,9 +72,10 @@ function Section({
   title,
   desc,
   icon: Icon,
-  delay,
   loreTitle,
   loreQuote,
+  hidden = false,
+  spanFull = false,
   children,
 }: {
   id: string;
@@ -27,104 +83,135 @@ function Section({
   title: string;
   desc: string;
   icon: React.FC<{ className?: string }>;
-  delay: number;
   loreTitle?: string;
   loreQuote?: string;
+  hidden?: boolean;
+  spanFull?: boolean;
   children: React.ReactNode;
 }) {
-  const ref = useRef<HTMLDivElement>(null);
-  const [visible, setVisible] = useState(delay === 0);
-
-  useEffect(() => {
-    const el = ref.current;
-    if (!el) return;
-    const obs = new IntersectionObserver(([e]) => {
-      if (e.isIntersecting) setVisible(true);
-    }, { threshold: 0.08 });
-    obs.observe(el);
-    return () => obs.disconnect();
-  }, []);
-
+  void badge;
   return (
     <section
       id={id}
-      ref={ref}
-      className={cn("transition-all duration-700", visible ? "opacity-100 translate-y-0" : "opacity-0 translate-y-8")}
-      style={{ transitionDelay: `${delay}s` }}
+      hidden={hidden}
+      className={cn("min-w-0 scroll-mt-6", spanFull && "xl:col-span-2", hidden && "hidden")}
     >
-      <UiPanel tone="default" padding="md" className="bg-surface/70">
-        <div className="flex items-center gap-3 mb-3">
-          <div className={cn("w-10 h-10 bg-violet-500/10 border border-violet-500/25 flex items-center justify-center shrink-0", uiTokens.radius.sm)}>
-            <Icon className="w-5 h-5 text-violet-400" />
+      <UiPanel tone="default" padding="md" className="h-full">
+        <div className="mb-2.5 flex items-start gap-3">
+          <div
+            className={cn(
+              "relative flex h-11 w-11 shrink-0 items-center justify-center overflow-hidden border border-[#a58156]/60 bg-gradient-to-b from-[#2b222c] to-[#17121a] p-1 shadow-[inset_0_1px_0_rgba(255,232,198,0.18),0_4px_10px_rgba(0,0,0,0.55)]",
+              uiTokens.radius.sm,
+            )}
+          >
+            <Icon className="h-full w-full object-contain drop-shadow-[0_2px_4px_rgba(0,0,0,0.75)]" />
           </div>
-          <div>
-            <UiBadge tone="violet" size="xs" uppercase className="mb-1 text-violet-300/80">
-              {badge}
-            </UiBadge>
-            <h2 className="text-xl font-black text-white">{title}</h2>
-            {loreTitle && <div className="text-[10px] font-bold text-amber-400/70 uppercase tracking-wider mt-0.5">{loreTitle}</div>}
+          <div className="min-w-0 flex-1">
+            <SubPanelHeader
+              title={title}
+              subtitle={desc}
+              className="mb-0"
+            />
+            {loreTitle && (
+              <span className="mt-1 block text-xs font-semibold text-amber-300/95">
+                {loreTitle}
+              </span>
+            )}
           </div>
         </div>
-        <p className="text-sm text-gray-400 leading-relaxed mb-1">{desc}</p>
-        {loreQuote && <p className="text-xs text-violet-400/50 italic mb-4 lore-quote">&ldquo;{loreQuote}&rdquo;</p>}
-        {!loreQuote && <div className="mb-3" />}
+        {loreQuote ? (
+          <p className="mb-3.5 text-[13px] italic text-[#b4a390]">&ldquo;{loreQuote}&rdquo;</p>
+        ) : (
+          <div className="mb-3" />
+        )}
         {children}
       </UiPanel>
     </section>
   );
 }
 
-function LeaderboardTable({ entries, valueLabel, valueClass = "text-violet-400" }: {
+function LeaderboardTable({
+  entries,
+  valueLabel,
+  valueClass = "text-amber-300",
+  normalizedUserAddr,
+  tableLabel,
+}: {
   entries: LeaderboardEntry[];
   valueLabel: string;
   valueClass?: string;
+  normalizedUserAddr: string;
+  tableLabel: string;
 }) {
   if (!entries.length) {
     return (
-      <UiPanel data-testid="leaderboard-empty-state" tone="subtle" padding="md" className="py-8 text-center text-gray-500 text-sm italic">
+      <UiPanel
+        data-testid="leaderboard-empty-state"
+        tone="subtle"
+        padding="md"
+        className="py-8 text-center text-sm italic text-[#cbbda9]"
+      >
         <LoreText items={emptyStates.leaderboard} />
       </UiPanel>
     );
   }
 
   return (
-    <UiPanel tone="subtle" padding="sm" className="overflow-hidden p-0">
-      <div className="grid grid-cols-[3rem_1fr_auto] gap-2 px-4 py-3 border-b border-violet-500/10 text-[9px] font-bold uppercase tracking-widest text-gray-500">
-        <span>#</span>
-        <span>Miner</span>
-        <span className="text-right">{valueLabel}</span>
-      </div>
-      <ul className="divide-y divide-white/5">
-        {entries.map((e, i) => {
-          const addressLabel = shortenAddress(e.address);
-          return (
-            <li
-              key={`${e.address}-${e.rank}-${i}`}
-              className="grid grid-cols-[3rem_1fr_auto] gap-2 px-4 py-2.5 items-center hover:bg-violet-500/4 transition-colors"
-            >
-              <span className="text-xs font-black text-gray-500 tabular-nums">
-                {e.rank === 1 ? "🥇" : e.rank === 2 ? "🥈" : e.rank === 3 ? "🥉" : e.rank}
-              </span>
-              <div className="flex min-w-0 items-center gap-1.5 text-sm text-gray-300" title={addressLabel}>
-                {e.name ? (
-                  <>
-                    <span className="shrink-0 font-sans font-semibold leading-none text-violet-300">{e.name}</span>
-                    <UiBadge tone="default" size="xs" className="shrink-0 text-[9px] leading-none text-gray-400 border-white/15 bg-white/3">
-                      site
-                    </UiBadge>
-                    <span className="min-w-0 truncate font-mono text-gray-400">{addressLabel}</span>
-                  </>
-                ) : (
-                  <span className="min-w-0 truncate font-mono">{addressLabel}</span>
-                )}
-              </div>
-              <span className={`text-sm font-bold text-right tabular-nums ${valueClass}`}>
-                {e.value}
-              </span>
-            </li>
-          );
-        })}
-      </ul>
+    <UiPanel tone="subtle" padding="none" className="overflow-hidden border-0 bg-transparent">
+      <UiTable aria-label={tableLabel} tone="violet" maxHeightClass="max-h-[400px]">
+        <table className="w-full text-left">
+          <UiTableHead>
+            <tr>
+              <th className="w-[72px] px-3.5 py-2.5">Rank</th>
+              <th className="px-3.5 py-2.5">Miner</th>
+              <th className="px-3.5 py-2.5 text-right">{valueLabel}</th>
+            </tr>
+          </UiTableHead>
+          <UiTableBody>
+            {entries.map((e, i) => {
+              const addressLabel = shortenAddress(e.address);
+              const isCurrentUser =
+                Boolean(normalizedUserAddr) && e.address.toLowerCase() === normalizedUserAddr;
+              return (
+                <UiTableRow
+                  key={`${e.address}-${e.rank}-${i}`}
+                  index={i}
+                  className={isCurrentUser ? "bg-amber-500/12!" : undefined}
+                >
+                  <td className="px-3.5 py-2.5">
+                    <RankBadge rank={e.rank} />
+                  </td>
+                  <td className="px-3.5 py-2.5">
+                    <div className="flex min-w-0 items-center gap-1.5 text-sm text-[#f3ece1]" title={addressLabel}>
+                      {e.name ? (
+                        <>
+                          <span className="shrink-0 font-semibold leading-none text-amber-200">
+                            {e.name}
+                          </span>
+                          <UiBadge tone="default" size="xs" className="shrink-0">
+                            site
+                          </UiBadge>
+                          <span className="lore-nums min-w-0 truncate tabular-nums text-[#cbbda9]">{addressLabel}</span>
+                        </>
+                      ) : (
+                        <span className="lore-nums min-w-0 truncate tabular-nums text-[#dfd4c3]">{addressLabel}</span>
+                      )}
+                      {isCurrentUser && (
+                        <UiBadge tone="amber" size="xs" className="shrink-0">
+                          You
+                        </UiBadge>
+                      )}
+                    </div>
+                  </td>
+                  <td className={cn("lore-nums px-3.5 py-2.5 text-right text-sm font-bold tabular-nums", valueClass)}>
+                    {e.value}
+                  </td>
+                </UiTableRow>
+              );
+            })}
+          </UiTableBody>
+        </table>
+      </UiTable>
     </UiPanel>
   );
 }
@@ -132,277 +219,364 @@ function LeaderboardTable({ entries, valueLabel, valueClass = "text-violet-400" 
 function LuckyTileGrid({ entries }: { entries: LuckyTileEntry[] }) {
   if (!entries.length) {
     return (
-      <UiPanel tone="subtle" padding="md" className="py-8 text-center text-gray-500 text-sm italic">
+      <UiPanel tone="subtle" padding="md" className="py-8 text-center text-sm italic text-[#cbbda9]">
         <LoreText items={emptyStates.luckyTileGrid} />
       </UiPanel>
     );
   }
 
-  const maxWins = Math.max(...entries.map((e) => e.wins), 1);
+  const orderedEntries = [...entries].slice(0, 25).sort((a, b) => a.tileId - b.tileId);
+  const maxWins = Math.max(...orderedEntries.map((e) => e.wins), 1);
+  const winTiers = Array.from(
+    new Set(orderedEntries.map((e) => e.wins).filter((w) => w > 0)),
+  ).sort((a, b) => b - a);
 
   return (
-    <UiPanel tone="subtle" padding="md" className="p-4">
-      <p className="text-[10px] text-gray-500 mb-3 uppercase tracking-wider font-bold">
-        Tile # (1–25) vs times it won
-      </p>
-      <div className="grid grid-cols-5 sm:grid-cols-10 gap-2">
-        {entries.slice(0, 25).map((e) => (
-          <div
-            key={e.tileId}
-            className="rounded-lg border border-violet-500/20 bg-violet-500/6 p-2 text-center transition-transform hover:scale-105"
-          >
-            <div className="text-[10px] font-black text-violet-400">#{e.tileId}</div>
-            <div className="text-xs font-bold text-white mt-0.5">{e.wins}</div>
-            <div className="h-1 mt-1 rounded-full bg-violet-500/20 overflow-hidden">
-              <div
-                className="h-full rounded-full bg-linear-to-r from-violet-500 to-emerald-500 transition-all duration-500"
-                style={{ width: `${(e.wins / maxWins) * 100}%` }}
-              />
+    <UiPanel tone="subtle" padding="md" className="border-[#8c6b4d]/38 bg-[#18141d]/92">
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+        <p className="text-[13px] font-medium text-[#cbbda9]">
+          5×5 Mining Grid · Tile # (1–25) win distribution
+        </p>
+        <div className="flex flex-wrap items-center gap-2 text-xs text-[#b4a390]">
+          <span className="inline-flex items-center gap-1.5">
+            <span aria-hidden="true" className="h-2 w-2 rounded-full bg-amber-300" />
+            Top tile
+          </span>
+          <span className="inline-flex items-center gap-1.5">
+            <span aria-hidden="true" className="h-2 w-2 rounded-full bg-violet-300" />
+            Runner-up
+          </span>
+          <span className="inline-flex items-center gap-1.5">
+            <span aria-hidden="true" className="h-2 w-2 rounded-full bg-emerald-300" />
+            3rd tier
+          </span>
+        </div>
+      </div>
+      <div className="mx-auto grid max-w-3xl grid-cols-5 gap-2 sm:gap-2.5">
+        {orderedEntries.map((e) => {
+          const tierIndex = e.wins > 0 ? winTiers.indexOf(e.wins) : -1;
+          const cellSurfaceClass =
+            tierIndex === 0
+              ? "border-amber-400/55 bg-linear-to-b from-[#302317] to-[#211812] shadow-[inset_0_1px_0_rgba(253,224,71,0.22),0_6px_14px_rgba(4,2,6,0.44)]"
+              : tierIndex === 1
+                ? "border-violet-400/45 bg-linear-to-b from-[#261e31] to-[#1b1624] shadow-[inset_0_1px_0_rgba(196,181,253,0.16),0_4px_10px_rgba(4,2,6,0.38)]"
+                : tierIndex === 2
+                  ? "border-emerald-400/42 bg-linear-to-b from-[#192823] to-[#141e1b] shadow-[inset_0_1px_0_rgba(110,231,183,0.14),0_4px_10px_rgba(4,2,6,0.38)]"
+                  : "border-[#8c6b4d]/38 bg-linear-to-b from-[#251e29] to-[#1b171f] shadow-[inset_0_1px_0_rgba(255,232,198,0.07),0_3px_8px_rgba(4,2,6,0.32)] hover:border-[#8c6b4d]/60";
+          const tileLabelClass =
+            tierIndex === 0
+              ? "text-amber-200"
+              : tierIndex === 1
+                ? "text-violet-200"
+                : tierIndex === 2
+                  ? "text-emerald-200"
+                  : "text-[#dfd4c3]";
+          const barFillClass =
+            tierIndex === 0
+              ? "bg-linear-to-r from-amber-400 to-yellow-300"
+              : tierIndex === 1
+                ? "bg-linear-to-r from-violet-400 to-fuchsia-300"
+                : tierIndex === 2
+                  ? "bg-linear-to-r from-emerald-400 to-teal-300"
+                  : "bg-linear-to-r from-[#9e7750] to-amber-300/85";
+
+          return (
+            <div
+              key={e.tileId}
+              className={cn(
+                "rounded-xl border p-2 text-center transition-colors duration-150 sm:p-2.5",
+                cellSurfaceClass,
+              )}
+            >
+              <div className={cn("lore-nums text-xs font-bold tabular-nums", tileLabelClass)}>
+                #{e.tileId}
+              </div>
+              <div className="lore-nums mt-0.5 text-sm font-bold tabular-nums text-[#f3ece1]">
+                {e.wins.toLocaleString("en-US")}
+              </div>
+              <div className="mt-1.5 h-1.5 overflow-hidden rounded-full border border-[#8c6b4d]/25 bg-[#18141d]">
+                <div
+                  className={cn("h-full w-full origin-left rounded-full transition-transform duration-300", barFillClass)}
+                  style={{ transform: `scaleX(${Math.max(0, Math.min(1, e.wins / maxWins))})` }}
+                />
+              </div>
+              <div className="lore-nums mt-1 text-xs font-medium tabular-nums text-[#cbbda9]">
+                {safeToFixed(e.pct, 1, "0.0")}%
+              </div>
             </div>
-            <div className="text-[9px] text-gray-500 mt-0.5">{safeToFixed(e.pct, 1, "0.0")}%</div>
-          </div>
-        ))}
+          );
+        })}
       </div>
     </UiPanel>
   );
 }
 
+function LeaderboardMedallionIcon({ src, alt, className }: { src: string; alt: string; className?: string }) {
+  return <RasterIcon src={src} alt={alt} className={className} />;
+}
+
 const TrophyIcon = ({ className }: { className?: string }) => (
-  <svg className={className} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.8}>
-    <path strokeLinecap="round" strokeLinejoin="round" d="M16.5 18.75h-9m9 0a3 3 0 013 3h-15a3 3 0 013-3m9 0v-3.375c0-.621-.503-1.125-1.125-1.125h-.871M7.5 18.75v-3.375c0-.621.504-1.125 1.125-1.125h.872m5.007 0H9.497m5.007 0a7.454 7.454 0 01-.982-3.172M9.497 14.25a7.454 7.454 0 00.981-3.172M5.25 4.236c-.982.143-1.954.317-2.916.52A6.003 6.003 0 007.73 9.728M5.25 4.236V4.5c0 2.108.966 3.99 2.48 5.228M5.25 4.236V2.721C7.456 2.41 9.71 2.25 12 2.25c2.291 0 4.545.16 6.75.47v1.516M18.75 4.236c.982.143 1.954.317 2.916.52A6.003 6.003 0 0116.27 9.728M18.75 4.236V4.5c0 2.108-.966 3.99-2.48 5.228m0 0a9.004 9.004 0 01-1.77.896" />
-  </svg>
+  <LeaderboardMedallionIcon src="/assets/achievements/ach-crown.webp" alt="" className={className} />
 );
 const SparklesIcon = ({ className }: { className?: string }) => (
-  <svg className={className} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.8}>
-    <path strokeLinecap="round" strokeLinejoin="round" d="M9.813 15.904L9 18.75l-.813-2.846a4.5 4.5 0 00-3.09-3.09L2.25 12l2.846-.813a4.5 4.5 0 003.09-3.09L9 5.25l.813 2.846a4.5 4.5 0 003.09 3.09L15.75 12l-2.846.813a4.5 4.5 0 00-3.09 3.09zM18.259 8.715L18 9.75l-.259-1.035a3.375 3.375 0 00-2.455-2.456L14.25 6l1.036-.259a3.375 3.375 0 002.455-2.456L18 2.25l.259 1.035a3.375 3.375 0 002.456 2.456L21.75 6l-1.035.259a3.375 3.375 0 00-2.456 2.456zM16.894 20.567L16.5 21.75l-.394-1.183a2.25 2.25 0 00-1.423-1.423L13.5 18.75l1.183-.394a2.25 2.25 0 001.423-1.423l.394-1.183.394 1.183a2.25 2.25 0 001.423 1.423l1.183.394-1.183.394a2.25 2.25 0 00-1.423 1.423z" />
-  </svg>
+  <LeaderboardMedallionIcon src="/assets/achievements/ach-clover-gem.webp" alt="" className={className} />
 );
 const TargetIcon = ({ className }: { className?: string }) => (
-  <svg className={className} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.8}>
-    <path strokeLinecap="round" strokeLinejoin="round" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" />
-  </svg>
+  <LeaderboardMedallionIcon src="/assets/achievements/ach-crosshair.webp" alt="" className={className} />
 );
 const FireIcon = ({ className }: { className?: string }) => (
-  <svg className={className} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.8}>
-    <path strokeLinecap="round" strokeLinejoin="round" d="M15.362 5.214A8.252 8.252 0 0112 21 8.25 8.25 0 016.038 7.048 8.287 8.287 0 009 9.601a8.983 8.983 0 013.361-6.867 8.21 8.21 0 003 2.48z" />
-  </svg>
+  <LeaderboardMedallionIcon src="/assets/achievements/ach-flame.webp" alt="" className={className} />
 );
 const WhaleIcon = ({ className }: { className?: string }) => (
-  <svg className={className} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.8}>
-    <path strokeLinecap="round" strokeLinejoin="round" d="M20.25 6.375c0 2.278-3.694 4.125-8.25 4.125S3.75 8.653 3.75 6.375m16.5 0c0-2.278-3.694-4.125-8.25-4.125S3.75 4.097 3.75 6.375m16.5 0v11.25c0 2.278-3.694 4.125-8.25 4.125s-8.25-1.847-8.25-4.125V6.375m16.5 0v3.75m-16.5-3.75v3.75m16.5 0v3.75C20.25 16.153 16.556 18 12 18s-8.25-1.847-8.25-4.125v-3.75m16.5 0c0 2.278-3.694 4.125-8.25 4.125s-8.25-1.847-8.25-4.125" />
-  </svg>
+  <LeaderboardMedallionIcon src="/assets/achievements/ach-leviathan.webp" alt="" className={className} />
 );
 const UnderdogIcon = ({ className }: { className?: string }) => (
-  <svg className={className} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.8}>
-    <path strokeLinecap="round" strokeLinejoin="round" d="M12 18v-5.25m0 0a6.01 6.01 0 001.5-.189m-1.5.189a6.01 6.01 0 01-1.5-.189m3.75 7.478a12.06 12.06 0 01-4.5 0m3.75 2.383a14.406 14.406 0 01-3 0M14.25 18v-.192c0-.983.658-1.823 1.508-2.316a7.5 7.5 0 10-7.517 0c.85.493 1.509 1.333 1.509 2.316V18" />
-  </svg>
+  <LeaderboardMedallionIcon src="/assets/achievements/ach-spark.webp" alt="" className={className} />
 );
 const GridIcon = ({ className }: { className?: string }) => (
-  <svg className={className} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.8}>
-    <path strokeLinecap="round" strokeLinejoin="round" d="M3.75 6A2.25 2.25 0 016 3.75h2.25A2.25 2.25 0 0110.5 6v2.25a2.25 2.25 0 01-2.25 2.25H6a2.25 2.25 0 01-2.25-2.25V6zM3.75 15.75A2.25 2.25 0 016 13.5h2.25a2.25 2.25 0 012.25 2.25V18a2.25 2.25 0 01-2.25 2.25H6A2.25 2.25 0 013.75 18v-2.25zM13.5 6a2.25 2.25 0 012.25-2.25H18A2.25 2.25 0 0120.25 6v2.25A2.25 2.25 0 0118 10.5h-2.25a2.25 2.25 0 01-2.25-2.25V6zM13.5 15.75a2.25 2.25 0 012.25-2.25H18a2.25 2.25 0 012.25 2.25V18A2.25 2.25 0 0118 20.25h-2.25A2.25 2.25 0 0113.5 18v-2.25z" />
-  </svg>
+  <LeaderboardMedallionIcon src="/assets/achievements/ach-lattice.webp" alt="" className={className} />
 );
+
 export function Leaderboards({
   data,
   loading,
   error,
   refetch,
+  walletAddress,
 }: {
   data: import("../hooks/useLeaderboards").LeaderboardsData | null;
   loading: boolean;
   error: string | null;
   refetch: () => void;
+  walletAddress?: string | null;
 }) {
+  const [activeCategory, setActiveCategory] = useState<LeaderboardCategory>("all");
+  const normalizedUserAddr = useMemo(
+    () => walletAddress?.trim().toLowerCase() ?? "",
+    [walletAddress],
+  );
+
   return (
-    <div className="flex-1 overflow-y-auto pb-24 animate-fade-in">
-      <div className="max-w-3xl mx-auto px-4 md:px-8">
-        {/* Hero */}
-        <div className="relative overflow-hidden pt-2 pb-0 text-center sm:pt-3 sm:pb-1">
-          <div className="absolute inset-0 overflow-hidden pointer-events-none">
-            {Array.from({ length: 8 }).map((_, i) => (
-              <div
-                key={i}
-                className="absolute w-1 h-1 rounded-full bg-amber-400/20"
-                style={{
-                  left: `${15 + (i * 10) % 70}%`,
-                  top: `${20 + (i * 15) % 60}%`,
-                  animation: `float ${4 + (i % 3)}s ease-in-out infinite`,
-                  animationDelay: `${i * 0.2}s`,
-                }}
-              />
-            ))}
-          </div>
-          <div className="relative z-10">
-            <UiBadge
-              tone="amber"
-              size="sm"
-              pill
-              uppercase
-              className="mb-4 animate-slide-up border-amber-400/30 bg-amber-500/12 text-amber-300/95 sm:mb-5"
-            >
-              <span className="text-base">🏆</span>
-              On-chain leaderboards
-            </UiBadge>
-            <h1 className="mb-2 animate-slide-up text-4xl font-black sm:mb-2.5 sm:text-5xl" style={{ animationDelay: "0.05s" }}>
-              <span className="text-white">Leader</span>
-              <span className="bg-linear-to-r from-amber-400 via-yellow-400 to-amber-500 bg-clip-text text-transparent">boards</span>
-            </h1>
-            <p className="mx-auto max-w-lg animate-slide-up text-sm leading-relaxed text-gray-400" style={{ animationDelay: "0.1s" }}>
-              Who won the most, who got luckiest, and which tile loves to win. All data from the chain.
-            </p>
-            {loading && (
+    <div className="w-full flex-1 pb-28 lg:pb-24 animate-fade-in">
+      <div className="w-full space-y-4 pt-1">
+        <SecondaryPageHeader
+          title="Leaderboards"
+          subtitle="On-chain leaderboards — who won the most, who got luckiest, and which tile wins most often."
+          actions={
+            !loading && !error && data ? (
+              <UiButton
+                onClick={() => refetch()}
+                variant="secondary"
+                size="sm"
+                className="min-h-11 min-w-11 px-4"
+              >
+                Refresh data
+              </UiButton>
+            ) : undefined
+          }
+        >
+          {loading && (
+            <div className="mt-4 space-y-3">
               <div
                 role="status"
                 aria-live="polite"
                 aria-busy="true"
-                className="mt-4 flex items-center justify-center gap-2 text-sm text-amber-400/80 sm:mt-5"
+                className="flex items-center gap-2 text-sm text-amber-200"
               >
-                <svg aria-hidden="true" className="w-5 h-5 animate-spin" fill="none" viewBox="0 0 24 24">
+                <svg aria-hidden="true" className="h-5 w-5 animate-spin text-amber-300" fill="none" viewBox="0 0 24 24">
                   <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
                   <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
                 </svg>
                 <LoreText items={loadingQuotes} />
               </div>
-            )}
-            {error && (
-              <UiPanel role="alert" tone="danger" padding="md" className="mt-4 text-sm text-red-300 sm:mt-5">
-                {error}
-                <UiButton
-                  onClick={() => refetch()}
-                  variant="danger"
-                  size="xs"
-                  uppercase
-                  className="ml-3 min-h-11"
-                >
-                  Retry
-                </UiButton>
-              </UiPanel>
-            )}
-            {!loading && !error && data && (
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                {Array.from({ length: 3 }, (_, i) => (
+                  <UiSkeleton key={i} className="h-14 w-full" />
+                ))}
+              </div>
+            </div>
+          )}
+
+          {error && (
+            <UiPanel
+              role="alert"
+              tone="danger"
+              padding="md"
+              className="mt-4 flex flex-wrap items-center justify-between gap-3 text-sm text-red-100"
+            >
+              <span>{error}</span>
               <UiButton
                 onClick={() => refetch()}
-                variant="secondary"
-                size="xs"
+                variant="danger"
+                size="sm"
                 uppercase
-                className="mt-3 min-h-11 sm:mt-4"
+                className="min-h-11 min-w-11 px-4"
               >
-                Refresh data
+                Retry
               </UiButton>
-            )}
-          </div>
-        </div>
+            </UiPanel>
+          )}
+        </SecondaryPageHeader>
 
         {data && (
-          <div className="mt-2 sm:mt-3">
-            <Section
-              id="biggest-win"
-              badge="01"
-              title="Biggest single win"
-              desc="One claim, one epoch – the largest reward ever taken in a single round. The ultimate jackpot moment."
-              icon={TrophyIcon}
-              delay={0}
-              loreTitle={leaderboardLore.biggestWin.title}
-              loreQuote={leaderboardLore.biggestWin.quote}
+          <>
+            <UiTabs
+              idPrefix="leaderboard-category"
+              sharedPanelId="leaderboard-category-panel"
+              items={CATEGORY_TABS}
+              value={activeCategory}
+              onChange={setActiveCategory}
+              size="sm"
+              variant="violet"
+              scrollable
+              aria-label="Leaderboard categories"
+              className="w-full border-[#8c6b4d]/38 bg-[#18141d]/95 [&_[role=tab]]:min-h-11 [&_[role=tab]]:min-w-11"
+            />
+
+            <div
+              id="leaderboard-category-panel"
+              role="tabpanel"
+              aria-labelledby={`leaderboard-category-tab-${activeCategory}`}
+              className={cn(
+                "grid grid-cols-1 gap-4",
+                activeCategory === "all" && "xl:grid-cols-2",
+              )}
             >
-              <LeaderboardTable entries={data.biggestSingleWin} valueLabel="LINEA" valueClass="text-amber-400" />
-            </Section>
+              <Section
+                id="biggest-win"
+                badge="01"
+                title="Biggest single win"
+                desc="One claim, one epoch — the largest reward ever taken in a single round."
+                icon={TrophyIcon}
+                loreTitle={leaderboardLore.biggestWin.title}
+                loreQuote={leaderboardLore.biggestWin.quote}
+                hidden={activeCategory !== "all" && activeCategory !== "biggest-win"}
+              >
+                <LeaderboardTable
+                  entries={data.biggestSingleWin}
+                  valueLabel="LINEA"
+                  valueClass="text-amber-300"
+                  normalizedUserAddr={normalizedUserAddr}
+                  tableLabel="Biggest single win leaderboard"
+                />
+              </Section>
 
-            <div className="h-px bg-linear-to-r from-transparent via-violet-500/15 to-transparent my-8" />
+              <Section
+                id="luckiest"
+                badge="02"
+                title="Luckiest ratio"
+                desc="Best win-to-wager ratio: who turned the smallest total wagered into the biggest winnings."
+                icon={SparklesIcon}
+                loreTitle={leaderboardLore.luckiest.title}
+                loreQuote={leaderboardLore.luckiest.quote}
+                hidden={activeCategory !== "all" && activeCategory !== "luckiest"}
+              >
+                <LeaderboardTable
+                  entries={data.luckiest}
+                  valueLabel="Ratio"
+                  valueClass="text-emerald-300"
+                  normalizedUserAddr={normalizedUserAddr}
+                  tableLabel="Luckiest ratio leaderboard"
+                />
+              </Section>
 
-            <Section
-              id="luckiest"
-              badge="02"
-              title="Luckiest ratio"
-              desc="Best win-to-wager ratio: who turned the smallest total wagered into the biggest winnings. One bet, one win - or many small bets, many wins."
-              icon={SparklesIcon}
-              delay={0.05}
-              loreTitle={leaderboardLore.luckiest.title}
-              loreQuote={leaderboardLore.luckiest.quote}
-            >
-              <LeaderboardTable entries={data.luckiest} valueLabel="Ratio" valueClass="text-emerald-400" />
-            </Section>
+              <Section
+                id="one-tile"
+                badge="03"
+                title="One tile wonder"
+                desc="The biggest win from a single tile in a single round. One block, one bet, one payout."
+                icon={TargetIcon}
+                loreTitle={leaderboardLore.oneTile.title}
+                loreQuote={leaderboardLore.oneTile.quote}
+                hidden={activeCategory !== "all" && activeCategory !== "one-tile"}
+              >
+                <LeaderboardTable
+                  entries={data.oneTileWonder}
+                  valueLabel="LINEA"
+                  valueClass="text-cyan-200"
+                  normalizedUserAddr={normalizedUserAddr}
+                  tableLabel="One tile wonder leaderboard"
+                />
+              </Section>
 
-            <div className="h-px bg-linear-to-r from-transparent via-violet-500/15 to-transparent my-8" />
+              <Section
+                id="most-wins"
+                badge="04"
+                title="Most wins"
+                desc="How many times they hit the winning tile and claimed across rounds."
+                icon={FireIcon}
+                loreTitle={leaderboardLore.mostWins.title}
+                loreQuote={leaderboardLore.mostWins.quote}
+                hidden={activeCategory !== "all" && activeCategory !== "most-wins"}
+              >
+                <LeaderboardTable
+                  entries={data.mostWins}
+                  valueLabel="Wins"
+                  valueClass="text-violet-200"
+                  normalizedUserAddr={normalizedUserAddr}
+                  tableLabel="Most wins leaderboard"
+                />
+              </Section>
 
-            <Section
-              id="one-tile"
-              badge="03"
-              title="One tile wonder"
-              desc="The biggest win from a single tile in a single round. One block, one bet, one massive payout."
-              icon={TargetIcon}
-              delay={0.1}
-              loreTitle={leaderboardLore.oneTile.title}
-              loreQuote={leaderboardLore.oneTile.quote}
-            >
-              <LeaderboardTable entries={data.oneTileWonder} valueLabel="LINEA" valueClass="text-sky-400" />
-            </Section>
+              <Section
+                id="whales"
+                badge="05"
+                title="Whales"
+                desc="Total LINEA wagered across all rounds."
+                icon={WhaleIcon}
+                loreTitle={leaderboardLore.whales.title}
+                loreQuote={leaderboardLore.whales.quote}
+                hidden={activeCategory !== "all" && activeCategory !== "whales"}
+              >
+                <LeaderboardTable
+                  entries={data.whales}
+                  valueLabel="LINEA wagered"
+                  valueClass="text-violet-200"
+                  normalizedUserAddr={normalizedUserAddr}
+                  tableLabel="Whales leaderboard"
+                />
+              </Section>
 
-            <div className="h-px bg-linear-to-r from-transparent via-violet-500/15 to-transparent my-8" />
+              <Section
+                id="underdog"
+                badge="06"
+                title="Underdog"
+                desc="Won when almost nobody had bet on that tile — the smallest pool on the winning tile."
+                icon={UnderdogIcon}
+                loreTitle={leaderboardLore.underdog.title}
+                loreQuote={leaderboardLore.underdog.quote}
+                hidden={activeCategory !== "all" && activeCategory !== "underdog"}
+              >
+                <LeaderboardTable
+                  entries={data.underdog}
+                  valueLabel="LINEA won"
+                  valueClass="text-amber-300"
+                  normalizedUserAddr={normalizedUserAddr}
+                  tableLabel="Underdog leaderboard"
+                />
+              </Section>
 
-            <Section
-              id="most-wins"
-              badge="04"
-              title="Most wins"
-              desc="How many times they hit the winning tile and claimed. Consistency (or stubbornness) pays off."
-              icon={FireIcon}
-              delay={0.15}
-              loreTitle={leaderboardLore.mostWins.title}
-              loreQuote={leaderboardLore.mostWins.quote}
-            >
-              <LeaderboardTable entries={data.mostWins} valueLabel="Wins" valueClass="text-violet-400" />
-            </Section>
-
-            <div className="h-px bg-linear-to-r from-transparent via-violet-500/15 to-transparent my-8" />
-
-            <Section
-              id="whales"
-              badge="05"
-              title="Whales"
-              desc="Total LINEA wagered across all rounds. The grinders and the high rollers."
-              icon={WhaleIcon}
-              delay={0.2}
-              loreTitle={leaderboardLore.whales.title}
-              loreQuote={leaderboardLore.whales.quote}
-            >
-              <LeaderboardTable entries={data.whales} valueLabel="LINEA wagered" valueClass="text-violet-400" />
-            </Section>
-
-            <div className="h-px bg-linear-to-r from-transparent via-violet-500/15 to-transparent my-8" />
-
-            <Section
-              id="underdog"
-              badge="06"
-              title="Underdog"
-              desc="Won when almost nobody had bet on that tile – the smallest pool on the winning tile. Maximum risk, maximum bragging rights."
-              icon={UnderdogIcon}
-              delay={0.25}
-              loreTitle={leaderboardLore.underdog.title}
-              loreQuote={leaderboardLore.underdog.quote}
-            >
-              <LeaderboardTable entries={data.underdog} valueLabel="LINEA won" valueClass="text-amber-400" />
-            </Section>
-
-            <div className="h-px bg-linear-to-r from-transparent via-violet-500/15 to-transparent my-8" />
-
-            <Section
-              id="lucky-tile"
-              badge="07"
-              title="Lucky tile"
-              desc="Which tile number (1–25) has won the most rounds in the scanned period. Pure statistics – no players, just the grid."
-              icon={GridIcon}
-              delay={0.3}
-              loreTitle={leaderboardLore.luckyTile.title}
-              loreQuote={leaderboardLore.luckyTile.quote}
-            >
-              <LuckyTileGrid entries={data.luckyTile} />
-            </Section>
-          </div>
+              <Section
+                id="lucky-tile"
+                badge="07"
+                title="Lucky tile"
+                desc="Which tile number (1–25) has won the most rounds in the scanned period."
+                icon={GridIcon}
+                loreTitle={leaderboardLore.luckyTile.title}
+                loreQuote={leaderboardLore.luckyTile.quote}
+                hidden={activeCategory !== "all" && activeCategory !== "lucky-tile"}
+                spanFull={activeCategory === "all"}
+              >
+                <LuckyTileGrid entries={data.luckyTile} />
+              </Section>
+            </div>
+          </>
         )}
 
         {!data && !loading && !error && (
-          <div className="py-6 text-center text-sm italic text-gray-500 sm:py-8">
+          <UiPanel tone="subtle" padding="md" className="py-8 text-center text-sm italic text-[#cbbda9]">
             <LoreText items={emptyStates.leaderboardTab} />
-          </div>
+          </UiPanel>
         )}
       </div>
     </div>

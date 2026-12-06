@@ -44,6 +44,8 @@ export const CONTRACT_DEPLOY_BLOCK = getConfiguredDeployBlock(
 
 // --- Game Config ---
 export const GRID_SIZE = 25;
+export const MIN_BET_PER_TILE_LINEA = 1;
+export const MIN_BET_PER_TILE_WEI = 1_000_000_000_000_000_000n;
 export const CHART_HISTORY_LENGTH = 40;
 export const CHART_UPDATE_INTERVAL_MS = 400;
 export const REFETCH_DELAY_MS = 500;
@@ -51,12 +53,12 @@ export const REWARD_SCAN_CHUNK_SIZE = BigInt(200);
 export const HISTORY_DEPTH = 120;
 
 // --- Reveal Timing ---
-export const MIN_WINNER_DISPLAY_MS = 600;
-// Classic short reveal window: grid stays on the old epoch for this long so
-// the winning-tile animation can flash. Non-blocking - betting is never gated
-// on reveal state, and the header already shows the new epoch immediately.
+export const MIN_WINNER_DISPLAY_MS = 2400;
+// Short reveal window: grid stays on the old epoch for this long so
+// the winning-tile + near-miss animation plays smoothly. Non-blocking - betting is never gated
+// on reveal state, and the header shows RESOLVED #N / Next #N+1 synchronously.
 // If the winner arrives sooner, we exit after MIN_WINNER_DISPLAY_MS.
-export const MAX_REVEAL_DURATION_MS = 2500;
+export const MAX_REVEAL_DURATION_MS = 5000;
 
 // --- Reliability ---
 export const TX_RECEIPT_TIMEOUT_MS = 120_000;

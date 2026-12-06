@@ -43,8 +43,11 @@ const SCOPED_LEADERBOARD_DIRTY_TABLE = "scoped_leaderboard_dirty";
 const SCOPED_INDEXER_EVENTS_TABLE = "scoped_indexer_events";
 const SCOPED_INDEXER_BLOCK_CHECKPOINTS_TABLE = "scoped_indexer_block_checkpoints";
 const SCOPED_INDEXER_LEASES_TABLE = "scoped_indexer_leases";
+const SCOPED_STANDING_ORDERS_TABLE = "scoped_standing_orders";
 const ACTIVE_CONTRACT_SCOPE_META_KEY = "__storage_active_contract_scope";
 const PUBLIC_READ_MODEL_REVISION_META_KEY = "publicReadModelRevision";
+const SEASON_XP_READ_MODEL_REVISION_META_KEY = "seasonXpReadModelRevision";
+const PRUNED_THROUGH_EPOCH_META_KEY = "prunedThroughEpoch";
 const GLOBAL_STATS_ARCHIVE_BASELINE_META_KEY = "globalStatsArchiveBaseline:v1";
 const GLOBAL_STATS_MODEL_VERSION = 3;
 const LEADERBOARD_READ_MODEL_VERSION = 1;
@@ -70,6 +73,8 @@ export interface EpochStorageRow {
   rewardPool: string;
   fee?: string;
   jackpotBonus?: string;
+  nearMissPool?: string;
+  nearMissTotalStake?: string;
   isDailyJackpot: boolean;
   isWeeklyJackpot: boolean;
   resolvedBlock?: string;
@@ -85,6 +90,8 @@ export interface BetStorageRow {
   txHash: string;
   blockNumber: string;
   logIndex?: string;
+  /** Suppress activity row when another event (e.g. BetsReinvested) owns the tx activity. */
+  recordUserActivity?: boolean;
 }
 
 export interface JackpotStorageRow {
@@ -118,7 +125,14 @@ export interface RewardClaimStorageRow {
 export type UserActivityType =
   | "bet"
   | "reward_claim"
-  | "reward_batch_claim";
+  | "reward_batch_claim"
+  | "bets_reinvested"
+  | "season_reward_claim"
+  | "standing_order_placed"
+  | "standing_order_cancelled"
+  | "standing_order_settled"
+  | "vault_deposit"
+  | "vault_withdraw";
 
 export interface UserActivityStorageRow {
   eventId: string;
@@ -178,16 +192,38 @@ export interface ChatProfileRow {
 }
 
 type JsonMap = Record<string, unknown>;
-type IndexerEventCategory = "batch_claim" | "resolver_reward" | "dust_settlement";
+type IndexerEventCategory =
+  | "batch_claim"
+  | "resolver_reward"
+  | "dust_settlement"
+  | "vault_event"
+  | "standing_order"
+  | "reinvest"
+  | "season_claim";
 
 const INDEXER_EVENT_PATHS: Record<string, IndexerEventCategory> = {
   "gamedata/batchClaims": "batch_claim",
   "gamedata/resolverRewards": "resolver_reward",
   "gamedata/dustSettlements": "dust_settlement",
+  "gamedata/vaultEvents": "vault_event",
+  "gamedata/standingOrders": "standing_order",
+  "gamedata/reinvests": "reinvest",
+  "gamedata/seasonClaims": "season_claim",
 };
 const MAX_INDEXER_EVENT_ID_LENGTH = 160;
 const MAX_INDEXER_EVENT_PAYLOAD_BYTES = 16 * 1024;
-const USER_ACTIVITY_TYPES = new Set<UserActivityType>(["bet", "reward_claim", "reward_batch_claim"]);
+const USER_ACTIVITY_TYPES = new Set<UserActivityType>([
+  "bet",
+  "reward_claim",
+  "reward_batch_claim",
+  "bets_reinvested",
+  "season_reward_claim",
+  "standing_order_placed",
+  "standing_order_cancelled",
+  "standing_order_settled",
+  "vault_deposit",
+  "vault_withdraw",
+]);
 
 function stringifyBoundedIndexerEventPayload(payload: JsonMap) {
   try {
@@ -302,6 +338,10 @@ function describeStorageError(error: unknown) {
 
 let transactionDepth = 0;
 let savepointSequence = 0;
+let deferRevisionBumpDepth = 0;
+let deferredPublicRevisionBumpNeeded = false;
+let deferredSeasonXpRevisionBumpNeeded = false;
+let resetLeaderboardCacheOnRollback: (() => void) | null = null;
 
 function runInTransaction<T>(action: () => T, label = "tx"): T {
   const isOuterTransaction = transactionDepth === 0;
@@ -315,6 +355,11 @@ function runInTransaction<T>(action: () => T, label = "tx"): T {
     return result;
   } catch (error) {
     transactionDepth -= 1;
+    if (isOuterTransaction) {
+      deferredPublicRevisionBumpNeeded = false;
+      deferredSeasonXpRevisionBumpNeeded = false;
+      resetLeaderboardCacheOnRollback?.();
+    }
     try {
       if (isOuterTransaction) {
         db.exec("ROLLBACK");
@@ -376,15 +421,48 @@ function setMetaValue(key: string, value: string) {
   }, "meta");
 }
 
+function commitPublicReadModelRevisionBumpNow() {
+  const current = getMetaBigInt(PUBLIC_READ_MODEL_REVISION_META_KEY);
+  const next = current !== null && current >= 0n ? current + 1n : 1n;
+  setMetaValue(PUBLIC_READ_MODEL_REVISION_META_KEY, next.toString());
+  return next.toString();
+}
+
+function commitSeasonXpDataRevisionBumpNow() {
+  const current = getMetaBigInt(SEASON_XP_READ_MODEL_REVISION_META_KEY);
+  const next = current !== null && current >= 0n ? current + 1n : 1n;
+  setMetaValue(SEASON_XP_READ_MODEL_REVISION_META_KEY, next.toString());
+  return next.toString();
+}
+
 /**
  * Monotonic, contract-scoped version for cached public aggregates. Call this
  * only from the same transaction as a write that can change a public model.
  */
 function bumpPublicReadModelRevision() {
-  const current = getMetaBigInt(PUBLIC_READ_MODEL_REVISION_META_KEY);
-  const next = current !== null && current >= 0n ? current + 1n : 1n;
-  setMetaValue(PUBLIC_READ_MODEL_REVISION_META_KEY, next.toString());
-  return next.toString();
+  if (deferRevisionBumpDepth > 0) {
+    deferredPublicRevisionBumpNeeded = true;
+    return "";
+  }
+  return commitPublicReadModelRevisionBumpNow();
+}
+
+function bumpSeasonXpDataRevision() {
+  if (deferRevisionBumpDepth > 0) {
+    deferredSeasonXpRevisionBumpNeeded = true;
+    return "";
+  }
+  return commitSeasonXpDataRevisionBumpNow();
+}
+
+function readRawPublicReadModelRevision(): string {
+  const revision = getMetaBigInt(PUBLIC_READ_MODEL_REVISION_META_KEY);
+  return revision !== null && revision >= 0n ? revision.toString() : "0";
+}
+
+function readSqliteDataVersion(): number {
+  const row = db.prepare("PRAGMA data_version").get() as { data_version?: number } | undefined;
+  return typeof row?.data_version === "number" ? row.data_version : 0;
 }
 
 export function getPublicReadModelRevision() {
@@ -397,7 +475,14 @@ export function getPublicReadModelRevision() {
   // materialization row is missing or malformed. This is bounded by top-K JSON,
   // never by the raw history tables.
   getLeaderboardReadModel();
-  const revision = getMetaBigInt(PUBLIC_READ_MODEL_REVISION_META_KEY);
+  return readRawPublicReadModelRevision();
+}
+
+export function getSeasonXpDataRevision() {
+  if (isGlobalStatsAggregateDirty() || isLeaderboardReadModelDirty()) {
+    throw new Error("Public read model source data is dirty");
+  }
+  const revision = getMetaBigInt(SEASON_XP_READ_MODEL_REVISION_META_KEY);
   return revision !== null && revision >= 0n ? revision.toString() : "0";
 }
 
@@ -631,7 +716,30 @@ function ensureGlobalStatsAggregateReadyInTransaction(): GlobalStatsAggregateRea
 }
 
 function ensureGlobalStatsAggregate() {
+  const existingBefore = getGlobalStatsAggregateRecord();
+  const wasDirtyBefore = isGlobalStatsAggregateDirty();
+  if (!wasDirtyBefore && existingBefore !== undefined && existingBefore.model_version === GLOBAL_STATS_MODEL_VERSION) {
+    try {
+      decodeGlobalStatsAggregateRecord(existingBefore);
+      return;
+    } catch {
+      // Fall through to off-lock calculation when stored payload is malformed.
+    }
+  }
+  const revBefore = readRawPublicReadModelRevision();
+  const dataVerBefore = readSqliteDataVersion();
+  const precomputedAggregate = calculateGlobalStatsAggregateFromRaw();
   runInTransaction(() => {
+    const unchanged =
+      readSqliteDataVersion() === dataVerBefore &&
+      readRawPublicReadModelRevision() === revBefore &&
+      isGlobalStatsAggregateDirty() === wasDirtyBefore;
+    if (unchanged) {
+      writeGlobalStatsAggregate(precomputedAggregate);
+      clearGlobalStatsAggregateDirtyInTransaction();
+      if (wasDirtyBefore) bumpPublicReadModelRevision();
+      return;
+    }
     const readiness = ensureGlobalStatsAggregateReadyInTransaction();
     if (readiness.needsRevisionBump) bumpPublicReadModelRevision();
   }, "global_stats_backfill");
@@ -761,97 +869,316 @@ function toLeaderboardDisplayNumber(wei: bigint) {
   return formatLineaWeiDisplayNumber(wei);
 }
 
-function calculateLeaderboardReadModelFromRaw(): LeaderboardReadModel {
-  const bets = getAllBetRows();
-  const claims = getAllRewardClaims();
-  const epochs = getEpochMap();
-  const users = new Map<string, {
-    totalWagered: bigint;
-    totalWon: bigint;
-    maxSingleWin: bigint;
-    winCount: number;
-  }>();
+type RawLeaderboardBetRow = {
+  user?: unknown;
+  epoch?: unknown;
+  tile_ids_json?: unknown;
+  amounts_json?: unknown;
+  total_amount?: unknown;
+};
+
+type RawLeaderboardClaimRow = {
+  epoch?: unknown;
+  user?: unknown;
+  reward?: unknown;
+};
+
+type LeaderboardUnderdogCandidate = {
+  address: string;
+  rewardWei: bigint;
+  tile: number;
+  tilePoolWei: bigint;
+};
+
+type EpochLeaderboardContribution = {
+  winningTile: number | null;
+  wageredByUser: Map<string, bigint>;
+  claimsByUser: Map<string, { totalWon: bigint; winCount: number; maxSingleWin: bigint }>;
+  maxSingleTileWinByUser: Map<string, bigint>;
+  underdogCandidates: LeaderboardUnderdogCandidate[];
+};
+
+type UserLeaderboardAggregate = {
+  totalWagered: bigint;
+  totalWon: bigint;
+  winCount: number;
+  maxClaimByEpoch: Map<number, bigint>;
+  maxTileWinByEpoch: Map<number, bigint>;
+  cachedMaxSingleWin: bigint | null;
+  cachedMaxSingleTileWin: bigint | null;
+};
+
+type LeaderboardEpochIndex = {
+  scope: string;
+  epochs: Map<number, EpochLeaderboardContribution>;
+  luckyTileWins: Map<number, number>;
+  resolvedCount: number;
+  users: Map<string, UserLeaderboardAggregate>;
+  addressCache: Map<string, `0x${string}` | null>;
+};
+
+let leaderboardEpochIndex: LeaderboardEpochIndex | null = null;
+const pendingLeaderboardDirtyEpochs = new Set<number>();
+let forceFullLeaderboardRebuild = false;
+
+function resetLeaderboardEpochIndexCache() {
+  leaderboardEpochIndex = null;
+  pendingLeaderboardDirtyEpochs.clear();
+  forceFullLeaderboardRebuild = false;
+}
+resetLeaderboardCacheOnRollback = resetLeaderboardEpochIndexCache;
+
+function markLeaderboardEpochDirtyInTransaction(epochNumber: number) {
+  if (Number.isSafeInteger(epochNumber) && epochNumber > 0) {
+    pendingLeaderboardDirtyEpochs.add(epochNumber);
+  }
+}
+
+function compareUnderdogCandidate(left: LeaderboardUnderdogCandidate, right: LeaderboardUnderdogCandidate) {
+  if (left.tilePoolWei !== right.tilePoolWei) return left.tilePoolWei < right.tilePoolWei ? -1 : 1;
+  return compareLeaderboardBigIntDesc(left.rewardWei, right.rewardWei) || left.address.localeCompare(right.address);
+}
+
+function resolveLeaderboardAddressWithCache(
+  rawUser: unknown,
+  addressCache: Map<string, `0x${string}` | null>,
+): `0x${string}` | null {
+  if (typeof rawUser !== "string" || !rawUser) return null;
+  const cached = addressCache.get(rawUser);
+  if (cached !== undefined) return cached;
+  const normalized = normalizeLeaderboardAddress(rawUser);
+  addressCache.set(rawUser, normalized);
+  return normalized;
+}
+
+function buildEpochLeaderboardContribution(
+  epochRow: EpochStorageRow | undefined,
+  epochBets: readonly RawLeaderboardBetRow[],
+  epochClaims: readonly RawLeaderboardClaimRow[],
+  addressCache: Map<string, `0x${string}` | null>,
+): EpochLeaderboardContribution | null {
+  const winningTile = epochRow ? getLeaderboardWinningTile(epochRow.winningTile) : null;
+  if (winningTile === null && epochBets.length === 0 && epochClaims.length === 0) {
+    return null;
+  }
+
+  const wageredByUser = new Map<string, bigint>();
   const userWinningAmounts = new Map<string, bigint>();
-  const rewardByEpochUser = new Map<string, bigint>();
-  const maxSingleTileWinByUser = new Map<string, bigint>();
-  const luckyTileWins = new Map<number, number>();
-  let resolvedCount = 0;
-
-  for (const epochRow of Object.values(epochs)) {
-    const winningTile = getLeaderboardWinningTile(epochRow.winningTile);
-    if (winningTile === null) continue;
-    luckyTileWins.set(winningTile, (luckyTileWins.get(winningTile) ?? 0) + 1);
-    resolvedCount += 1;
-  }
-
-  for (const bet of bets) {
-    const address = normalizeLeaderboardAddress(bet.user);
+  const winningBetRecords: Array<{ address: `0x${string}`; winningAmountWei: bigint }> = [];
+  for (const bet of epochBets) {
+    const address = resolveLeaderboardAddressWithCache(bet.user, addressCache);
     if (!address) continue;
-    const previous = users.get(address) ?? {
-      totalWagered: 0n,
-      totalWon: 0n,
-      maxSingleWin: 0n,
-      winCount: 0,
-    };
-    previous.totalWagered += parseLineaAmountWei(bet.totalAmount);
-    users.set(address, previous);
-
-    const winningTile = getLeaderboardWinningTile(epochs[bet.epoch]?.winningTile);
+    const totalAmountStr = String(bet.total_amount ?? "0");
+    wageredByUser.set(address, (wageredByUser.get(address) ?? 0n) + parseLineaAmountWei(totalAmountStr));
     if (winningTile === null) continue;
-    const winningAmountWei = computeWinningAmountWei(bet.tileIds, bet.amounts, winningTile, bet.totalAmount);
+    const tileIds = parseJsonArray<number>(bet.tile_ids_json);
+    if (!tileIds.includes(winningTile)) continue;
+    const amounts = bet.amounts_json ? parseJsonArray<string>(bet.amounts_json) : undefined;
+    const winningAmountWei = computeWinningAmountWei(tileIds, amounts, winningTile, totalAmountStr);
     if (winningAmountWei <= 0n) continue;
-    const key = `${bet.epoch}:${address}`;
-    userWinningAmounts.set(key, (userWinningAmounts.get(key) ?? 0n) + winningAmountWei);
+    userWinningAmounts.set(address, (userWinningAmounts.get(address) ?? 0n) + winningAmountWei);
+    winningBetRecords.push({ address, winningAmountWei });
   }
 
-  const underdogCandidates: Array<{ address: string; rewardWei: bigint; tile: number; tilePoolWei: bigint }> = [];
-  for (const claim of claims) {
-    const address = normalizeLeaderboardAddress(claim.user);
+  const claimsByUser = new Map<string, { totalWon: bigint; winCount: number; maxSingleWin: bigint }>();
+  const rewardByUser = new Map<string, bigint>();
+  const underdogCandidates: LeaderboardUnderdogCandidate[] = [];
+  const rewardPoolWei = winningTile !== null && epochRow ? parseLineaAmountWei(epochRow.rewardPool) : 0n;
+  for (const claim of epochClaims) {
+    const address = resolveLeaderboardAddressWithCache(claim.user, addressCache);
     if (!address) continue;
-    const rewardWei = parseLineaAmountWei(claim.reward);
-    const rewardKey = `${claim.epoch}:${address}`;
-    rewardByEpochUser.set(rewardKey, (rewardByEpochUser.get(rewardKey) ?? 0n) + rewardWei);
-    const previous = users.get(address) ?? {
-      totalWagered: 0n,
-      totalWon: 0n,
-      maxSingleWin: 0n,
-      winCount: 0,
-    };
-    previous.totalWon += rewardWei;
-    if (rewardWei > previous.maxSingleWin) previous.maxSingleWin = rewardWei;
-    previous.winCount += 1;
-    users.set(address, previous);
-
-    const epochRow = epochs[claim.epoch];
-    const winningTile = getLeaderboardWinningTile(epochRow?.winningTile);
-    if (winningTile === null || rewardWei <= 0n) continue;
-    const userWinningWei = userWinningAmounts.get(`${claim.epoch}:${address}`) ?? 0n;
+    const rewardWei = parseLineaAmountWei(String(claim.reward ?? "0"));
+    rewardByUser.set(address, (rewardByUser.get(address) ?? 0n) + rewardWei);
+    const prevClaimStats = claimsByUser.get(address);
+    if (prevClaimStats) {
+      prevClaimStats.totalWon += rewardWei;
+      prevClaimStats.winCount += 1;
+      if (rewardWei > prevClaimStats.maxSingleWin) prevClaimStats.maxSingleWin = rewardWei;
+    } else {
+      claimsByUser.set(address, { totalWon: rewardWei, winCount: 1, maxSingleWin: rewardWei });
+    }
+    if (winningTile === null || rewardPoolWei <= 0n || rewardWei <= 0n) continue;
+    const userWinningWei = userWinningAmounts.get(address) ?? 0n;
     if (userWinningWei <= 0n) continue;
-    const rewardPoolWei = parseLineaAmountWei(epochRow.rewardPool);
-    if (rewardPoolWei <= 0n) continue;
     const tilePoolWei = (rewardPoolWei * userWinningWei) / rewardWei;
     if (tilePoolWei <= 0n) continue;
     underdogCandidates.push({ address, rewardWei, tile: winningTile, tilePoolWei });
   }
+  if (underdogCandidates.length > LEADERBOARD_TOP_N) {
+    underdogCandidates.sort(compareUnderdogCandidate);
+    underdogCandidates.length = LEADERBOARD_TOP_N;
+  }
 
-  for (const bet of bets) {
-    const winningTile = getLeaderboardWinningTile(epochs[bet.epoch]?.winningTile);
-    if (winningTile === null) continue;
-    const address = normalizeLeaderboardAddress(bet.user);
-    if (!address) continue;
-    const key = `${bet.epoch}:${address}`;
-    const userWinningWei = userWinningAmounts.get(key) ?? 0n;
-    const rewardWei = rewardByEpochUser.get(key) ?? 0n;
+  const maxSingleTileWinByUser = new Map<string, bigint>();
+  for (const winBet of winningBetRecords) {
+    const userWinningWei = userWinningAmounts.get(winBet.address) ?? 0n;
+    const rewardWei = rewardByUser.get(winBet.address) ?? 0n;
     if (userWinningWei <= 0n || rewardWei <= 0n) continue;
-    const winningAmountWei = computeWinningAmountWei(bet.tileIds, bet.amounts, winningTile, bet.totalAmount);
-    if (winningAmountWei <= 0n) continue;
-    const singleTileRewardWei = (rewardWei * winningAmountWei) / userWinningWei;
-    if (singleTileRewardWei > (maxSingleTileWinByUser.get(address) ?? 0n)) {
-      maxSingleTileWinByUser.set(address, singleTileRewardWei);
+    const singleTileRewardWei = (rewardWei * winBet.winningAmountWei) / userWinningWei;
+    if (singleTileRewardWei > (maxSingleTileWinByUser.get(winBet.address) ?? 0n)) {
+      maxSingleTileWinByUser.set(winBet.address, singleTileRewardWei);
     }
   }
 
-  const userRows = [...users.entries()].map(([address, row]) => ({ address, ...row }));
+  return {
+    winningTile,
+    wageredByUser,
+    claimsByUser,
+    maxSingleTileWinByUser,
+    underdogCandidates,
+  };
+}
+
+function getOrCreateUserAggregate(index: LeaderboardEpochIndex, address: string): UserLeaderboardAggregate {
+  let entry = index.users.get(address);
+  if (!entry) {
+    entry = {
+      totalWagered: 0n,
+      totalWon: 0n,
+      winCount: 0,
+      maxClaimByEpoch: new Map(),
+      maxTileWinByEpoch: new Map(),
+      cachedMaxSingleWin: 0n,
+      cachedMaxSingleTileWin: 0n,
+    };
+    index.users.set(address, entry);
+  }
+  return entry;
+}
+
+function replaceEpochInLeaderboardIndex(
+  index: LeaderboardEpochIndex,
+  epochNumber: number,
+  nextContribution: EpochLeaderboardContribution | null,
+) {
+  const prev = index.epochs.get(epochNumber);
+  if (prev) {
+    if (prev.winningTile !== null) {
+      const nextCount = (index.luckyTileWins.get(prev.winningTile) ?? 0) - 1;
+      if (nextCount > 0) {
+        index.luckyTileWins.set(prev.winningTile, nextCount);
+      } else {
+        index.luckyTileWins.delete(prev.winningTile);
+      }
+      index.resolvedCount = Math.max(0, index.resolvedCount - 1);
+    }
+    for (const [address, wagerWei] of prev.wageredByUser) {
+      const user = index.users.get(address);
+      if (user) user.totalWagered -= wagerWei;
+    }
+    for (const [address, claimStats] of prev.claimsByUser) {
+      const user = index.users.get(address);
+      if (!user) continue;
+      user.totalWon -= claimStats.totalWon;
+      user.winCount -= claimStats.winCount;
+      const removedMax = user.maxClaimByEpoch.get(epochNumber);
+      user.maxClaimByEpoch.delete(epochNumber);
+      if (removedMax !== undefined && user.cachedMaxSingleWin !== null && removedMax >= user.cachedMaxSingleWin) {
+        user.cachedMaxSingleWin = null;
+      }
+    }
+    for (const [address] of prev.maxSingleTileWinByUser) {
+      const user = index.users.get(address);
+      if (!user) continue;
+      const removedMax = user.maxTileWinByEpoch.get(epochNumber);
+      user.maxTileWinByEpoch.delete(epochNumber);
+      if (removedMax !== undefined && user.cachedMaxSingleTileWin !== null && removedMax >= user.cachedMaxSingleTileWin) {
+        user.cachedMaxSingleTileWin = null;
+      }
+    }
+    index.epochs.delete(epochNumber);
+  }
+
+  if (nextContribution) {
+    index.epochs.set(epochNumber, nextContribution);
+    if (nextContribution.winningTile !== null) {
+      index.luckyTileWins.set(
+        nextContribution.winningTile,
+        (index.luckyTileWins.get(nextContribution.winningTile) ?? 0) + 1,
+      );
+      index.resolvedCount += 1;
+    }
+    for (const [address, wagerWei] of nextContribution.wageredByUser) {
+      const user = getOrCreateUserAggregate(index, address);
+      user.totalWagered += wagerWei;
+    }
+    for (const [address, claimStats] of nextContribution.claimsByUser) {
+      const user = getOrCreateUserAggregate(index, address);
+      user.totalWon += claimStats.totalWon;
+      user.winCount += claimStats.winCount;
+      if (claimStats.maxSingleWin > 0n) {
+        user.maxClaimByEpoch.set(epochNumber, claimStats.maxSingleWin);
+        if (user.cachedMaxSingleWin !== null && claimStats.maxSingleWin > user.cachedMaxSingleWin) {
+          user.cachedMaxSingleWin = claimStats.maxSingleWin;
+        }
+      }
+    }
+    for (const [address, tileWinWei] of nextContribution.maxSingleTileWinByUser) {
+      if (tileWinWei <= 0n) continue;
+      const user = getOrCreateUserAggregate(index, address);
+      user.maxTileWinByEpoch.set(epochNumber, tileWinWei);
+      if (user.cachedMaxSingleTileWin !== null && tileWinWei > user.cachedMaxSingleTileWin) {
+        user.cachedMaxSingleTileWin = tileWinWei;
+      }
+    }
+  }
+}
+
+function getUserMaxSingleWin(user: UserLeaderboardAggregate): bigint {
+  if (user.cachedMaxSingleWin !== null) return user.cachedMaxSingleWin;
+  let max = 0n;
+  for (const val of user.maxClaimByEpoch.values()) {
+    if (val > max) max = val;
+  }
+  user.cachedMaxSingleWin = max;
+  return max;
+}
+
+function getUserMaxSingleTileWin(user: UserLeaderboardAggregate): bigint {
+  if (user.cachedMaxSingleTileWin !== null) return user.cachedMaxSingleTileWin;
+  let max = 0n;
+  for (const val of user.maxTileWinByEpoch.values()) {
+    if (val > max) max = val;
+  }
+  user.cachedMaxSingleTileWin = max;
+  return max;
+}
+
+function materializeLeaderboardFromIndex(index: LeaderboardEpochIndex): LeaderboardReadModel {
+  const userRows: Array<{
+    address: string;
+    totalWagered: bigint;
+    totalWon: bigint;
+    maxSingleWin: bigint;
+    winCount: number;
+  }> = [];
+  const oneTileCandidates: Array<[string, bigint]> = [];
+  for (const [address, row] of index.users) {
+    const maxSingleWin = getUserMaxSingleWin(row);
+    const maxTileWin = getUserMaxSingleTileWin(row);
+    if (row.totalWagered <= 0n && row.totalWon <= 0n && row.winCount <= 0 && maxSingleWin <= 0n && maxTileWin <= 0n) {
+      index.users.delete(address);
+      continue;
+    }
+    userRows.push({
+      address,
+      totalWagered: row.totalWagered,
+      totalWon: row.totalWon,
+      maxSingleWin,
+      winCount: row.winCount,
+    });
+    if (maxTileWin > 0n) {
+      oneTileCandidates.push([address, maxTileWin]);
+    }
+  }
+
+  const underdogCandidates: LeaderboardUnderdogCandidate[] = [];
+  for (const contribution of index.epochs.values()) {
+    if (contribution.underdogCandidates.length > 0) {
+      underdogCandidates.push(...contribution.underdogCandidates);
+    }
+  }
+
   const biggestSingleWin = userRows
     .filter((row) => row.maxSingleWin > 0n)
     .sort((left, right) => compareLeaderboardBigIntDesc(left.maxSingleWin, right.maxSingleWin) || left.address.localeCompare(right.address))
@@ -884,10 +1211,7 @@ function calculateLeaderboardReadModelFromRaw(): LeaderboardReadModel {
     .slice(0, LEADERBOARD_TOP_N)
     .map((row) => ({ address: row.address, value: formatLeaderboardAmount(row.totalWagered), valueNum: toLeaderboardDisplayNumber(row.totalWagered) }));
   const underdog = underdogCandidates
-    .sort((left, right) => {
-      if (left.tilePoolWei !== right.tilePoolWei) return left.tilePoolWei < right.tilePoolWei ? -1 : 1;
-      return compareLeaderboardBigIntDesc(left.rewardWei, right.rewardWei) || left.address.localeCompare(right.address);
-    })
+    .sort(compareUnderdogCandidate)
     .slice(0, LEADERBOARD_TOP_N)
     .map((row) => ({
       address: row.address,
@@ -895,16 +1219,144 @@ function calculateLeaderboardReadModelFromRaw(): LeaderboardReadModel {
       valueNum: toLeaderboardDisplayNumber(row.rewardWei),
       extra: `pool on tile ${row.tile} was ${formatLeaderboardAmount(row.tilePoolWei)} LINEA`,
     }));
-  const oneTileWonder = [...maxSingleTileWinByUser.entries()]
-    .filter(([, rewardWei]) => rewardWei > 0n)
+  const oneTileWonder = oneTileCandidates
     .sort((left, right) => compareLeaderboardBigIntDesc(left[1], right[1]) || left[0].localeCompare(right[0]))
     .slice(0, LEADERBOARD_TOP_N)
     .map(([address, rewardWei]) => ({ address, value: formatLeaderboardAmount(rewardWei), valueNum: toLeaderboardDisplayNumber(rewardWei) }));
-  const luckyTile = [...luckyTileWins.entries()]
-    .map(([tileId, wins]) => ({ tileId, wins, pct: resolvedCount > 0 ? (wins / resolvedCount) * 100 : 0 }))
+  const luckyTile = [...index.luckyTileWins.entries()]
+    .map(([tileId, wins]) => ({ tileId, wins, pct: index.resolvedCount > 0 ? (wins / index.resolvedCount) * 100 : 0 }))
     .sort((left, right) => right.wins - left.wins || left.tileId - right.tileId);
 
   return { biggestSingleWin, luckiest, oneTileWonder, mostWins, whales, underdog, luckyTile };
+}
+
+function buildLeaderboardEpochIndexFromRaw(): LeaderboardEpochIndex {
+  const epochs = getEpochMap();
+  const rawBets = db.prepare(`
+    SELECT user, epoch, tile_ids_json, amounts_json, total_amount
+    FROM ${SCOPED_BETS_TABLE}
+    WHERE scope = ?
+  `).all(CURRENT_STORAGE_SCOPE) as RawLeaderboardBetRow[];
+  const rawClaims = db.prepare(`
+    SELECT epoch, user, reward
+    FROM ${SCOPED_REWARD_CLAIMS_TABLE}
+    WHERE scope = ?
+  `).all(CURRENT_STORAGE_SCOPE) as RawLeaderboardClaimRow[];
+
+  const betsByEpoch = new Map<number, RawLeaderboardBetRow[]>();
+  const allEpochNumbers = new Set<number>();
+  for (const epochKey of Object.keys(epochs)) {
+    const num = parseSafePositiveIntegerString(epochKey);
+    if (num !== null) allEpochNumbers.add(num);
+  }
+  for (const bet of rawBets) {
+    const num = parseSafePositiveIntegerString(String(bet.epoch ?? ""));
+    if (num === null) continue;
+    allEpochNumbers.add(num);
+    let bucket = betsByEpoch.get(num);
+    if (!bucket) {
+      bucket = [];
+      betsByEpoch.set(num, bucket);
+    }
+    bucket.push(bet);
+  }
+  const claimsByEpoch = new Map<number, RawLeaderboardClaimRow[]>();
+  for (const claim of rawClaims) {
+    const num = parseSafePositiveIntegerString(String(claim.epoch ?? ""));
+    if (num === null) continue;
+    allEpochNumbers.add(num);
+    let bucket = claimsByEpoch.get(num);
+    if (!bucket) {
+      bucket = [];
+      claimsByEpoch.set(num, bucket);
+    }
+    bucket.push(claim);
+  }
+
+  const index: LeaderboardEpochIndex = {
+    scope: CURRENT_STORAGE_SCOPE,
+    epochs: new Map(),
+    luckyTileWins: new Map(),
+    resolvedCount: 0,
+    users: new Map(),
+    addressCache: new Map(),
+  };
+
+  for (const epochNumber of allEpochNumbers) {
+    const contribution = buildEpochLeaderboardContribution(
+      epochs[String(epochNumber)],
+      betsByEpoch.get(epochNumber) ?? [],
+      claimsByEpoch.get(epochNumber) ?? [],
+      index.addressCache,
+    );
+    replaceEpochInLeaderboardIndex(index, epochNumber, contribution);
+  }
+  return index;
+}
+
+function updateLeaderboardEpochIndexForEpochs(
+  index: LeaderboardEpochIndex,
+  dirtyEpochs: ReadonlySet<number>,
+) {
+  const selectEpochStmt = db.prepare(`
+    SELECT winning_tile, total_pool, reward_pool, fee, jackpot_bonus,
+           is_daily_jackpot, is_weekly_jackpot, resolved_block
+    FROM ${SCOPED_EPOCHS_TABLE}
+    WHERE scope = ? AND epoch = ?
+  `);
+  const selectBetsStmt = db.prepare(`
+    SELECT user, epoch, tile_ids_json, amounts_json, total_amount
+    FROM ${SCOPED_BETS_TABLE}
+    WHERE scope = ? AND epoch = ?
+  `);
+  const selectClaimsStmt = db.prepare(`
+    SELECT epoch, user, reward
+    FROM ${SCOPED_REWARD_CLAIMS_TABLE}
+    WHERE scope = ? AND epoch = ?
+  `);
+
+  for (const epochNumber of dirtyEpochs) {
+    const rawEpoch = selectEpochStmt.get(CURRENT_STORAGE_SCOPE, epochNumber) as Record<string, unknown> | undefined;
+    const epochRow: EpochStorageRow | undefined = rawEpoch
+      ? {
+          winningTile: Number(rawEpoch.winning_tile ?? 0),
+          totalPool: String(rawEpoch.total_pool ?? "0"),
+          rewardPool: String(rawEpoch.reward_pool ?? "0"),
+          fee: rawEpoch.fee == null ? undefined : String(rawEpoch.fee),
+          jackpotBonus: rawEpoch.jackpot_bonus == null ? undefined : String(rawEpoch.jackpot_bonus),
+          isDailyJackpot: intToBool(rawEpoch.is_daily_jackpot),
+          isWeeklyJackpot: intToBool(rawEpoch.is_weekly_jackpot),
+          resolvedBlock: rawEpoch.resolved_block == null ? undefined : String(rawEpoch.resolved_block),
+        }
+      : undefined;
+    const epochBets = selectBetsStmt.all(CURRENT_STORAGE_SCOPE, epochNumber) as RawLeaderboardBetRow[];
+    const epochClaims = selectClaimsStmt.all(CURRENT_STORAGE_SCOPE, epochNumber) as RawLeaderboardClaimRow[];
+    const contribution = buildEpochLeaderboardContribution(
+      epochRow,
+      epochBets,
+      epochClaims,
+      index.addressCache,
+    );
+    replaceEpochInLeaderboardIndex(index, epochNumber, contribution);
+  }
+}
+
+function calculateLeaderboardReadModelFromRaw(): LeaderboardReadModel {
+  if (
+    leaderboardEpochIndex !== null &&
+    leaderboardEpochIndex.scope === CURRENT_STORAGE_SCOPE &&
+    !forceFullLeaderboardRebuild &&
+    pendingLeaderboardDirtyEpochs.size > 0
+  ) {
+    updateLeaderboardEpochIndexForEpochs(leaderboardEpochIndex, pendingLeaderboardDirtyEpochs);
+    pendingLeaderboardDirtyEpochs.clear();
+    return materializeLeaderboardFromIndex(leaderboardEpochIndex);
+  }
+
+  leaderboardEpochIndex = buildLeaderboardEpochIndexFromRaw();
+  pendingLeaderboardDirtyEpochs.clear();
+  forceFullLeaderboardRebuild = false;
+  return materializeLeaderboardFromIndex(leaderboardEpochIndex);
 }
 
 function isLeaderboardReadModelDirty() {
@@ -916,13 +1368,28 @@ function clearLeaderboardReadModelDirtyInTransaction() {
   db.prepare(`DELETE FROM ${SCOPED_LEADERBOARD_DIRTY_TABLE} WHERE scope = ?`).run(CURRENT_STORAGE_SCOPE);
 }
 
+let lastValidatedLeaderboardCache: {
+  scope: string;
+  payloadJson: string;
+  decoded: LeaderboardReadModel;
+} | null = null;
+
 function writeLeaderboardReadModel(readModel: LeaderboardReadModel) {
+  const payloadJson = JSON.stringify(readModel);
   db.prepare(`
     INSERT INTO ${SCOPED_LEADERBOARD_READ_MODEL_TABLE}(scope, model_version, payload_json)
     VALUES(?, ?, ?)
     ON CONFLICT(scope) DO UPDATE SET model_version = excluded.model_version, payload_json = excluded.payload_json
-  `).run(CURRENT_STORAGE_SCOPE, LEADERBOARD_READ_MODEL_VERSION, JSON.stringify(readModel));
+  `).run(CURRENT_STORAGE_SCOPE, LEADERBOARD_READ_MODEL_VERSION, payloadJson);
+  lastValidatedLeaderboardCache = {
+    scope: CURRENT_STORAGE_SCOPE,
+    payloadJson,
+    decoded: readModel,
+  };
 }
+
+let deferLeaderboardRebuildDepth = 0;
+let deferredLeaderboardRebuildNeeded = false;
 
 function rebuildLeaderboardReadModelInTransaction() {
   const readModel = calculateLeaderboardReadModelFromRaw();
@@ -932,11 +1399,15 @@ function rebuildLeaderboardReadModelInTransaction() {
 }
 
 function ensureLeaderboardReadModelReadyInTransaction() {
+  if (deferLeaderboardRebuildDepth > 0) {
+    return { needsRevisionBump: false };
+  }
   const record = db.prepare(`
     SELECT model_version, payload_json FROM ${SCOPED_LEADERBOARD_READ_MODEL_TABLE} WHERE scope = ?
   `).get(CURRENT_STORAGE_SCOPE) as LeaderboardReadModelRecord | undefined;
   const wasDirty = isLeaderboardReadModelDirty();
   if (record === undefined) {
+    forceFullLeaderboardRebuild = true;
     rebuildLeaderboardReadModelInTransaction();
     return { needsRevisionBump: wasDirty };
   }
@@ -945,6 +1416,7 @@ function ensureLeaderboardReadModelReadyInTransaction() {
     throw new Error("leaderboard read model version is newer than this runtime");
   }
   if (modelVersion !== LEADERBOARD_READ_MODEL_VERSION || wasDirty) {
+    forceFullLeaderboardRebuild = true;
     rebuildLeaderboardReadModelInTransaction();
     return { needsRevisionBump: true };
   }
@@ -953,7 +1425,35 @@ function ensureLeaderboardReadModelReadyInTransaction() {
 }
 
 function ensureLeaderboardReadModel() {
+  const wasDirtyBefore = isLeaderboardReadModelDirty();
+  if (!wasDirtyBefore) {
+    const existing = db.prepare(`
+      SELECT model_version, payload_json FROM ${SCOPED_LEADERBOARD_READ_MODEL_TABLE} WHERE scope = ?
+    `).get(CURRENT_STORAGE_SCOPE) as LeaderboardReadModelRecord | undefined;
+    if (existing !== undefined && existing.model_version === LEADERBOARD_READ_MODEL_VERSION) {
+      try {
+        decodeLeaderboardReadModelRecord(existing);
+        return;
+      } catch {
+        // Fall through to off-lock calculation when stored payload is malformed.
+      }
+    }
+  }
+  const revBefore = readRawPublicReadModelRevision();
+  const dataVerBefore = readSqliteDataVersion();
+  forceFullLeaderboardRebuild = true;
+  const precomputedReadModel = calculateLeaderboardReadModelFromRaw();
   runInTransaction(() => {
+    const unchanged =
+      readSqliteDataVersion() === dataVerBefore &&
+      readRawPublicReadModelRevision() === revBefore &&
+      isLeaderboardReadModelDirty() === wasDirtyBefore;
+    if (unchanged) {
+      writeLeaderboardReadModel(precomputedReadModel);
+      clearLeaderboardReadModelDirtyInTransaction();
+      if (wasDirtyBefore) bumpPublicReadModelRevision();
+      return;
+    }
     const readiness = ensureLeaderboardReadModelReadyInTransaction();
     if (readiness.needsRevisionBump) bumpPublicReadModelRevision();
   }, "leaderboard_read_model_backfill");
@@ -961,6 +1461,13 @@ function ensureLeaderboardReadModel() {
 
 function finalizeLeaderboardReadModelAfterRawMutationInTransaction(rawChanged: boolean) {
   if (rawChanged || isLeaderboardReadModelDirty()) {
+    if (!rawChanged && pendingLeaderboardDirtyEpochs.size === 0) {
+      forceFullLeaderboardRebuild = true;
+    }
+    if (deferLeaderboardRebuildDepth > 0) {
+      deferredLeaderboardRebuildNeeded = true;
+      return true;
+    }
     rebuildLeaderboardReadModelInTransaction();
     return true;
   }
@@ -970,6 +1477,13 @@ function finalizeLeaderboardReadModelAfterRawMutationInTransaction(rawChanged: b
 function decodeLeaderboardReadModelRecord(record: LeaderboardReadModelRecord): LeaderboardReadModel {
   if (record.model_version !== LEADERBOARD_READ_MODEL_VERSION || typeof record.payload_json !== "string") {
     throw new Error("leaderboard read model is unavailable");
+  }
+  if (
+    lastValidatedLeaderboardCache &&
+    lastValidatedLeaderboardCache.scope === CURRENT_STORAGE_SCOPE &&
+    lastValidatedLeaderboardCache.payloadJson === record.payload_json
+  ) {
+    return lastValidatedLeaderboardCache.decoded;
   }
   let parsed: unknown;
   try {
@@ -999,7 +1513,7 @@ function decodeLeaderboardReadModelRecord(record: LeaderboardReadModelRecord): L
   };
   const luckyTile = source.luckyTile;
   if (!Array.isArray(luckyTile) || luckyTile.length > 25) throw new Error("leaderboard read model payload is invalid");
-  return {
+  const decoded: LeaderboardReadModel = {
     biggestSingleWin: decodeEntries("biggestSingleWin"),
     luckiest: decodeEntries("luckiest"),
     oneTileWonder: decodeEntries("oneTileWonder"),
@@ -1017,6 +1531,12 @@ function decodeLeaderboardReadModelRecord(record: LeaderboardReadModelRecord): L
       return { tileId: Number(entry.tileId), wins: Number(entry.wins), pct: entry.pct };
     }),
   };
+  lastValidatedLeaderboardCache = {
+    scope: CURRENT_STORAGE_SCOPE,
+    payloadJson: record.payload_json,
+    decoded,
+  };
+  return decoded;
 }
 
 export function getLeaderboardReadModel() {
@@ -1028,14 +1548,20 @@ export function getLeaderboardReadModel() {
   return decodeLeaderboardReadModelRecord(record);
 }
 
-function setLastIndexedBlockInTransaction(value: bigint) {
+function setLastIndexedBlockInTransaction(value: bigint): boolean {
   if (value < 0n) {
     throw new Error("last indexed block metadata must be non-negative");
   }
   ensureGlobalStatsAggregateReadyInTransaction();
   const canonical = value.toString();
+  const previous = getMetaValue("lastIndexedBlock");
+  if (previous === canonical) {
+    synchronizeGlobalStatsAggregateAfterSourceMutationInTransaction({ lastIndexedBlock: canonical });
+    return false;
+  }
   setMetaValue("lastIndexedBlock", canonical);
   synchronizeGlobalStatsAggregateAfterSourceMutationInTransaction({ lastIndexedBlock: canonical });
+  return true;
 }
 
 function purgeScopedContractData(exceptScope: string) {
@@ -1052,9 +1578,11 @@ function purgeScopedContractData(exceptScope: string) {
     SCOPED_LEADERBOARD_DIRTY_TABLE,
     SCOPED_INDEXER_EVENTS_TABLE,
     SCOPED_INDEXER_BLOCK_CHECKPOINTS_TABLE,
+    SCOPED_STANDING_ORDERS_TABLE,
   ];
 
   runInTransaction(() => {
+    resetLeaderboardEpochIndexCache();
     for (const table of scopedTables) {
       db.prepare(`DELETE FROM ${table} WHERE scope <> ?`).run(exceptScope);
     }
@@ -1076,6 +1604,7 @@ function purgeScopedContractData(exceptScope: string) {
     db.prepare("DELETE FROM jackpots").run();
     db.prepare("DELETE FROM reward_claims").run();
     db.prepare("DELETE FROM protocol_fee_flushes").run();
+    bumpSeasonXpDataRevision();
     bumpPublicReadModelRevision();
   }, "purge_scoped_contract_data");
 }
@@ -1127,6 +1656,7 @@ function hasForeignScopedContractData(exceptScope: string) {
     SCOPED_LEADERBOARD_DIRTY_TABLE,
     SCOPED_INDEXER_EVENTS_TABLE,
     SCOPED_INDEXER_BLOCK_CHECKPOINTS_TABLE,
+    SCOPED_STANDING_ORDERS_TABLE,
   ];
 
   for (const table of scopedTables) {
@@ -1215,7 +1745,12 @@ export function getMetaJsonStrict<T>(key: string): T | null {
 }
 
 export function setMetaJson(key: string, value: unknown) {
-  setMetaValue(key, JSON.stringify(value));
+  const serialized = JSON.stringify(value);
+  if (getMetaValue(key) === serialized) return;
+  setMetaValue(key, serialized);
+  if (key === "mining-hour:epochs") {
+    bumpSeasonXpDataRevision();
+  }
 }
 
 const KEEPER_DAILY_BUDGET_META_PREFIX = "keeper:daily-budget:v1";
@@ -1532,14 +2067,31 @@ export function setMetaNumber(key: string, value: number) {
     setMetaBigInt(key, BigInt(value));
     return;
   }
+  if (key === "currentEpoch") {
+    if (!Number.isSafeInteger(value) || value < 0) {
+      throw new Error("currentEpoch metadata must be a non-negative safe integer");
+    }
+    runInTransaction(() => {
+      const next = String(value);
+      if (getMetaValue(key) !== next) {
+        setMetaValue(key, next);
+      }
+      syncStandingOrderBetsInTransaction();
+    }, "meta_current_epoch");
+    return;
+  }
+  if (!Number.isFinite(value)) {
+    throw new Error(`metadata "${key}" must be a finite number`);
+  }
   setMetaValue(key, String(value));
 }
 
 export function setMetaBigInt(key: string, value: bigint) {
   if (key === "lastIndexedBlock") {
     runInTransaction(() => {
-      setLastIndexedBlockInTransaction(value);
-      bumpPublicReadModelRevision();
+      if (setLastIndexedBlockInTransaction(value)) {
+        bumpPublicReadModelRevision();
+      }
     }, "set_indexed_block");
     return;
   }
@@ -1610,6 +2162,16 @@ export function releaseIndexerLease(ownerToken: string) {
   }, "indexer_lease_release");
 }
 
+export function hasActiveIndexerLease(nowMs = Date.now()) {
+  const row = db.prepare(`
+    SELECT 1 AS held
+    FROM ${SCOPED_INDEXER_LEASES_TABLE}
+    WHERE scope = ?
+      AND expires_at > ?
+  `).get(CURRENT_STORAGE_SCOPE, nowMs);
+  return row?.held === 1;
+}
+
 function assertIndexerLeaseOwner(ownerToken: string) {
   const owner = validateIndexerLeaseOwnerToken(ownerToken);
   const row = db.prepare(`
@@ -1640,18 +2202,35 @@ function getStoredIndexerCheckpointHash(blockNumber: number) {
   return typeof row?.block_hash === "string" ? row.block_hash : null;
 }
 
-export function getIndexerBlockCheckpoints(): IndexerBlockCheckpoint[] {
+const MAX_RETAINED_INDEXER_BLOCK_CHECKPOINTS = 2_048;
+
+export function getIndexerBlockCheckpoints(limit = MAX_RETAINED_INDEXER_BLOCK_CHECKPOINTS): IndexerBlockCheckpoint[] {
+  const safeLimit = Math.max(1, Math.min(Math.trunc(limit), 10_000));
   const rows = db.prepare(`
     SELECT block_number, block_hash
     FROM ${SCOPED_INDEXER_BLOCK_CHECKPOINTS_TABLE}
     WHERE scope = ?
     ORDER BY block_number DESC
-  `).all(CURRENT_STORAGE_SCOPE) as Array<Record<string, unknown>>;
+    LIMIT ?
+  `).all(CURRENT_STORAGE_SCOPE, safeLimit) as Array<Record<string, unknown>>;
 
   return rows.map((row) => ({
     blockNumber: String(row.block_number ?? ""),
     blockHash: String(row.block_hash ?? ""),
   }));
+}
+
+export function runChatTransaction<T>(action: () => T): T {
+  return runInTransaction(action, "chat_mutation");
+}
+
+export function getIndexerCheckpointHashByBlock(blockNumber: number | bigint): string | null {
+  const safeBlock =
+    typeof blockNumber === "bigint"
+      ? (blockNumber >= 0n && blockNumber <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(blockNumber) : null)
+      : (Number.isSafeInteger(blockNumber) && blockNumber >= 0 ? blockNumber : null);
+  if (safeBlock === null) return null;
+  return getStoredIndexerCheckpointHash(safeBlock);
 }
 
 export function runIndexerStorageTransaction<T>(
@@ -1660,7 +2239,39 @@ export function runIndexerStorageTransaction<T>(
 ): T {
   return runInTransaction(() => {
     assertIndexerLeaseOwner(leaseOwnerToken);
-    return action();
+    deferLeaderboardRebuildDepth += 1;
+    deferRevisionBumpDepth += 1;
+    let actionSucceeded = false;
+    let result: T;
+    try {
+      result = action();
+      actionSucceeded = true;
+    } finally {
+      deferLeaderboardRebuildDepth -= 1;
+      deferRevisionBumpDepth -= 1;
+      if (!actionSucceeded && deferLeaderboardRebuildDepth === 0) {
+        deferredLeaderboardRebuildNeeded = false;
+      }
+      if (!actionSucceeded && deferRevisionBumpDepth === 0) {
+        deferredPublicRevisionBumpNeeded = false;
+        deferredSeasonXpRevisionBumpNeeded = false;
+      }
+    }
+    if (deferLeaderboardRebuildDepth === 0 && deferredLeaderboardRebuildNeeded) {
+      deferredLeaderboardRebuildNeeded = false;
+      rebuildLeaderboardReadModelInTransaction();
+    }
+    if (deferRevisionBumpDepth === 0) {
+      if (deferredSeasonXpRevisionBumpNeeded) {
+        deferredSeasonXpRevisionBumpNeeded = false;
+        commitSeasonXpDataRevisionBumpNow();
+      }
+      if (deferredPublicRevisionBumpNeeded) {
+        deferredPublicRevisionBumpNeeded = false;
+        commitPublicReadModelRevisionBumpNow();
+      }
+    }
+    return result;
   }, "indexer_mutation");
 }
 
@@ -1701,7 +2312,27 @@ export function commitIndexerChunk(commit: IndexerChunkCommit, action: () => voi
       throw new Error("indexer predecessor checkpoint changed before chunk commit");
     }
 
-    action();
+    deferLeaderboardRebuildDepth += 1;
+    deferRevisionBumpDepth += 1;
+    let actionSucceeded = false;
+    try {
+      action();
+      actionSucceeded = true;
+    } finally {
+      deferLeaderboardRebuildDepth -= 1;
+      deferRevisionBumpDepth -= 1;
+      if (!actionSucceeded && deferLeaderboardRebuildDepth === 0) {
+        deferredLeaderboardRebuildNeeded = false;
+      }
+      if (!actionSucceeded && deferRevisionBumpDepth === 0) {
+        deferredPublicRevisionBumpNeeded = false;
+        deferredSeasonXpRevisionBumpNeeded = false;
+      }
+    }
+    if (deferLeaderboardRebuildDepth === 0 && deferredLeaderboardRebuildNeeded) {
+      deferredLeaderboardRebuildNeeded = false;
+      rebuildLeaderboardReadModelInTransaction();
+    }
     db.prepare(`
       INSERT INTO ${SCOPED_INDEXER_BLOCK_CHECKPOINTS_TABLE}(
         scope, block_number, block_hash
@@ -1709,8 +2340,30 @@ export function commitIndexerChunk(commit: IndexerChunkCommit, action: () => voi
       ON CONFLICT(scope, block_number) DO UPDATE SET
         block_hash = excluded.block_hash
     `).run(CURRENT_STORAGE_SCOPE, blockNumber, blockHash);
-    setLastIndexedBlockInTransaction(BigInt(blockNumber));
-    bumpPublicReadModelRevision();
+    db.prepare(`
+      DELETE FROM ${SCOPED_INDEXER_BLOCK_CHECKPOINTS_TABLE}
+      WHERE scope = ?
+        AND block_number NOT IN (
+          SELECT block_number
+          FROM ${SCOPED_INDEXER_BLOCK_CHECKPOINTS_TABLE}
+          WHERE scope = ?
+          ORDER BY block_number DESC
+          LIMIT ?
+        )
+    `).run(CURRENT_STORAGE_SCOPE, CURRENT_STORAGE_SCOPE, MAX_RETAINED_INDEXER_BLOCK_CHECKPOINTS);
+    const cursorChanged = setLastIndexedBlockInTransaction(BigInt(blockNumber));
+    if (deferRevisionBumpDepth === 0) {
+      if (deferredSeasonXpRevisionBumpNeeded) {
+        deferredSeasonXpRevisionBumpNeeded = false;
+        commitSeasonXpDataRevisionBumpNow();
+      }
+      if (deferredPublicRevisionBumpNeeded || cursorChanged) {
+        deferredPublicRevisionBumpNeeded = false;
+        commitPublicReadModelRevisionBumpNow();
+      }
+    } else if (cursorChanged) {
+      deferredPublicRevisionBumpNeeded = true;
+    }
   }, "indexer_chunk");
 }
 
@@ -1803,6 +2456,157 @@ export function rollbackIndexerToBlock(
       pruneLegacyIndexerEventMeta(key, blockNumber);
     }
 
+    const deletedOrders = db.prepare(`
+      SELECT user, tx_hash, log_index
+      FROM ${SCOPED_STANDING_ORDERS_TABLE}
+      WHERE scope = ? AND block_number > ?
+    `).all(CURRENT_STORAGE_SCOPE, blockNumber) as Array<Record<string, unknown>>;
+    for (const order of deletedOrders) {
+      const orderUser = normalizeWallet(String(order.user ?? ""));
+      const orderTxHash = String(order.tx_hash ?? "").toLowerCase().trim();
+      const orderLogIndex = normalizeIndexerLogIndex(order.log_index);
+      if (!orderUser || !/^0x[0-9a-f]{64}$/.test(orderTxHash) || orderLogIndex === null) continue;
+      const suffixPattern = `[0-9]*_${orderTxHash}_${orderLogIndex}`;
+      db.prepare(`
+        DELETE FROM ${SCOPED_BETS_TABLE}
+        WHERE scope = ? AND user = ? AND tx_hash = ? AND id GLOB ?
+      `).run(CURRENT_STORAGE_SCOPE, orderUser, orderTxHash, suffixPattern);
+      db.prepare(`
+        DELETE FROM ${SCOPED_USER_ACTIVITY_TABLE}
+        WHERE scope = ? AND user = ? AND activity_type = 'bet' AND event_id GLOB ?
+      `).run(CURRENT_STORAGE_SCOPE, orderUser, suffixPattern);
+    }
+    db.prepare(`DELETE FROM ${SCOPED_STANDING_ORDERS_TABLE} WHERE scope = ? AND block_number > ?`)
+      .run(CURRENT_STORAGE_SCOPE, blockNumber);
+    db.prepare(`
+      UPDATE ${SCOPED_STANDING_ORDERS_TABLE}
+      SET cancelled_from_epoch = NULL, cancelled_block_number = NULL
+      WHERE scope = ? AND cancelled_block_number > ?
+    `).run(CURRENT_STORAGE_SCOPE, blockNumber);
+
+    const affectedSettledOrders = db.prepare(`
+      SELECT id
+      FROM ${SCOPED_STANDING_ORDERS_TABLE}
+      WHERE scope = ? AND settled_block_number > ?
+    `).all(CURRENT_STORAGE_SCOPE, blockNumber) as Array<Record<string, unknown>>;
+    if (affectedSettledOrders.length > 0) {
+      const affectedIdSet = new Set(
+        affectedSettledOrders
+          .map((row) => String(row.id ?? ""))
+          .filter((id) => id.length > 0),
+      );
+      const survivingOrders = db.prepare(`
+        SELECT id, user, start_epoch, end_epoch, block_number, log_index
+        FROM ${SCOPED_STANDING_ORDERS_TABLE}
+        WHERE scope = ?
+        ORDER BY block_number DESC, log_index DESC
+      `).all(CURRENT_STORAGE_SCOPE) as Array<Record<string, unknown>>;
+
+      const settledEventRows = db.prepare(`
+        SELECT block_number, payload_json
+        FROM ${SCOPED_INDEXER_EVENTS_TABLE}
+        WHERE scope = ? AND category = 'standing_order'
+        ORDER BY block_number ASC, id ASC
+      `).all(CURRENT_STORAGE_SCOPE) as Array<Record<string, unknown>>;
+
+      const bestSettleByOrderId = new Map<string, { toEpoch: number; blockNumber: number }>();
+      for (const row of settledEventRows) {
+        let payload: JsonMap | null = null;
+        try {
+          const parsed = JSON.parse(String(row.payload_json ?? "{}")) as JsonMap;
+          if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+            payload = parsed;
+          }
+        } catch {
+          payload = null;
+        }
+        if (!payload || payload.kind !== "settled") continue;
+        const evUser = normalizeWallet(String(payload.user ?? ""));
+        const toEpoch = parseSafePositiveIntegerString(String(payload.toEpoch ?? ""));
+        const evBlock = parseSafePositiveIntegerString(
+          String(payload.blockNumber ?? row.block_number ?? ""),
+        );
+        if (!evUser || toEpoch === null || evBlock === null || evBlock > blockNumber) continue;
+
+        const target = survivingOrders.find((order) =>
+          normalizeWallet(String(order.user ?? "")) === evUser &&
+          Number(order.start_epoch ?? 0) <= toEpoch &&
+          Number(order.end_epoch ?? 0) >= toEpoch &&
+          Number(order.block_number ?? 0) <= evBlock
+        );
+        const targetId = typeof target?.id === "string" ? target.id : "";
+        if (!targetId || !affectedIdSet.has(targetId)) continue;
+
+        const prev = bestSettleByOrderId.get(targetId);
+        if (
+          !prev ||
+          toEpoch > prev.toEpoch ||
+          (toEpoch === prev.toEpoch && evBlock > prev.blockNumber)
+        ) {
+          bestSettleByOrderId.set(targetId, { toEpoch, blockNumber: evBlock });
+        }
+      }
+
+      const updateAffectedSettleStmt = db.prepare(`
+        UPDATE ${SCOPED_STANDING_ORDERS_TABLE}
+        SET settled_through_epoch = ?, settled_block_number = ?
+        WHERE scope = ? AND id = ?
+      `);
+      for (const id of affectedIdSet) {
+        const best = bestSettleByOrderId.get(id);
+        updateAffectedSettleStmt.run(
+          best ? best.toEpoch : null,
+          best ? best.blockNumber : null,
+          CURRENT_STORAGE_SCOPE,
+          id,
+        );
+      }
+    }
+
+    const maxResolvedEpochRow = db.prepare(`
+      SELECT MAX(epoch) AS max_epoch
+      FROM ${SCOPED_EPOCHS_TABLE}
+      WHERE scope = ?
+    `).get(CURRENT_STORAGE_SCOPE) as { max_epoch?: unknown } | undefined;
+    const maxManualBetEpochRow = db.prepare(`
+      SELECT MAX(b.epoch) AS max_epoch
+      FROM ${SCOPED_BETS_TABLE} b
+      WHERE b.scope = ?
+        AND NOT EXISTS (
+          SELECT 1
+          FROM ${SCOPED_STANDING_ORDERS_TABLE} o
+          WHERE o.scope = b.scope
+            AND b.tx_hash = o.tx_hash
+            AND b.id GLOB ('[0-9]*_' || o.tx_hash || '_' || o.log_index)
+        )
+    `).get(CURRENT_STORAGE_SCOPE) as { max_epoch?: unknown } | undefined;
+    const maxResolvedEpoch =
+      typeof maxResolvedEpochRow?.max_epoch === "number" &&
+      isSafePositiveInteger(maxResolvedEpochRow.max_epoch)
+        ? maxResolvedEpochRow.max_epoch
+        : 0;
+    const maxManualBetEpoch =
+      typeof maxManualBetEpochRow?.max_epoch === "number" &&
+      isSafePositiveInteger(maxManualBetEpochRow.max_epoch)
+        ? maxManualBetEpochRow.max_epoch
+        : 0;
+    const derivedEpochBound = Math.max(
+      maxResolvedEpoch > 0 ? maxResolvedEpoch + 1 : 0,
+      maxManualBetEpoch,
+    );
+    const storedCurrentEpoch = getMetaNumber("currentEpoch");
+    if (storedCurrentEpoch !== null) {
+      const clampedCurrentEpoch =
+        Number.isSafeInteger(storedCurrentEpoch) && storedCurrentEpoch >= 0
+          ? Math.min(storedCurrentEpoch, derivedEpochBound)
+          : derivedEpochBound;
+      if (clampedCurrentEpoch !== storedCurrentEpoch) {
+        setMetaValue("currentEpoch", String(clampedCurrentEpoch));
+      }
+    }
+
+    syncStandingOrderBetsInTransaction({ deferModelSync: true });
+    resetLeaderboardEpochIndexCache();
     rebuildGlobalStatsAggregateInTransaction();
     rebuildLeaderboardReadModelInTransaction();
     setLastIndexedBlockInTransaction(BigInt(blockNumber));
@@ -1813,6 +2617,7 @@ export function rollbackIndexerToBlock(
     if (repairCursor === null || repairCursor > nextRepairBlock) {
       setMetaValue("repairCursorBlock", nextRepairBlock.toString());
     }
+    bumpSeasonXpDataRevision();
     bumpPublicReadModelRevision();
   }, "indexer_rollback");
 }
@@ -1820,7 +2625,7 @@ export function rollbackIndexerToBlock(
 export function getEpochMap() {
   const rows = db.prepare(`
     SELECT epoch, winning_tile, total_pool, reward_pool, fee, jackpot_bonus,
-           is_daily_jackpot, is_weekly_jackpot, resolved_block
+           near_miss_pool, near_miss_total_stake, is_daily_jackpot, is_weekly_jackpot, resolved_block
     FROM ${SCOPED_EPOCHS_TABLE}
     WHERE scope = ?
     ORDER BY epoch ASC
@@ -1835,6 +2640,38 @@ export function getEpochMap() {
       rewardPool: String(row.reward_pool ?? "0"),
       fee: row.fee == null ? undefined : String(row.fee),
       jackpotBonus: row.jackpot_bonus == null ? undefined : String(row.jackpot_bonus),
+      nearMissPool: row.near_miss_pool == null ? undefined : String(row.near_miss_pool),
+      nearMissTotalStake: row.near_miss_total_stake == null ? undefined : String(row.near_miss_total_stake),
+      isDailyJackpot: intToBool(row.is_daily_jackpot),
+      isWeeklyJackpot: intToBool(row.is_weekly_jackpot),
+      resolvedBlock: row.resolved_block == null ? undefined : String(row.resolved_block),
+    };
+  }
+  return map;
+}
+
+export function getRecentEpochs(limit = 50): Record<string, EpochStorageRow> {
+  const safeLimit = normalizePageLimit(limit, 50, 500);
+  const rows = db.prepare(`
+    SELECT epoch, winning_tile, total_pool, reward_pool, fee, jackpot_bonus,
+           near_miss_pool, near_miss_total_stake, is_daily_jackpot, is_weekly_jackpot, resolved_block
+    FROM ${SCOPED_EPOCHS_TABLE}
+    WHERE scope = ?
+    ORDER BY epoch DESC
+    LIMIT ?
+  `).all(CURRENT_STORAGE_SCOPE, safeLimit) as Array<Record<string, unknown>>;
+
+  const map: Record<string, EpochStorageRow> = {};
+  for (const row of rows) {
+    const epoch = String(row.epoch);
+    map[epoch] = {
+      winningTile: Number(row.winning_tile ?? 0),
+      totalPool: String(row.total_pool ?? "0"),
+      rewardPool: String(row.reward_pool ?? "0"),
+      fee: row.fee == null ? undefined : String(row.fee),
+      jackpotBonus: row.jackpot_bonus == null ? undefined : String(row.jackpot_bonus),
+      nearMissPool: row.near_miss_pool == null ? undefined : String(row.near_miss_pool),
+      nearMissTotalStake: row.near_miss_total_stake == null ? undefined : String(row.near_miss_total_stake),
       isDailyJackpot: intToBool(row.is_daily_jackpot),
       isWeeklyJackpot: intToBool(row.is_weekly_jackpot),
       resolvedBlock: row.resolved_block == null ? undefined : String(row.resolved_block),
@@ -1858,7 +2695,7 @@ export function getEpochMapByIds(epochIds: number[]) {
     const placeholders = slice.map(() => "?").join(", ");
     const rows = db.prepare(`
       SELECT epoch, winning_tile, total_pool, reward_pool, fee, jackpot_bonus,
-             is_daily_jackpot, is_weekly_jackpot, resolved_block
+             near_miss_pool, near_miss_total_stake, is_daily_jackpot, is_weekly_jackpot, resolved_block
       FROM ${SCOPED_EPOCHS_TABLE}
       WHERE scope = ? AND epoch IN (${placeholders})
       ORDER BY epoch ASC
@@ -1872,6 +2709,8 @@ export function getEpochMapByIds(epochIds: number[]) {
         rewardPool: String(row.reward_pool ?? "0"),
         fee: row.fee == null ? undefined : String(row.fee),
         jackpotBonus: row.jackpot_bonus == null ? undefined : String(row.jackpot_bonus),
+        nearMissPool: row.near_miss_pool == null ? undefined : String(row.near_miss_pool),
+        nearMissTotalStake: row.near_miss_total_stake == null ? undefined : String(row.near_miss_total_stake),
         isDailyJackpot: intToBool(row.is_daily_jackpot),
         isWeeklyJackpot: intToBool(row.is_weekly_jackpot),
         resolvedBlock: row.resolved_block == null ? undefined : String(row.resolved_block),
@@ -1893,15 +2732,17 @@ export function upsertEpochMap(rows: Record<string, EpochStorageRow>) {
   const statement = db.prepare(`
     INSERT INTO ${SCOPED_EPOCHS_TABLE}(
       scope, epoch, winning_tile, total_pool, reward_pool, fee, jackpot_bonus,
-      is_daily_jackpot, is_weekly_jackpot, resolved_block
+      near_miss_pool, near_miss_total_stake, is_daily_jackpot, is_weekly_jackpot, resolved_block
     )
-    VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(scope, epoch) DO UPDATE SET
       winning_tile = excluded.winning_tile,
       total_pool = excluded.total_pool,
       reward_pool = excluded.reward_pool,
       fee = excluded.fee,
       jackpot_bonus = excluded.jackpot_bonus,
+      near_miss_pool = COALESCE(excluded.near_miss_pool, ${SCOPED_EPOCHS_TABLE}.near_miss_pool),
+      near_miss_total_stake = COALESCE(excluded.near_miss_total_stake, ${SCOPED_EPOCHS_TABLE}.near_miss_total_stake),
       is_daily_jackpot = excluded.is_daily_jackpot,
       is_weekly_jackpot = excluded.is_weekly_jackpot,
       resolved_block = COALESCE(excluded.resolved_block, ${SCOPED_EPOCHS_TABLE}.resolved_block)
@@ -1918,7 +2759,7 @@ export function upsertEpochMap(rows: Record<string, EpochStorageRow>) {
       const epochNumber = parseSafePositiveIntegerString(epoch);
       const resolvedBlockNumber = row.resolvedBlock == null
         ? null
-        : parseSafePositiveIntegerString(row.resolvedBlock);
+        : parseSafeNonNegativeIntegerString(row.resolvedBlock);
       if (epochNumber === null) continue;
       const existed = existingStatement.get(CURRENT_STORAGE_SCOPE, epochNumber) !== undefined;
       const accepted = didStatementChangeRow(statement.run(
@@ -1929,11 +2770,16 @@ export function upsertEpochMap(rows: Record<string, EpochStorageRow>) {
         row.rewardPool,
         row.fee ?? null,
         row.jackpotBonus ?? null,
+        row.nearMissPool ?? null,
+        row.nearMissTotalStake ?? null,
         boolToInt(row.isDailyJackpot),
         boolToInt(row.isWeeklyJackpot),
         resolvedBlockNumber,
       ));
-      if (accepted && !existed) epochCountDelta += 1;
+      if (accepted) {
+        markLeaderboardEpochDirtyInTransaction(epochNumber);
+        if (!existed) epochCountDelta += 1;
+      }
       changed = accepted || changed;
     }
     const aggregateChanged = finalizeGlobalStatsAggregateAfterRawMutationInTransaction(
@@ -1941,9 +2787,13 @@ export function upsertEpochMap(rows: Record<string, EpochStorageRow>) {
       changed,
     );
     const leaderboardChanged = finalizeLeaderboardReadModelAfterRawMutationInTransaction(changed);
+    if (changed) {
+      bumpSeasonXpDataRevision();
+    }
     if (aggregateChanged || leaderboardChanged || readiness.needsRevisionBump || leaderboardReadiness.needsRevisionBump) {
       bumpPublicReadModelRevision();
     }
+    syncStandingOrderBetsInTransaction();
   }, "epochs");
 }
 
@@ -2178,10 +3028,10 @@ export function getBetJackpotContributionsWeiAfterBlocks(dailyBlockNumber: bigin
     const totalWei = parseAmountWei(row.total_amount);
     if (totalWei <= 0n) continue;
     if (rowBlockNumber > dailyBlockNumber) {
-      dailyWei += totalWei / 50n;
+      dailyWei += (totalWei * 150n) / 10_000n;
     }
     if (rowBlockNumber > weeklyBlockNumber) {
-      weeklyWei += (totalWei * 3n) / 100n;
+      weeklyWei += (totalWei * 150n) / 10_000n;
     }
   }
 
@@ -2219,6 +3069,70 @@ export function getEpochTileUserSets(epoch: number, gridSize = 25) {
 export function getEpochTileUserCounts(epoch: number, gridSize = 25) {
   const perTile = getEpochTileUserSets(epoch, gridSize);
   return perTile.map((set) => set.size);
+}
+
+export function getEpochTileSummary(epoch: number, gridSize = 25): {
+  tilePoolsWei: bigint[];
+  tileUserCounts: number[];
+  tileUserSets: Set<string>[];
+} {
+  const tilePoolsWei = Array.from({ length: gridSize }, () => 0n);
+  const tileUserSets = Array.from({ length: gridSize }, () => new Set<string>());
+  if (!isSafePositiveInteger(epoch)) {
+    return {
+      tilePoolsWei,
+      tileUserCounts: Array.from({ length: gridSize }, () => 0),
+      tileUserSets,
+    };
+  }
+
+  const rows = db.prepare(`
+    SELECT user, tile_ids_json, amounts_json, total_amount
+    FROM ${SCOPED_BETS_TABLE}
+    WHERE scope = ? AND epoch = ?
+  `).all(CURRENT_STORAGE_SCOPE, epoch) as Array<Record<string, unknown>>;
+
+  for (const row of rows) {
+    const tileIds = parseJsonArray<number>(row.tile_ids_json);
+    if (tileIds.length === 0) continue;
+    const user = normalizeWallet(String(row.user ?? ""));
+    if (user) {
+      for (const tileId of tileIds) {
+        const tileIdx = Number(tileId) - 1;
+        if (tileIdx >= 0 && tileIdx < gridSize) {
+          tileUserSets[tileIdx].add(user);
+        }
+      }
+    }
+
+    const amounts = parseJsonArray<string>(row.amounts_json);
+    if (amounts.length === tileIds.length) {
+      for (let index = 0; index < tileIds.length; index += 1) {
+        const tileIdx = Number(tileIds[index]) - 1;
+        if (tileIdx < 0 || tileIdx >= gridSize) continue;
+        tilePoolsWei[tileIdx] += parseAmountWei(amounts[index]);
+      }
+      continue;
+    }
+
+    const totalWei = parseAmountWei(String(row.total_amount ?? "0"));
+    if (totalWei <= 0n) continue;
+    const validTileIdxs = tileIds
+      .map((tileId) => Number(tileId) - 1)
+      .filter((tileIdx) => tileIdx >= 0 && tileIdx < gridSize);
+    if (validTileIdxs.length === 0) continue;
+    const sharedWei = totalWei / BigInt(validTileIdxs.length);
+    const remainder = totalWei % BigInt(validTileIdxs.length);
+    for (let i = 0; i < validTileIdxs.length; i += 1) {
+      tilePoolsWei[validTileIdxs[i]] += sharedWei + (i === 0 ? remainder : 0n);
+    }
+  }
+
+  return {
+    tilePoolsWei,
+    tileUserCounts: tileUserSets.map((set) => set.size),
+    tileUserSets,
+  };
 }
 
 export function getEpochTilePoolsWei(epoch: number, gridSize = 25) {
@@ -2267,8 +3181,10 @@ export function getEpochTilePoolsWei(epoch: number, gridSize = 25) {
 function normalizeCanonicalActivityEventId(value: string) {
   const normalized = value.trim().toLowerCase();
   const canonicalBet = /^[1-9]\d*_0x[0-9a-f]{64}_\d+$/.test(normalized);
-  const canonicalLog = /^0x[0-9a-f]{64}:\d+$/.test(normalized);
-  return canonicalBet || canonicalLog ? normalized : null;
+  if (canonicalBet) return normalized;
+  const canonicalLog = /^0x[0-9a-f]{64}[:_]\d+$/.test(normalized);
+  if (canonicalLog) return normalized.replace("_", ":");
+  return null;
 }
 
 function normalizeActivityTxHash(value: string) {
@@ -2400,6 +3316,7 @@ export function getUserActivityPage(
 export function upsertBets(rows: BetStorageRow[]) {
   if (rows.length === 0) return;
   const activityRows = rows.flatMap((row) => {
+    if (row.recordUserActivity === false) return [];
     const identity = buildIndexerBetIdentity(row.epoch, row.txHash, row.blockNumber, row.logIndex);
     if (identity === null || identity.id === identity.legacyId) return [];
     return [{
@@ -2491,6 +3408,7 @@ export function upsertBets(rows: BetStorageRow[]) {
         blockNumber,
       ));
       if (accepted) {
+        markLeaderboardEpochDirtyInTransaction(epochNumber);
         volumeWeiDelta += parseGlobalStatsAmountWei(row.totalAmount) -
           parseGlobalStatsAmountWei(previous?.total_amount);
       }
@@ -2501,6 +3419,9 @@ export function upsertBets(rows: BetStorageRow[]) {
       changed,
     );
     const leaderboardChanged = finalizeLeaderboardReadModelAfterRawMutationInTransaction(changed);
+    if (changed) {
+      bumpSeasonXpDataRevision();
+    }
     if (aggregateChanged || leaderboardChanged || readiness.needsRevisionBump || leaderboardReadiness.needsRevisionBump) {
       bumpPublicReadModelRevision();
     }
@@ -2589,13 +3510,14 @@ export function getJackpotsMap(limit?: number) {
 }
 
 export function getRecentJackpots(limit = 200) {
+  const safeLimit = normalizePageLimit(limit, 200, 1_000);
   const rows = db.prepare(`
     SELECT id, epoch, kind, amount, amount_num, tx_hash, block_number, log_index, block_hash, finalized_at_block
     FROM ${SCOPED_JACKPOTS_TABLE}
     WHERE scope = ?
     ORDER BY block_number DESC, id DESC
     LIMIT ?
-  `).all(CURRENT_STORAGE_SCOPE, limit) as Array<Record<string, unknown>>;
+  `).all(CURRENT_STORAGE_SCOPE, safeLimit) as Array<Record<string, unknown>>;
 
   return rows.map((row) => ({
     epoch: String(row.epoch ?? "0"),
@@ -2719,7 +3641,7 @@ export function upsertRewardClaims(rows: RewardClaimStorageRow[]) {
       const epochNumber = parseSafePositiveIntegerString(row.epoch);
       const blockNumber = parseSafePositiveIntegerString(row.blockNumber);
       if (epochNumber === null || blockNumber === null) continue;
-      changed = didStatementChangeRow(statement.run(
+      const accepted = didStatementChangeRow(statement.run(
         CURRENT_STORAGE_SCOPE,
         row.id,
         epochNumber,
@@ -2730,7 +3652,11 @@ export function upsertRewardClaims(rows: RewardClaimStorageRow[]) {
         row.nearMissAmount ?? null,
         row.txHash,
         blockNumber,
-      )) || changed;
+      ));
+      if (accepted) {
+        markLeaderboardEpochDirtyInTransaction(epochNumber);
+      }
+      changed = accepted || changed;
     }
     const leaderboardChanged = finalizeLeaderboardReadModelAfterRawMutationInTransaction(changed);
     if (leaderboardChanged || leaderboardReadiness.needsRevisionBump) bumpPublicReadModelRevision();
@@ -2741,13 +3667,14 @@ export function upsertRewardClaims(rows: RewardClaimStorageRow[]) {
 export function getRecentRewardClaims(
   limit = 100,
 ): Array<Omit<RewardClaimStorageRow, "id" | "recordUserActivity">> {
+  const safeLimit = normalizePageLimit(limit, 100, 1_000);
   const rows = db.prepare(`
     SELECT epoch, user, reward, reward_num, win_amount, near_miss_amount, tx_hash, block_number
     FROM ${SCOPED_REWARD_CLAIMS_TABLE}
     WHERE scope = ?
     ORDER BY block_number DESC, id DESC
     LIMIT ?
-  `).all(CURRENT_STORAGE_SCOPE, limit) as Array<Record<string, unknown>>;
+  `).all(CURRENT_STORAGE_SCOPE, safeLimit) as Array<Record<string, unknown>>;
 
   return rows.map((row) => ({
     epoch: String(row.epoch ?? "0"),
@@ -2891,12 +3818,13 @@ function upsertIndexerEvents(category: IndexerEventCategory, records: JsonMap) {
 }
 
 export function getChatMessages(limit = MAX_CHAT_MESSAGES): ChatMessageRow[] {
+  const safeLimit = normalizePageLimit(limit, MAX_CHAT_MESSAGES, MAX_CHAT_MESSAGES);
   const rows = db.prepare(`
     SELECT id, sender, sender_name, sender_avatar, text, timestamp
     FROM chat_messages
     ORDER BY timestamp DESC, id DESC
     LIMIT ?
-  `).all(limit) as Array<Record<string, unknown>>;
+  `).all(safeLimit) as Array<Record<string, unknown>>;
 
   return rows
     .reverse()
@@ -2967,6 +3895,7 @@ export function getChatProfile(wallet: string) {
 
 export function getChatProfiles(wallets?: string[]) {
   const map: Record<string, ChatProfileRow> = {};
+  if (wallets && wallets.length === 0) return map;
 
   if (wallets && wallets.length > 0) {
     const normalized = [...new Set(wallets.map(normalizeWallet).filter(Boolean))];
@@ -3064,6 +3993,15 @@ export function acquireExpiringLock(name: string, epoch: string, ttlMs: number) 
   }, "ephemeral_lock");
 }
 
+export function releaseExpiringLock(name: string, epoch?: string) {
+  return runInTransaction(() => {
+    const result = epoch !== undefined
+      ? db.prepare("DELETE FROM ephemeral_locks WHERE name = ? AND epoch = ?").run(name, epoch)
+      : db.prepare("DELETE FROM ephemeral_locks WHERE name = ?").run(name);
+    return didStatementChangeRow(result);
+  }, "ephemeral_lock_release");
+}
+
 function assertAdminSessionStorageTimestamp(value: number, label: string) {
   if (!Number.isSafeInteger(value) || value < 0) {
     throw new Error(`${label} must be a non-negative safe integer`);
@@ -3148,16 +4086,22 @@ export function deleteLocalAdminSessionRecord(sessionKey: string) {
   `).run(CURRENT_STORAGE_SCOPE, sessionKey);
 }
 
+let lastRateLimitPruneAt = 0;
+const RATE_LIMIT_PRUNE_INTERVAL_MS = 30_000;
+
 export function consumeRateLimit(bucket: string, key: string, limit: number, windowMs: number) {
   const now = Date.now();
   const windowStartedAt = now - (now % windowMs);
   const resetAt = windowStartedAt + windowMs;
 
   return runInTransaction(() => {
-    db.prepare(`
-      DELETE FROM rate_limits
-      WHERE reset_at <= ?
-    `).run(now);
+    if (now - lastRateLimitPruneAt >= RATE_LIMIT_PRUNE_INTERVAL_MS) {
+      db.prepare(`
+        DELETE FROM rate_limits
+        WHERE reset_at <= ?
+      `).run(now);
+      lastRateLimitPruneAt = now;
+    }
 
     const current = db.prepare(`
       SELECT count, window_started_at, reset_at
@@ -3291,8 +4235,9 @@ export function putJsonPath(path: string, value: unknown) {
 
   if (path === "gamedata/_meta/lastIndexedBlock") {
     runInTransaction(() => {
-      setLastIndexedBlockInTransaction(BigInt(String(value ?? "0")));
-      bumpPublicReadModelRevision();
+      if (setLastIndexedBlockInTransaction(BigInt(String(value ?? "0")))) {
+        bumpPublicReadModelRevision();
+      }
     }, "put_indexed_block");
     return;
   }
@@ -3366,8 +4311,22 @@ export function pruneSeasonData(options: PruneSeasonDataOptions = {}): PruneSeas
         FROM ${SCOPED_BETS_TABLE}
         WHERE scope = ? AND epoch > ?
       `).get(CURRENT_STORAGE_SCOPE, maxEpoch) as { min_block?: unknown } | undefined;
-      const candidates = [retainedEpochBlockRow?.min_block, retainedBetBlockRow?.min_block]
-        .filter((value): value is number => typeof value === "number" && Number.isSafeInteger(value) && value >= 0);
+      const retainedStandingOrderBlockRow = db.prepare(`
+        SELECT MIN(block_number) AS min_block
+        FROM ${SCOPED_STANDING_ORDERS_TABLE}
+        WHERE scope = ?
+          AND (
+            CASE
+              WHEN cancelled_from_epoch IS NOT NULL THEN MIN(end_epoch, cancelled_from_epoch - 1)
+              ELSE end_epoch
+            END
+          ) > ?
+      `).get(CURRENT_STORAGE_SCOPE, maxEpoch) as { min_block?: unknown } | undefined;
+      const candidates = [
+        retainedEpochBlockRow?.min_block,
+        retainedBetBlockRow?.min_block,
+        retainedStandingOrderBlockRow?.min_block,
+      ].filter((value): value is number => typeof value === "number" && Number.isSafeInteger(value) && value >= 0);
       if (candidates.length > 0) {
         minRetainedBlock = Math.min(...candidates);
       }
@@ -3378,21 +4337,19 @@ export function pruneSeasonData(options: PruneSeasonDataOptions = {}): PruneSeas
         ? `WHERE scope = ?`
         : minRetainedBlock !== null
           ? `WHERE scope = ? AND block_number < ?`
-          : null;
+          : `WHERE scope = ?`;
     const feeFlushesParams =
       maxEpoch === undefined
         ? [CURRENT_STORAGE_SCOPE]
         : minRetainedBlock !== null
           ? [CURRENT_STORAGE_SCOPE, minRetainedBlock]
-          : [];
+          : [CURRENT_STORAGE_SCOPE];
 
-    const feeRowsToPrune = feeFlushesWhere
-      ? (db.prepare(`
-          SELECT burn_amount
-          FROM ${SCOPED_PROTOCOL_FEE_FLUSHES_TABLE}
-          ${feeFlushesWhere}
-        `).all(...feeFlushesParams) as Array<Record<string, unknown>>)
-      : [];
+    const feeRowsToPrune = (db.prepare(`
+        SELECT burn_amount
+        FROM ${SCOPED_PROTOCOL_FEE_FLUSHES_TABLE}
+        ${feeFlushesWhere}
+      `).all(...feeFlushesParams) as Array<Record<string, unknown>>);
 
     const existingBaseline = getGlobalStatsArchiveBaseline();
     const archivedVolumeDelta = betRowsToPrune.reduce(
@@ -3418,50 +4375,897 @@ export function pruneSeasonData(options: PruneSeasonDataOptions = {}): PruneSeas
 
     const delActivity = maxEpoch === undefined
       ? db.prepare(`DELETE FROM ${SCOPED_USER_ACTIVITY_TABLE} WHERE scope = ?`).run(CURRENT_STORAGE_SCOPE)
-      : db.prepare(`DELETE FROM ${SCOPED_USER_ACTIVITY_TABLE} WHERE scope = ? AND epoch IS NOT NULL AND epoch <= ?`).run(CURRENT_STORAGE_SCOPE, maxEpoch);
+      : minRetainedBlock !== null
+        ? db.prepare(`
+            DELETE FROM ${SCOPED_USER_ACTIVITY_TABLE}
+            WHERE scope = ? AND ((epoch IS NOT NULL AND epoch <= ?) OR (epoch IS NULL AND block_number < ?))
+          `).run(CURRENT_STORAGE_SCOPE, maxEpoch, minRetainedBlock)
+        : db.prepare(`DELETE FROM ${SCOPED_USER_ACTIVITY_TABLE} WHERE scope = ?`).run(CURRENT_STORAGE_SCOPE);
 
-    const delFlushes = feeFlushesWhere
-      ? db.prepare(`DELETE FROM ${SCOPED_PROTOCOL_FEE_FLUSHES_TABLE} ${feeFlushesWhere}`).run(...feeFlushesParams)
-      : { changes: 0 };
+    const delFlushes = db.prepare(`DELETE FROM ${SCOPED_PROTOCOL_FEE_FLUSHES_TABLE} ${feeFlushesWhere}`).run(...feeFlushesParams);
 
     const delIndexerEvents =
       maxEpoch === undefined
         ? db.prepare(`DELETE FROM ${SCOPED_INDEXER_EVENTS_TABLE} WHERE scope = ?`).run(CURRENT_STORAGE_SCOPE)
         : minRetainedBlock !== null
           ? db.prepare(`DELETE FROM ${SCOPED_INDEXER_EVENTS_TABLE} WHERE scope = ? AND block_number < ?`).run(CURRENT_STORAGE_SCOPE, minRetainedBlock)
-          : { changes: 0 };
+          : db.prepare(`DELETE FROM ${SCOPED_INDEXER_EVENTS_TABLE} WHERE scope = ?`).run(CURRENT_STORAGE_SCOPE);
+
+    if (maxEpoch === undefined) {
+      db.prepare(`DELETE FROM ${SCOPED_STANDING_ORDERS_TABLE} WHERE scope = ?`).run(CURRENT_STORAGE_SCOPE);
+    } else {
+      db.prepare(`
+        DELETE FROM ${SCOPED_STANDING_ORDERS_TABLE}
+        WHERE scope = ?
+          AND (
+            CASE
+              WHEN cancelled_from_epoch IS NOT NULL THEN MIN(end_epoch, cancelled_from_epoch - 1)
+              ELSE end_epoch
+            END
+          ) <= ?
+      `).run(CURRENT_STORAGE_SCOPE, maxEpoch);
+      db.prepare(`
+        UPDATE ${SCOPED_STANDING_ORDERS_TABLE}
+        SET start_epoch = ?
+        WHERE scope = ? AND start_epoch <= ?
+      `).run(maxEpoch + 1, CURRENT_STORAGE_SCOPE, maxEpoch);
+      const prevPrunedThrough = getMetaNumber(PRUNED_THROUGH_EPOCH_META_KEY) ?? 0;
+      const nextPrunedThrough = Math.max(prevPrunedThrough, maxEpoch);
+      setMetaValue(PRUNED_THROUGH_EPOCH_META_KEY, String(nextPrunedThrough));
+    }
 
     const rawHistory = getMetaJson<unknown>(SEASON_MERKLE_HISTORY_META_KEY);
     const rawLatest = getMetaJson<unknown>(SEASON_MERKLE_META_KEY);
+    const prevHistoryRaw = getMetaValue(SEASON_MERKLE_HISTORY_META_KEY);
+    const prevLatestRaw = getMetaValue(SEASON_MERKLE_META_KEY);
     const combinedMerkle = [
       ...(Array.isArray(rawHistory) ? rawHistory : []),
       ...(rawLatest ? [rawLatest] : []),
     ];
     const retainedMerkle = pruneSeasonMerkleHistory(combinedMerkle, now, merkleRetentionMs);
     setMetaJson(SEASON_MERKLE_HISTORY_META_KEY, retainedMerkle);
+    let deletedLatestMerkle = false;
     if (retainedMerkle.length > 0) {
       setMetaJson(SEASON_MERKLE_META_KEY, retainedMerkle[0]);
     } else {
-      db.prepare("DELETE FROM meta WHERE key = ?").run(scopeMetaKey(SEASON_MERKLE_META_KEY));
+      deletedLatestMerkle = didStatementChangeRow(
+        db.prepare("DELETE FROM meta WHERE key = ?").run(scopeMetaKey(SEASON_MERKLE_META_KEY)),
+      );
     }
 
+    resetLeaderboardEpochIndexCache();
     const preservedGlobalStats = rebuildGlobalStatsAggregateInTransaction();
     rebuildLeaderboardReadModelInTransaction();
-    bumpPublicReadModelRevision();
 
     const getChangesCount = (result: unknown) =>
       Number((result as { changes?: number | bigint } | null)?.changes ?? 0);
 
+    const prunedEpochs = getChangesCount(delEpochs);
+    const prunedBets = getChangesCount(delBets);
+    const prunedJackpots = getChangesCount(delJackpots);
+    const prunedRewardClaims = getChangesCount(delClaims);
+    const prunedUserActivity = getChangesCount(delActivity);
+    const prunedFeeFlushes = getChangesCount(delFlushes);
+    const prunedIndexerEvents = getChangesCount(delIndexerEvents);
+    const merkleChanged =
+      deletedLatestMerkle ||
+      getMetaValue(SEASON_MERKLE_HISTORY_META_KEY) !== prevHistoryRaw ||
+      getMetaValue(SEASON_MERKLE_META_KEY) !== prevLatestRaw;
+    if (
+      prunedEpochs > 0 ||
+      prunedBets > 0 ||
+      prunedJackpots > 0 ||
+      prunedRewardClaims > 0 ||
+      prunedFeeFlushes > 0 ||
+      merkleChanged
+    ) {
+      bumpSeasonXpDataRevision();
+      bumpPublicReadModelRevision();
+    }
+
     return {
-      prunedEpochs: getChangesCount(delEpochs),
-      prunedBets: getChangesCount(delBets),
-      prunedJackpots: getChangesCount(delJackpots),
-      prunedRewardClaims: getChangesCount(delClaims),
-      prunedUserActivity: getChangesCount(delActivity),
-      prunedFeeFlushes: getChangesCount(delFlushes),
-      prunedIndexerEvents: getChangesCount(delIndexerEvents),
+      prunedEpochs,
+      prunedBets,
+      prunedJackpots,
+      prunedRewardClaims,
+      prunedUserActivity,
+      prunedFeeFlushes,
+      prunedIndexerEvents,
       retainedMerkleSnapshots: retainedMerkle.length,
       preservedGlobalStats,
     };
   }, "prune_season_data");
+}
+
+export interface StandingOrderPlacementInput {
+  id: string;
+  user: string;
+  startEpoch: string;
+  endEpoch: string;
+  tileMask: number;
+  tileIds: number[];
+  amounts: string[];
+  costPerEpoch: string;
+  costPerEpochNum: number;
+  totalCost: string;
+  txHash: string;
+  logIndex: string;
+  blockNumber: string;
+}
+
+export interface StandingOrderCancellationInput {
+  user: string;
+  cancelledFromEpoch: string;
+  blockNumber: string;
+  logIndex?: string;
+}
+
+export interface StandingOrderSettlementInput {
+  user: string;
+  toEpoch: string;
+  blockNumber: string;
+}
+
+export interface StandingOrderStorageRecord {
+  id: string;
+  user: string;
+  startEpoch: number;
+  endEpoch: number;
+  cancelledFromEpoch: number | null;
+  cancelledBlockNumber: number | null;
+  settledThroughEpoch: number | null;
+  settledBlockNumber: number | null;
+  tileMask: number;
+  tileIds: number[];
+  amounts: string[];
+  costPerEpoch: string;
+  costPerEpochNum: number;
+  totalCost: string;
+  txHash: string;
+  logIndex: number;
+  blockNumber: number;
+}
+
+type StoredStandingOrderRow = {
+  id: string;
+  user: string;
+  startEpoch: number;
+  endEpoch: number;
+  cancelledFromEpoch: number | null;
+  settledThroughEpoch: number | null;
+  tileIdsJson: string;
+  amountsJson: string;
+  costPerEpoch: string;
+  costPerEpochNum: number;
+  txHash: string;
+  logIndex: number;
+  blockNumber: number;
+};
+
+function mapStandingOrderStorageRecord(row: Record<string, unknown>): StandingOrderStorageRecord {
+  return {
+    id: String(row.id ?? ""),
+    user: String(row.user ?? ""),
+    startEpoch: Number(row.start_epoch ?? 0),
+    endEpoch: Number(row.end_epoch ?? 0),
+    cancelledFromEpoch: row.cancelled_from_epoch == null ? null : Number(row.cancelled_from_epoch),
+    cancelledBlockNumber: row.cancelled_block_number == null ? null : Number(row.cancelled_block_number),
+    settledThroughEpoch: row.settled_through_epoch == null ? null : Number(row.settled_through_epoch),
+    settledBlockNumber: row.settled_block_number == null ? null : Number(row.settled_block_number),
+    tileMask: Number(row.tile_mask ?? 0),
+    tileIds: parseJsonArray<number>(row.tile_ids_json),
+    amounts: parseJsonArray<string>(row.amounts_json),
+    costPerEpoch: String(row.cost_per_epoch ?? "0"),
+    costPerEpochNum: Number(row.cost_per_epoch_num ?? 0),
+    totalCost: String(row.total_cost ?? "0"),
+    txHash: String(row.tx_hash ?? ""),
+    logIndex: Number(row.log_index ?? 0),
+    blockNumber: Number(row.block_number ?? 0),
+  };
+}
+
+function syncStandingOrderBetsInTransaction(options?: { deferModelSync?: boolean }) {
+  const readiness = ensureGlobalStatsAggregateReadyInTransaction();
+  const leaderboardReadiness = ensureLeaderboardReadModelReadyInTransaction();
+
+  const orderRows = db.prepare(`
+    SELECT id, user, start_epoch, end_epoch, cancelled_from_epoch, settled_through_epoch,
+           tile_ids_json, amounts_json, cost_per_epoch, cost_per_epoch_num,
+           tx_hash, log_index, block_number
+    FROM ${SCOPED_STANDING_ORDERS_TABLE}
+    WHERE scope = ?
+    ORDER BY block_number ASC, log_index ASC
+  `).all(CURRENT_STORAGE_SCOPE) as Array<Record<string, unknown>>;
+
+  if (orderRows.length === 0) {
+    if (!options?.deferModelSync && (readiness.needsRevisionBump || leaderboardReadiness.needsRevisionBump)) {
+      bumpPublicReadModelRevision();
+    }
+    return;
+  }
+
+  const orders: StoredStandingOrderRow[] = [];
+  const orderByCoordKey = new Map<string, StoredStandingOrderRow>();
+  const distinctUsers = new Set<string>();
+  let minStartEpoch = Number.MAX_SAFE_INTEGER;
+  let maxEndEpoch = 0;
+
+  for (const row of orderRows) {
+    const user = normalizeWallet(String(row.user ?? ""));
+    const startEpoch = Number(row.start_epoch ?? 0);
+    const endEpoch = Number(row.end_epoch ?? 0);
+    const txHash = String(row.tx_hash ?? "").toLowerCase().trim();
+    const logIndex = Number(row.log_index ?? -1);
+    const blockNumber = Number(row.block_number ?? 0);
+    if (!user || !isSafePositiveInteger(startEpoch) || !isSafePositiveInteger(endEpoch) ||
+      endEpoch < startEpoch || !/^0x[0-9a-f]{64}$/.test(txHash) ||
+      !Number.isSafeInteger(logIndex) || logIndex < 0 || !isSafePositiveInteger(blockNumber)) {
+      continue;
+    }
+    const order: StoredStandingOrderRow = {
+      id: String(row.id ?? ""),
+      user,
+      startEpoch,
+      endEpoch,
+      cancelledFromEpoch: row.cancelled_from_epoch == null ? null : Number(row.cancelled_from_epoch),
+      settledThroughEpoch: row.settled_through_epoch == null ? null : Number(row.settled_through_epoch),
+      tileIdsJson: String(row.tile_ids_json ?? "[]"),
+      amountsJson: String(row.amounts_json ?? "[]"),
+      costPerEpoch: String(row.cost_per_epoch ?? "0"),
+      costPerEpochNum: Number(row.cost_per_epoch_num ?? 0),
+      txHash,
+      logIndex,
+      blockNumber,
+    };
+    orders.push(order);
+    orderByCoordKey.set(`${txHash}_${logIndex}`, order);
+    distinctUsers.add(user);
+    if (startEpoch < minStartEpoch) minStartEpoch = startEpoch;
+    if (endEpoch > maxEndEpoch) maxEndEpoch = endEpoch;
+  }
+
+  if (orders.length === 0) {
+    if (!options?.deferModelSync && (readiness.needsRevisionBump || leaderboardReadiness.needsRevisionBump)) {
+      bumpPublicReadModelRevision();
+    }
+    return;
+  }
+
+  const rawCurrentEpoch = getMetaNumber("currentEpoch");
+  const currentEpoch = rawCurrentEpoch !== null && isSafePositiveInteger(rawCurrentEpoch) ? rawCurrentEpoch : 0;
+  const rawPrunedThrough = getMetaNumber(PRUNED_THROUGH_EPOCH_META_KEY);
+  const prunedThrough = rawPrunedThrough !== null && isSafePositiveInteger(rawPrunedThrough) ? rawPrunedThrough : 0;
+
+  const epochMap = new Map<number, { totalPool: string; resolvedBlock: number | null }>();
+  const epochRows = db.prepare(`
+    SELECT epoch, total_pool, resolved_block
+    FROM ${SCOPED_EPOCHS_TABLE}
+    WHERE scope = ? AND epoch >= ? AND epoch <= ?
+  `).all(CURRENT_STORAGE_SCOPE, minStartEpoch, maxEndEpoch) as Array<Record<string, unknown>>;
+  for (const row of epochRows) {
+    const ep = Number(row.epoch ?? 0);
+    if (!isSafePositiveInteger(ep)) continue;
+    const rb = row.resolved_block == null ? null : Number(row.resolved_block);
+    epochMap.set(ep, {
+      totalPool: String(row.total_pool ?? "0"),
+      resolvedBlock: rb !== null && isSafePositiveInteger(rb) ? rb : null,
+    });
+  }
+
+  type ExistingBetRow = {
+    id: string;
+    user: string;
+    epoch: number;
+    tileIdsJson: string;
+    amountsJson: string;
+    totalAmount: string;
+    totalAmountNum: number;
+    txHash: string;
+    blockNumber: number;
+  };
+  const existingMaterialized = new Map<string, ExistingBetRow>();
+  const userList = [...distinctUsers];
+  const userChunkSize = 400;
+  for (let offset = 0; offset < userList.length; offset += userChunkSize) {
+    const slice = userList.slice(offset, offset + userChunkSize);
+    const placeholders = slice.map(() => "?").join(", ");
+    const betRows = db.prepare(`
+      SELECT id, user, epoch, tile_ids_json, amounts_json, total_amount, total_amount_num, tx_hash, block_number
+      FROM ${SCOPED_BETS_TABLE}
+      WHERE scope = ? AND user IN (${placeholders})
+    `).all(CURRENT_STORAGE_SCOPE, ...slice) as Array<Record<string, unknown>>;
+    for (const row of betRows) {
+      const id = String(row.id ?? "");
+      const match = /^([1-9]\d*)_(0x[0-9a-f]{64}_\d+)$/.exec(id);
+      if (!match) continue;
+      const ownerOrder = orderByCoordKey.get(match[2]);
+      const rowUser = normalizeWallet(String(row.user ?? ""));
+      if (!ownerOrder || ownerOrder.user !== rowUser) continue;
+      existingMaterialized.set(id, {
+        id,
+        user: rowUser,
+        epoch: Number(row.epoch ?? 0),
+        tileIdsJson: String(row.tile_ids_json ?? "[]"),
+        amountsJson: String(row.amounts_json ?? "[]"),
+        totalAmount: String(row.total_amount ?? "0"),
+        totalAmountNum: Number(row.total_amount_num ?? 0),
+        txHash: String(row.tx_hash ?? "").toLowerCase(),
+        blockNumber: Number(row.block_number ?? 0),
+      });
+    }
+  }
+
+  type DesiredBetRow = {
+    id: string;
+    user: string;
+    epoch: number;
+    tileIdsJson: string;
+    amountsJson: string;
+    totalAmount: string;
+    totalAmountNum: number;
+    txHash: string;
+    blockNumber: number;
+  };
+  const desiredRows = new Map<string, DesiredBetRow>();
+  for (const order of orders) {
+    const minEpoch = Math.max(order.startEpoch, prunedThrough + 1);
+    const effectiveEnd = order.cancelledFromEpoch !== null
+      ? Math.min(order.endEpoch, order.cancelledFromEpoch - 1)
+      : order.endEpoch;
+    if (effectiveEnd < minEpoch) continue;
+
+    for (let epoch = minEpoch; epoch <= effectiveEnd; epoch += 1) {
+      const epochRow = epochMap.get(epoch);
+      let blockNumber: number;
+      if (epochRow) {
+        if (parseAmountWei(epochRow.totalPool) <= 0n) continue;
+        blockNumber = epochRow.resolvedBlock ?? order.blockNumber;
+      } else {
+        if (!(currentEpoch > 0 && epoch <= currentEpoch)) continue;
+        blockNumber = order.blockNumber;
+      }
+      const id = `${epoch}_${order.txHash}_${order.logIndex}`;
+      desiredRows.set(id, {
+        id,
+        user: order.user,
+        epoch,
+        tileIdsJson: order.tileIdsJson,
+        amountsJson: order.amountsJson,
+        totalAmount: order.costPerEpoch,
+        totalAmountNum: order.costPerEpochNum,
+        txHash: order.txHash,
+        blockNumber,
+      });
+    }
+  }
+
+  const deleteBetStmt = db.prepare(`DELETE FROM ${SCOPED_BETS_TABLE} WHERE scope = ? AND id = ?`);
+  const deleteActivityStmt = db.prepare(`
+    DELETE FROM ${SCOPED_USER_ACTIVITY_TABLE}
+    WHERE scope = ? AND event_id = ? AND activity_type = 'bet'
+  `);
+  const upsertBetStmt = db.prepare(`
+    INSERT INTO ${SCOPED_BETS_TABLE}(
+      scope, id, user, epoch, tile_ids_json, amounts_json,
+      total_amount, total_amount_num, tx_hash, block_number
+    )
+    VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(scope, id) DO UPDATE SET
+      user = excluded.user,
+      epoch = excluded.epoch,
+      tile_ids_json = excluded.tile_ids_json,
+      amounts_json = excluded.amounts_json,
+      total_amount = excluded.total_amount,
+      total_amount_num = excluded.total_amount_num,
+      tx_hash = excluded.tx_hash,
+      block_number = excluded.block_number
+  `);
+  const upsertActivityStmt = db.prepare(`
+    INSERT INTO ${SCOPED_USER_ACTIVITY_TABLE}(
+      scope, event_id, user, activity_type, epoch, amount, amount_num, tx_hash, block_number
+    )
+    VALUES(?, ?, ?, 'bet', ?, ?, ?, ?, ?)
+    ON CONFLICT(scope, event_id) DO UPDATE SET
+      user = excluded.user,
+      activity_type = 'bet',
+      epoch = excluded.epoch,
+      amount = excluded.amount,
+      amount_num = excluded.amount_num,
+      tx_hash = excluded.tx_hash,
+      block_number = excluded.block_number
+  `);
+
+  let changed = false;
+  let volumeWeiDelta = 0n;
+
+  for (const [id, prev] of existingMaterialized) {
+    if (desiredRows.has(id)) continue;
+    if (didStatementChangeRow(deleteBetStmt.run(CURRENT_STORAGE_SCOPE, id))) {
+      changed = true;
+      volumeWeiDelta -= parseGlobalStatsAmountWei(prev.totalAmount);
+      if (isSafePositiveInteger(prev.epoch)) {
+        markLeaderboardEpochDirtyInTransaction(prev.epoch);
+      }
+    }
+    deleteActivityStmt.run(CURRENT_STORAGE_SCOPE, id);
+  }
+
+  for (const [id, next] of desiredRows) {
+    const prev = existingMaterialized.get(id);
+    const isUnchanged = prev !== undefined &&
+      prev.user === next.user &&
+      prev.epoch === next.epoch &&
+      prev.tileIdsJson === next.tileIdsJson &&
+      prev.amountsJson === next.amountsJson &&
+      prev.totalAmount === next.totalAmount &&
+      prev.totalAmountNum === next.totalAmountNum &&
+      prev.txHash === next.txHash &&
+      prev.blockNumber === next.blockNumber;
+    if (isUnchanged) continue;
+
+    const betChanged = didStatementChangeRow(upsertBetStmt.run(
+      CURRENT_STORAGE_SCOPE,
+      next.id,
+      next.user,
+      next.epoch,
+      next.tileIdsJson,
+      next.amountsJson,
+      next.totalAmount,
+      next.totalAmountNum,
+      next.txHash,
+      next.blockNumber,
+    ));
+    upsertActivityStmt.run(
+      CURRENT_STORAGE_SCOPE,
+      next.id,
+      next.user,
+      next.epoch,
+      next.totalAmount,
+      next.totalAmountNum,
+      next.txHash,
+      next.blockNumber,
+    );
+    if (betChanged) {
+      changed = true;
+      volumeWeiDelta += parseGlobalStatsAmountWei(next.totalAmount) -
+        parseGlobalStatsAmountWei(prev?.totalAmount);
+      markLeaderboardEpochDirtyInTransaction(next.epoch);
+    }
+  }
+
+  if (options?.deferModelSync) return;
+
+  const aggregateChanged = finalizeGlobalStatsAggregateAfterRawMutationInTransaction(
+    { volumeWei: volumeWeiDelta },
+    changed,
+  );
+  const leaderboardChanged = finalizeLeaderboardReadModelAfterRawMutationInTransaction(changed);
+  if (changed) {
+    bumpSeasonXpDataRevision();
+  }
+  if (
+    aggregateChanged ||
+    leaderboardChanged ||
+    readiness.needsRevisionBump ||
+    leaderboardReadiness.needsRevisionBump
+  ) {
+    bumpPublicReadModelRevision();
+  }
+}
+
+export function applyStandingOrderStorageUpdates(input: {
+  placements?: StandingOrderPlacementInput[];
+  cancellations?: StandingOrderCancellationInput[];
+  settlements?: StandingOrderSettlementInput[];
+}) {
+  const placements = input.placements ?? [];
+  const cancellations = input.cancellations ?? [];
+  const settlements = input.settlements ?? [];
+  if (placements.length === 0 && cancellations.length === 0 && settlements.length === 0) return;
+
+  const upsertPlacementStmt = db.prepare(`
+    INSERT INTO ${SCOPED_STANDING_ORDERS_TABLE}(
+      scope, id, user, start_epoch, end_epoch, tile_mask, tile_ids_json, amounts_json,
+      cost_per_epoch, cost_per_epoch_num, total_cost, tx_hash, log_index, block_number
+    )
+    VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(scope, id) DO UPDATE SET
+      user = excluded.user,
+      start_epoch = MAX(${SCOPED_STANDING_ORDERS_TABLE}.start_epoch, excluded.start_epoch),
+      end_epoch = excluded.end_epoch,
+      tile_mask = excluded.tile_mask,
+      tile_ids_json = excluded.tile_ids_json,
+      amounts_json = excluded.amounts_json,
+      cost_per_epoch = excluded.cost_per_epoch,
+      cost_per_epoch_num = excluded.cost_per_epoch_num,
+      total_cost = excluded.total_cost,
+      tx_hash = excluded.tx_hash,
+      log_index = excluded.log_index,
+      block_number = excluded.block_number
+    WHERE excluded.block_number >= ${SCOPED_STANDING_ORDERS_TABLE}.block_number
+  `);
+
+  const findTargetForCancelWithLogStmt = db.prepare(`
+    SELECT id
+    FROM ${SCOPED_STANDING_ORDERS_TABLE}
+    WHERE scope = ?
+      AND user = ?
+      AND start_epoch <= ?
+      AND end_epoch >= ?
+      AND (block_number < ? OR (block_number = ? AND log_index < ?))
+    ORDER BY block_number DESC, log_index DESC
+    LIMIT 1
+  `);
+  const findTargetForCancelStmt = db.prepare(`
+    SELECT id
+    FROM ${SCOPED_STANDING_ORDERS_TABLE}
+    WHERE scope = ?
+      AND user = ?
+      AND start_epoch <= ?
+      AND end_epoch >= ?
+      AND block_number <= ?
+    ORDER BY block_number DESC, log_index DESC
+    LIMIT 1
+  `);
+  const updateCancelStmt = db.prepare(`
+    UPDATE ${SCOPED_STANDING_ORDERS_TABLE}
+    SET cancelled_from_epoch = ?, cancelled_block_number = ?
+    WHERE scope = ?
+      AND id = ?
+      AND (cancelled_block_number IS NULL OR ? >= cancelled_block_number)
+  `);
+
+  const findTargetForSettleStmt = db.prepare(`
+    SELECT id
+    FROM ${SCOPED_STANDING_ORDERS_TABLE}
+    WHERE scope = ?
+      AND user = ?
+      AND start_epoch <= ?
+      AND end_epoch >= ?
+      AND block_number <= ?
+    ORDER BY block_number DESC, log_index DESC
+    LIMIT 1
+  `);
+  const updateSettleStmt = db.prepare(`
+    UPDATE ${SCOPED_STANDING_ORDERS_TABLE}
+    SET settled_through_epoch = MAX(COALESCE(settled_through_epoch, 0), ?),
+        settled_block_number = ?
+    WHERE scope = ?
+      AND id = ?
+      AND (settled_block_number IS NULL OR ? >= settled_block_number)
+  `);
+
+  runInTransaction(() => {
+    for (const row of placements) {
+      const id = row.id.trim().toLowerCase();
+      const txHash = row.txHash.trim().toLowerCase();
+      const logIndex = normalizeIndexerLogIndex(row.logIndex);
+      const startEpoch = parseSafePositiveIntegerString(row.startEpoch);
+      const endEpoch = parseSafePositiveIntegerString(row.endEpoch);
+      const blockNumber = parseSafePositiveIntegerString(row.blockNumber);
+      let user: string;
+      try {
+        user = getAddress(row.user.trim().replace(/^0X/, "0x")).toLowerCase();
+      } catch {
+        continue;
+      }
+      if (!id || !/^0x[0-9a-f]{64}$/.test(txHash) || logIndex === null ||
+        startEpoch === null || endEpoch === null || endEpoch < startEpoch ||
+        blockNumber === null || !Number.isSafeInteger(row.tileMask) || row.tileMask <= 0 ||
+        !Number.isFinite(row.costPerEpochNum)) {
+        continue;
+      }
+      upsertPlacementStmt.run(
+        CURRENT_STORAGE_SCOPE,
+        id,
+        user,
+        startEpoch,
+        endEpoch,
+        row.tileMask,
+        JSON.stringify(row.tileIds),
+        JSON.stringify(row.amounts),
+        row.costPerEpoch,
+        row.costPerEpochNum,
+        row.totalCost,
+        txHash,
+        Number(logIndex),
+        blockNumber,
+      );
+    }
+
+    for (const cancel of cancellations) {
+      const cancelledFromEpoch = parseSafePositiveIntegerString(cancel.cancelledFromEpoch);
+      const blockNumber = parseSafePositiveIntegerString(cancel.blockNumber);
+      const cancelLogIndex = cancel.logIndex === undefined ? null : normalizeIndexerLogIndex(cancel.logIndex);
+      let user: string;
+      try {
+        user = getAddress(cancel.user.trim().replace(/^0X/, "0x")).toLowerCase();
+      } catch {
+        continue;
+      }
+      if (cancelledFromEpoch === null || blockNumber === null) continue;
+      const target = (
+        cancelLogIndex !== null
+          ? findTargetForCancelWithLogStmt.get(
+              CURRENT_STORAGE_SCOPE,
+              user,
+              cancelledFromEpoch,
+              cancelledFromEpoch,
+              blockNumber,
+              blockNumber,
+              Number(cancelLogIndex),
+            )
+          : findTargetForCancelStmt.get(
+              CURRENT_STORAGE_SCOPE,
+              user,
+              cancelledFromEpoch,
+              cancelledFromEpoch,
+              blockNumber,
+            )
+      ) as { id?: unknown } | undefined;
+      if (typeof target?.id !== "string" || !target.id) continue;
+      updateCancelStmt.run(
+        cancelledFromEpoch,
+        blockNumber,
+        CURRENT_STORAGE_SCOPE,
+        target.id,
+        blockNumber,
+      );
+    }
+
+    for (const settle of settlements) {
+      const toEpoch = parseSafePositiveIntegerString(settle.toEpoch);
+      const blockNumber = parseSafePositiveIntegerString(settle.blockNumber);
+      let user: string;
+      try {
+        user = getAddress(settle.user.trim().replace(/^0X/, "0x")).toLowerCase();
+      } catch {
+        continue;
+      }
+      if (toEpoch === null || blockNumber === null) continue;
+      const target = findTargetForSettleStmt.get(
+        CURRENT_STORAGE_SCOPE,
+        user,
+        toEpoch,
+        toEpoch,
+        blockNumber,
+      ) as { id?: unknown } | undefined;
+      if (typeof target?.id !== "string" || !target.id) continue;
+      updateSettleStmt.run(
+        toEpoch,
+        blockNumber,
+        CURRENT_STORAGE_SCOPE,
+        target.id,
+        blockNumber,
+      );
+    }
+
+    syncStandingOrderBetsInTransaction();
+  }, "standing_orders");
+}
+
+export function getStandingOrdersForUser(user: string): StandingOrderStorageRecord[] {
+  let normalizedUser: string;
+  try {
+    normalizedUser = getAddress(user.trim().replace(/^0X/, "0x")).toLowerCase();
+  } catch {
+    return [];
+  }
+  const rows = db.prepare(`
+    SELECT id, user, start_epoch, end_epoch, cancelled_from_epoch, cancelled_block_number,
+           settled_through_epoch, settled_block_number, tile_mask, tile_ids_json, amounts_json,
+           cost_per_epoch, cost_per_epoch_num, total_cost, tx_hash, log_index, block_number
+    FROM ${SCOPED_STANDING_ORDERS_TABLE}
+    WHERE scope = ? AND user = ?
+    ORDER BY block_number DESC, log_index DESC
+  `).all(CURRENT_STORAGE_SCOPE, normalizedUser) as Array<Record<string, unknown>>;
+  return rows.map(mapStandingOrderStorageRecord);
+}
+
+export function getActiveStandingOrdersForEpoch(epoch: number): StandingOrderStorageRecord[] {
+  if (!isSafePositiveInteger(epoch)) return [];
+  const rows = db.prepare(`
+    SELECT id, user, start_epoch, end_epoch, cancelled_from_epoch, cancelled_block_number,
+           settled_through_epoch, settled_block_number, tile_mask, tile_ids_json, amounts_json,
+           cost_per_epoch, cost_per_epoch_num, total_cost, tx_hash, log_index, block_number
+    FROM ${SCOPED_STANDING_ORDERS_TABLE}
+    WHERE scope = ?
+      AND start_epoch <= ?
+      AND end_epoch >= ?
+      AND (cancelled_from_epoch IS NULL OR cancelled_from_epoch > ?)
+    ORDER BY block_number ASC, log_index ASC
+  `).all(CURRENT_STORAGE_SCOPE, epoch, epoch, epoch) as Array<Record<string, unknown>>;
+  return rows.map(mapStandingOrderStorageRecord);
+}
+
+function getIndexerEventsList(
+  category: IndexerEventCategory,
+  user?: string,
+  limit = 100,
+): JsonMap[] {
+  const safeLimit = normalizePageLimit(limit, 100, 1_000);
+  let normalizedUser: string | null = null;
+  if (user !== undefined) {
+    try {
+      normalizedUser = getAddress(user.trim().replace(/^0X/, "0x")).toLowerCase();
+    } catch {
+      return [];
+    }
+  }
+  const rows = (normalizedUser === null
+    ? db.prepare(`
+        SELECT payload_json
+        FROM ${SCOPED_INDEXER_EVENTS_TABLE}
+        WHERE scope = ? AND category = ?
+        ORDER BY block_number DESC, id DESC
+        LIMIT ?
+      `).all(CURRENT_STORAGE_SCOPE, category, safeLimit)
+    : db.prepare(`
+        SELECT payload_json
+        FROM ${SCOPED_INDEXER_EVENTS_TABLE}
+        WHERE scope = ? AND category = ?
+        ORDER BY block_number DESC, id DESC
+      `).all(CURRENT_STORAGE_SCOPE, category)
+  ) as Array<Record<string, unknown>>;
+
+  const result: JsonMap[] = [];
+  for (const row of rows) {
+    try {
+      const parsed = JSON.parse(String(row.payload_json ?? "{}")) as JsonMap;
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) continue;
+      if (normalizedUser !== null) {
+        const eventUser = typeof parsed.user === "string" ? normalizeWallet(parsed.user) : "";
+        if (eventUser !== normalizedUser) continue;
+      }
+      result.push(parsed);
+      if (result.length >= safeLimit) break;
+    } catch {
+      console.warn("[storage] Invalid indexed event payload");
+    }
+  }
+  return result;
+}
+
+export function getVaultEvents(user?: string, limit = 100): JsonMap[] {
+  return getIndexerEventsList("vault_event", user, limit);
+}
+
+export function getSeasonRewardClaims(user?: string, limit = 100): JsonMap[] {
+  return getIndexerEventsList("season_claim", user, limit);
+}
+
+export function getReinvestEvents(user?: string, limit = 100): JsonMap[] {
+  return getIndexerEventsList("reinvest", user, limit);
+}
+
+export function getStoredEpochIdsUpTo(maxEpoch: number): number[] {
+  if (!isSafePositiveInteger(maxEpoch)) return [];
+  const rows = db.prepare(`
+    SELECT epoch
+    FROM ${SCOPED_EPOCHS_TABLE}
+    WHERE scope = ? AND epoch > 0 AND epoch <= ?
+    ORDER BY epoch ASC
+  `).all(CURRENT_STORAGE_SCOPE, maxEpoch) as Array<Record<string, unknown>>;
+  const ids: number[] = [];
+  for (const row of rows) {
+    const ep = Number(row.epoch);
+    if (isSafePositiveInteger(ep)) ids.push(ep);
+  }
+  return ids;
+}
+
+export function getJackpotSyncSummary(): {
+  latestDaily: { epoch: string; amount: string; blockNumber: string } | null;
+  latestWeekly: { epoch: string; amount: string; blockNumber: string } | null;
+  latestDailyEpochWithFlag: number | null;
+  latestWeeklyEpochWithFlag: number | null;
+  hasLatestDailyInDb: boolean;
+  hasLatestWeeklyInDb: boolean;
+  latestStoredJackpotBlock: string | null;
+  totalStored: number;
+} {
+  const latestDailyRow = db.prepare(`
+    SELECT epoch, amount, block_number
+    FROM ${SCOPED_JACKPOTS_TABLE}
+    WHERE scope = ? AND kind = 'daily'
+    ORDER BY epoch DESC, block_number DESC
+    LIMIT 1
+  `).get(CURRENT_STORAGE_SCOPE) as Record<string, unknown> | undefined;
+  const latestWeeklyRow = db.prepare(`
+    SELECT epoch, amount, block_number
+    FROM ${SCOPED_JACKPOTS_TABLE}
+    WHERE scope = ? AND kind = 'weekly'
+    ORDER BY epoch DESC, block_number DESC
+    LIMIT 1
+  `).get(CURRENT_STORAGE_SCOPE) as Record<string, unknown> | undefined;
+
+  const latestFlaggedDaily = db.prepare(`
+    SELECT epoch
+    FROM ${SCOPED_EPOCHS_TABLE}
+    WHERE scope = ? AND is_daily_jackpot = 1
+    ORDER BY epoch DESC
+    LIMIT 1
+  `).get(CURRENT_STORAGE_SCOPE) as Record<string, unknown> | undefined;
+  const latestFlaggedWeekly = db.prepare(`
+    SELECT epoch
+    FROM ${SCOPED_EPOCHS_TABLE}
+    WHERE scope = ? AND is_weekly_jackpot = 1
+    ORDER BY epoch DESC
+    LIMIT 1
+  `).get(CURRENT_STORAGE_SCOPE) as Record<string, unknown> | undefined;
+
+  const maxBlockRow = db.prepare(`
+    SELECT MAX(block_number) AS max_block, COUNT(*) AS cnt
+    FROM ${SCOPED_JACKPOTS_TABLE}
+    WHERE scope = ? AND block_number > 0
+  `).get(CURRENT_STORAGE_SCOPE) as Record<string, unknown> | undefined;
+  const totalCountRow = db.prepare(`
+    SELECT COUNT(*) AS cnt
+    FROM ${SCOPED_JACKPOTS_TABLE}
+    WHERE scope = ?
+  `).get(CURRENT_STORAGE_SCOPE) as Record<string, unknown> | undefined;
+
+  const latestDailyEpochWithFlag = latestFlaggedDaily
+    ? Number(latestFlaggedDaily.epoch)
+    : null;
+  const latestWeeklyEpochWithFlag = latestFlaggedWeekly
+    ? Number(latestFlaggedWeekly.epoch)
+    : null;
+
+  const dailyJackpotEpoch = latestDailyRow ? Number(latestDailyRow.epoch) : null;
+  const weeklyJackpotEpoch = latestWeeklyRow ? Number(latestWeeklyRow.epoch) : null;
+
+  const hasLatestDailyInDb =
+    latestDailyEpochWithFlag !== null && isSafePositiveInteger(latestDailyEpochWithFlag)
+      ? Boolean(
+          db.prepare(`
+            SELECT 1 FROM ${SCOPED_JACKPOTS_TABLE}
+            WHERE scope = ? AND kind = 'daily' AND epoch = ?
+            LIMIT 1
+          `).get(CURRENT_STORAGE_SCOPE, latestDailyEpochWithFlag),
+        )
+      : dailyJackpotEpoch === null || isSafePositiveInteger(dailyJackpotEpoch);
+
+  const hasLatestWeeklyInDb =
+    latestWeeklyEpochWithFlag !== null && isSafePositiveInteger(latestWeeklyEpochWithFlag)
+      ? Boolean(
+          db.prepare(`
+            SELECT 1 FROM ${SCOPED_JACKPOTS_TABLE}
+            WHERE scope = ? AND kind = 'weekly' AND epoch = ?
+            LIMIT 1
+          `).get(CURRENT_STORAGE_SCOPE, latestWeeklyEpochWithFlag),
+        )
+      : weeklyJackpotEpoch === null || isSafePositiveInteger(weeklyJackpotEpoch);
+
+  return {
+    latestDaily: latestDailyRow
+      ? {
+          epoch: String(latestDailyRow.epoch ?? "0"),
+          amount: String(latestDailyRow.amount ?? "0"),
+          blockNumber: String(latestDailyRow.block_number ?? "0"),
+        }
+      : null,
+    latestWeekly: latestWeeklyRow
+      ? {
+          epoch: String(latestWeeklyRow.epoch ?? "0"),
+          amount: String(latestWeeklyRow.amount ?? "0"),
+          blockNumber: String(latestWeeklyRow.block_number ?? "0"),
+        }
+      : null,
+    latestDailyEpochWithFlag:
+      latestDailyEpochWithFlag !== null && isSafePositiveInteger(latestDailyEpochWithFlag)
+        ? latestDailyEpochWithFlag
+        : null,
+    latestWeeklyEpochWithFlag:
+      latestWeeklyEpochWithFlag !== null && isSafePositiveInteger(latestWeeklyEpochWithFlag)
+        ? latestWeeklyEpochWithFlag
+        : null,
+    hasLatestDailyInDb,
+    hasLatestWeeklyInDb,
+    latestStoredJackpotBlock:
+      maxBlockRow && maxBlockRow.max_block != null && Number(maxBlockRow.max_block) > 0
+        ? String(maxBlockRow.max_block)
+        : null,
+    totalStored: Number(totalCountRow?.cnt ?? 0),
+  };
 }

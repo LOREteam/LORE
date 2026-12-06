@@ -504,6 +504,14 @@ export async function openChatDrawer(page, options) {
 export async function verifyChatProfileModal(page, timeoutMs) {
   const modalTimeoutMs = Math.min(timeoutMs, 6_000);
   const profileButton = page.getByRole("button", { name: "Profile" });
+  await page.waitForFunction(() => {
+    const profileBtn = document.querySelector('button[aria-label="Profile"]');
+    const closeBtn = document.querySelector('button[aria-label="Close chat panel"]');
+    if (!(profileBtn instanceof HTMLElement) || !(closeBtn instanceof HTMLElement)) return false;
+    const pr = profileBtn.getBoundingClientRect();
+    const cr = closeBtn.getBoundingClientRect();
+    return pr.width >= 44 && pr.height >= 44 && cr.width >= 44 && cr.height >= 44;
+  }, undefined, { timeout: modalTimeoutMs }).catch(() => {});
   const profileButtonBox = await profileButton.boundingBox();
   if (!profileButtonBox || profileButtonBox.width < 44 || profileButtonBox.height < 44) {
     throw new Error("chat profile touch target must be at least 44px");

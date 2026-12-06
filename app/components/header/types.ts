@@ -9,4 +9,6 @@ export interface JackpotDisplayInfo {
   lastWeeklyJackpotEpoch: string | null;
   lastDailyJackpotAmount: number;
   lastWeeklyJackpotAmount: number;
+  surgeActiveRounds?: number | null;
+  grandActiveRounds?: number | null;
 }

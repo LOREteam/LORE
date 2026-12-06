@@ -1,18 +1,29 @@
 "use client";
 
-import React, { useCallback, useMemo } from "react";
-import Image from "next/image";
+import React, { useCallback, useContext, useEffect, useMemo } from "react";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared-runtime";
+import { m } from "motion/react";
 import type { RewardScanVerificationState, TabId, UnclaimedWin } from "../lib/types";
-import { formatLineaWeiAmountDisplay } from "../lib/tokenAmountMath";
+import { formatCompactNumberString } from "../lib/compactNumber";
+import { formatLineaWeiAmountDisplay, parseNonNegativeLineaWei } from "../lib/tokenAmountMath";
 import { useGlobalStats } from "../hooks/useGlobalStats";
 import { searchingQuotes } from "../lib/loreTexts";
 import { LoreText } from "./LoreText";
 import { cn } from "../lib/cn";
 import { UiButton } from "./ui/UiButton";
-import { UiPanel } from "./ui/UiPanel";
 import { uiTokens } from "./ui/tokens";
 import { useDialogFocusTrap } from "../hooks/useDialogFocusTrap";
+import { useReducedMotion } from "../hooks/useReducedMotion";
 import { requestWalletLogin } from "../lib/walletLoginRequest";
+import { UI_ASSETS } from "../../config/uiAssets";
+import { RasterIcon, RasterLayer } from "./ui/RasterAsset";
+import { prefetchTabPanel } from "./PageTabPanels";
+import { SidebarLatticePulse } from "./SidebarLatticePulse";
+
+const SIDEBAR_LEGAL_LINK_CLASS =
+  "lore-stone-text inline-flex min-h-11 lg:min-h-7 items-center rounded px-2 text-xs font-semibold text-[#e6dac6] transition-colors hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300/80";
 
 interface HotTile {
   tileId: number;
@@ -27,6 +38,8 @@ interface SidebarProps {
   isPageVisible?: boolean;
   onTabChange: (tab: TabId) => void;
   hotTiles?: HotTile[];
+  selectedTiles?: readonly number[];
+  onSelectTile?: (tileId: number) => void;
   unclaimedWins: UnclaimedWin[];
   rewardScanState: RewardScanVerificationState;
   rewardsWalletCta: RewardsWalletCta;
@@ -43,15 +56,24 @@ interface SidebarProps {
   onMobileClose?: () => void;
 }
 
-const TILE_STYLES = [
-  "border-amber-500/30 bg-amber-500/10 text-amber-400",
-  "border-violet-500/20 bg-violet-500/6 text-violet-400",
-  "border-white/10 bg-white/2 text-gray-400",
-] as const;
-const HOT_TILE_PLACEHOLDERS: HotTile[] = Array.from({ length: 5 }, (_, index) => ({
-  tileId: index + 1,
-  wins: 0,
-}));
+function SidebarLegalRoutePrefetcher() {
+  const router = useRouter();
+
+  useEffect(() => {
+    const warmLegalRoutes = () => {
+      router.prefetch("/privacy");
+      router.prefetch("/terms");
+    };
+    if (typeof window !== "undefined" && "requestIdleCallback" in window) {
+      const idleId = window.requestIdleCallback(warmLegalRoutes, { timeout: 1500 });
+      return () => window.cancelIdleCallback(idleId);
+    }
+    const timer = globalThis.setTimeout(warmLegalRoutes, 250);
+    return () => globalThis.clearTimeout(timer);
+  }, [router]);
+
+  return null;
+}
 
 export const Sidebar = React.memo(function Sidebar({
   activeTab,
@@ -59,6 +81,8 @@ export const Sidebar = React.memo(function Sidebar({
   isPageVisible = true,
   onTabChange,
   hotTiles,
+  selectedTiles,
+  onSelectTile,
   unclaimedWins,
   rewardScanState,
   rewardsWalletCta,
@@ -72,17 +96,60 @@ export const Sidebar = React.memo(function Sidebar({
   mobileOpen = false,
   onMobileClose,
 }: SidebarProps) {
+  const hasAppRouter = useContext(AppRouterContext) !== null;
   const { stats, loading: statsLoading, status: statsStatus } = useGlobalStats(currentEpoch, isPageVisible);
-  const renderedHotTiles = useMemo(
-    () => (hotTiles && hotTiles.length > 0 ? hotTiles : HOT_TILE_PLACEHOLDERS),
+  const { reducedMotion } = useReducedMotion();
+  const activeHotTiles = useMemo(
+    () => (hotTiles ?? []).filter((tile) => tile.wins > 0).slice(0, 5),
     [hotTiles],
   );
-  const hotTilesReady = Boolean(hotTiles && hotTiles.length > 0);
+  const hotTilesReady = activeHotTiles.length > 0;
+  const selectedTileSet = useMemo(() => new Set(selectedTiles ?? []), [selectedTiles]);
+
+  const totalVolumeFormatted = useMemo(
+    () => (stats ? formatCompactNumberString(stats.totalVolume) : null),
+    [stats],
+  );
+  const resolvedEpochsFormatted = useMemo(
+    () => (stats ? formatCompactNumberString(stats.resolvedEpochs.toLocaleString("en-US")) : null),
+    [stats],
+  );
+
+  const claimableCount = rewardsWalletCta === "ready" ? unclaimedWins.length : 0;
+  const totalClaimableWei = useMemo(
+    () =>
+      rewardsWalletCta === "ready"
+        ? unclaimedWins.reduce((sum, win) => sum + parseNonNegativeLineaWei(win.amountWei), 0n)
+        : 0n,
+    [rewardsWalletCta, unclaimedWins],
+  );
+  const totalClaimableFormatted = useMemo(
+    () => formatCompactNumberString(formatLineaWeiAmountDisplay(totalClaimableWei, 2)),
+    [totalClaimableWei],
+  );
+  const hasClaimableRewards = claimableCount > 0;
+
   const claimAllLabel = isClaiming ? "Reward claim is already pending" : `Claim all ${unclaimedWins.length} rewards`;
+  const claimAllTitle =
+    !isClaiming && totalClaimableFormatted.isCompact
+      ? `${claimAllLabel} (${totalClaimableFormatted.full} LINEA)`
+      : claimAllLabel;
   const rewardsWalletMessage = getSidebarRewardsWalletMessage(rewardsWalletCta);
   const canConfirmEmptyRewards = rewardScanState.status === "verified" && !rewardScanState.incomplete;
   const rewardStatus = getRewardScanStatus(rewardScanState, isScanning, unclaimedWins.length > 0);
+  const showRewardRetry = !(rewardScanState.status === "verified" && !rewardScanState.incomplete && !isScanning);
   const retryLabel = isScanning ? "Reward scan is already running" : "Retry reward scan";
+
+  const handleHotTileClick = useCallback(
+    (tileId: number) => {
+      if (activeTab !== "hub") {
+        onTabChange("hub");
+      }
+      onSelectTile?.(tileId);
+      onMobileClose?.();
+    },
+    [activeTab, onMobileClose, onSelectTile, onTabChange],
+  );
 
   const handleMobileTabChange = useCallback(
     (tab: TabId) => {
@@ -92,27 +159,30 @@ export const Sidebar = React.memo(function Sidebar({
     [onTabChange, onMobileClose],
   );
 
-  const createTabHandler = useCallback(
-    (tab: TabId) => () => handleMobileTabChange(tab),
+  const { goHub, goAnalytics, goRewards, goLeaderboards, goWhitepaper, goFaq } = useMemo(
+    () => ({
+      goHub: () => handleMobileTabChange("hub"),
+      goAnalytics: () => handleMobileTabChange("analytics"),
+      goRewards: () => handleMobileTabChange("rewards"),
+      goLeaderboards: () => handleMobileTabChange("leaderboards"),
+      goWhitepaper: () => handleMobileTabChange("whitepaper"),
+      goFaq: () => handleMobileTabChange("faq"),
+    }),
     [handleMobileTabChange],
   );
-  const goHub = createTabHandler("hub");
-  const goAnalytics = createTabHandler("analytics");
-  const goRewards = createTabHandler("rewards");
-  const goLeaderboards = createTabHandler("leaderboards");
-  const goWhitepaper = createTabHandler("whitepaper");
-  const goFaq = createTabHandler("faq");
   const dialogRef = useDialogFocusTrap<HTMLElement>(mobileOpen, onMobileClose);
 
   return (
     <>
+      {hasAppRouter && <SidebarLegalRoutePrefetcher />}
+
       {/* Mobile backdrop */}
       {mobileOpen && (
         <button
           type="button"
           tabIndex={-1}
           aria-hidden="true"
-          className="fixed inset-0 z-[270] bg-black/60 backdrop-blur-sm lg:hidden animate-fade-in"
+          className="fixed inset-0 z-[270] bg-black/65 backdrop-blur-sm lg:hidden animate-fade-in"
           onClick={onMobileClose}
         />
       )}
@@ -125,271 +195,445 @@ export const Sidebar = React.memo(function Sidebar({
         aria-label={mobileOpen ? undefined : "LORE navigation"}
         tabIndex={mobileOpen ? -1 : undefined}
         className={cn(
-          "fixed inset-y-0 left-0 z-[280] h-screen w-[calc(14rem+1cm)] flex-col overflow-hidden border-r border-violet-500/15 bg-[#0a0a18]/95 backdrop-blur-md transition-transform duration-300 lg:relative lg:z-auto lg:translate-x-0 lg:flex animate-slide-in-left",
+          "fixed inset-y-0 left-0 z-[280] h-dvh w-[19.75rem] lg:w-[20.25rem] xl:w-[21.25rem] shrink-0 flex-col overflow-y-auto overflow-x-hidden no-scrollbar bg-[#141619] transition-transform duration-200 lg:relative lg:z-[30] lg:translate-x-0 lg:flex lg:bg-transparent lg:px-2 lg:py-1 animate-slide-in-left lg:animate-none",
           mobileOpen ? "flex translate-x-0" : "hidden lg:flex -translate-x-full lg:translate-x-0",
         )}
       >
-      <h2 id="lore-sidebar-title" className="sr-only">LORE navigation menu</h2>
-      <div className="pointer-events-none absolute inset-0 overflow-hidden" aria-hidden>
-        <div className="absolute left-[-22%] top-[-10%] h-52 w-52 rounded-full bg-violet-600/10 blur-3xl" />
-        <div className="absolute bottom-[-12%] right-[-18%] h-48 w-48 rounded-full bg-sky-500/8 blur-3xl" />
-        <div className="absolute left-[58%] top-[36%] h-32 w-32 rounded-full bg-fuchsia-500/6 blur-3xl" />
-      </div>
+        <h2 id="lore-sidebar-title" className="sr-only">
+          LORE navigation menu
+        </h2>
 
-      <div className="relative z-10 flex min-h-0 flex-1 flex-col">
-        <div className="flex items-center gap-2 px-4 pb-1 pt-2">
-          <div className="relative group">
-            <div className="h-10 w-10 animate-crystal" style={{ transformStyle: "preserve-3d" }}>
-              <Image
-                src="/icon.png"
+        <div className="relative flex min-h-0 flex-1 flex-col">
+          {/* Wide carved dark-grey stone & recessed dark-walnut shield frame docked seamlessly beneath Kael's LORE crest */}
+          <div className="pointer-events-none absolute inset-x-0 lg:-inset-x-1.5 top-[3.75rem] bottom-7 z-0 overflow-visible">
+            <RasterLayer
+              src={UI_ASSETS.sidebar.panelBg}
+              fit="fill"
+              className="drop-shadow-[0_14px_22px_rgba(0,0,0,0.82)]"
+            />
+          </div>
+
+          {/* KAEL & LORE Hero Crest — crowning the carved stone sidebar frame */}
+          <div className="relative z-20 flex items-center justify-center px-3 pt-0.5 pb-1">
+            <div className="flex w-full items-center justify-center drop-shadow-[0_10px_16px_rgba(0,0,0,0.82)]">
+              <RasterIcon
+                src={UI_ASSETS.sidebar.kaelHeader}
                 alt="LORE"
-                width={48}
-                height={48}
-                className="h-full w-full object-contain drop-shadow-[0_0_9px_rgba(139,92,246,0.28)]"
-              />
-            </div>
-            <div className="absolute inset-0 -z-10 rounded-full bg-violet-500/16 blur-lg" />
-          </div>
-
-          <div className="flex flex-1 flex-col items-center justify-center text-center">
-            <span className="text-[22px] font-black leading-tight tracking-[0.08em] animate-text-glow">
-              <span className="text-white">L</span>
-              <span className="text-violet-400">ORE</span>
-            </span>
-            <div className="mt-0.5 flex flex-col items-center">
-              <div className="flex w-full items-center justify-center gap-1.5">
-                <span className="h-px w-4 shrink-0 bg-linear-to-r from-violet-500/50 to-transparent" aria-hidden />
-                <span
-                  className="whitespace-nowrap text-gray-500 font-bold uppercase tracking-[0.16em]"
-                  style={{ fontSize: 9 }}
-                >
-                  MINE THE
-                </span>
-                <span className="h-px w-4 shrink-0 bg-linear-to-l from-violet-500/50 to-transparent" aria-hidden />
-              </div>
-              <span className="text-gray-500 font-bold uppercase tracking-[0.16em]" style={{ fontSize: 9 }}>
-                CHAIN
-              </span>
-            </div>
-          </div>
-          {mobileOpen && (
-            <button
-              type="button"
-              onClick={onMobileClose}
-              className="ml-auto flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-white/12 text-slate-200 transition hover:bg-white/8 focus-visible:ring-2 focus-visible:ring-violet-400 lg:hidden"
-              aria-label="Close sidebar menu"
-              title="Close menu"
-            >
-              <svg aria-hidden="true" className="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                <path d="m6 6 12 12M18 6 6 18" />
-              </svg>
-            </button>
-          )}
-        </div>
-
-        <div className="mx-3.5 h-px bg-linear-to-r from-transparent via-white/8 to-transparent" />
-
-        <nav aria-label="Main navigation" className="mt-1 space-y-0.5 px-3 pb-1.5 pt-1">
-          <NavItem
-            active={activeTab === "hub"}
-            onClick={goHub}
-            icon="M19 11H5m14 0a2 2 0 012 2v6a2 2 0 01-2 2H5a2 2 0 01-2-2v-6a2 2 0 012-2m14 0V9a2 2 0 00-2-2M5 11V9a2 2 0 012-2m0 0V5a2 2 0 012-2h6a2 2 0 012-2v2M7 7h10"
-            label="Mining Hub"
-            delay="0.1s"
-          />
-          <NavItem
-            active={activeTab === "analytics"}
-            onClick={goAnalytics}
-            icon="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z"
-            label="Analytics"
-            delay="0.15s"
-          />
-          <NavItem
-            active={activeTab === "rewards"}
-            onClick={goRewards}
-            icon="M11.48 3.499a.562.562 0 011.04 0l2.125 5.111a.563.563 0 00.475.345l5.518.442c.499.04.701.663.321.988l-4.204 3.602a.563.563 0 00-.182.557l1.285 5.385a.562.562 0 01-.84.61l-4.725-2.885a.563.563 0 00-.586 0L6.982 20.54a.562.562 0 01-.84-.61l1.285-5.386a.562.562 0 00-.182-.557l-4.204-3.602a.563.563 0 01.321-.988l5.518-.442a.563.563 0 00.475-.345L11.48 3.5z"
-            label="Rewards & XP"
-            delay="0.22s"
-          />
-          <NavItem
-            active={activeTab === "leaderboards"}
-            onClick={goLeaderboards}
-            icon="M16.5 18.75h-9m9 0a3 3 0 013 3h-15a3 3 0 013-3m9 0v-3.375c0-.621-.503-1.125-1.125-1.125h-.871M7.5 18.75v-3.375c0-.621.504-1.125 1.125-1.125h.872m5.007 0H9.497m5.007 0a7.454 7.454 0 01-.982-3.172M9.497 14.25a7.454 7.454 0 00.981-3.172M5.25 4.236c-.982.143-1.954.317-2.916.52A6.003 6.003 0 007.73 9.728M5.25 4.236V4.5c0 2.108.966 3.99 2.48 5.228M5.25 4.236V2.721C7.456 2.41 9.71 2.25 12 2.25c2.291 0 4.545.16 6.75.47v1.516M7.73 9.728a6.726 6.726 0 002.748 1.35m8.272-6.842V4.5c0 2.108-.966 3.99-2.48 5.228m2.48-5.492a46.32 46.32 0 012.916.52 6.003 6.003 0 01-5.395 4.972m0 0a6.726 6.726 0 01-2.749 1.35m0 0a6.772 6.772 0 01-3.044 0"
-            label="Leaderboards"
-            delay="0.25s"
-          />
-          <NavItem
-            active={activeTab === "whitepaper"}
-            onClick={goWhitepaper}
-            icon="M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5c1.747 0 3.332.477 4.5 1.253v13C19.832 18.477 18.247 18 16.5 18c-1.746 0-3.332.477-4.5 1.253"
-            label="White Paper"
-            delay="0.3s"
-          />
-          <NavItem
-            active={activeTab === "faq"}
-            onClick={goFaq}
-            icon="M9.879 7.519c1.171-1.025 3.071-1.025 4.242 0 1.172 1.025 1.172 2.687 0 3.712-.203.179-.43.326-.67.442-.745.361-1.45.999-1.45 1.827v.75M21 12a9 9 0 11-18 0 9 9 0 0118 0zm-9 5.25h.008v.008H12v-.008z"
-            label="FAQ"
-            delay="0.35s"
-          />
-        </nav>
-
-        <div className="secondary-info-zone no-scrollbar mx-4 mt-1 flex min-h-0 flex-1 flex-col gap-1.5 overflow-y-auto animate-fade-in" style={{ animationDelay: "0.6s" }}>
-          <div className="h-px shrink-0 bg-linear-to-r from-transparent via-white/6 to-transparent" />
-          <p className="px-1 pt-0.5 text-slate-500 font-bold uppercase tracking-[0.14em]" style={{ fontSize: "10px" }}>
-            Protocol Stats
-          </p>
-
-          <UiPanel
-            tone="subtle"
-            padding="sm"
-            className="shrink-0 space-y-2 border-violet-500/10 bg-linear-to-br from-violet-500/6 to-cyan-500/4"
-          >
-            <StatRow
-              icon="M12 8c-1.657 0-3 .895-3 2s1.343 2 3 2 3 .895 3 2-1.343 2-3 2m0-8c1.11 0 2.08.402 2.599 1M12 8V7m0 1v8m0 0v1m0-1c-1.11 0-2.08-.402-2.599-1M21 12a9 9 0 11-18 0 9 9 0 0118 0z"
-              label="Total Volume"
-              value={stats ? `${stats.totalVolume} LINEA` : statsStatus === "error" ? "Unavailable" : undefined}
-              loading={statsLoading && !stats}
-            />
-            <div className="h-px bg-white/4" />
-            <StatRow
-              icon="M9 12.75L11.25 15 15 9.75M21 12a9 9 0 11-18 0 9 9 0 0118 0z"
-              label="Resolved Rounds"
-              value={stats ? stats.resolvedEpochs.toLocaleString() : statsStatus === "error" ? "Unavailable" : undefined}
-              loading={statsLoading && !stats}
-              accent="violet"
-            />
-            {statsStatus === "stale" && (
-              <p role="status" aria-live="polite" className="text-[10px] font-medium leading-snug text-amber-300">
-                Showing last known protocol totals.
-              </p>
-            )}
-          </UiPanel>
-
-          <p className="px-1 pt-0.5 text-slate-500 font-bold uppercase tracking-[0.14em]" style={{ fontSize: "10px" }}>
-            Hot Tiles
-          </p>
-          <UiPanel
-            tone="subtle"
-            padding="sm"
-            className="shrink-0 border-violet-500/10 bg-linear-to-br from-violet-500/6 to-cyan-500/4"
-          >
-            <div className="flex min-w-0 gap-1">
-              {renderedHotTiles.map((tile, index) => {
-                const isPlaceholder = tile.wins <= 0;
-                return (
-                  <div
-                    key={isPlaceholder ? `placeholder-${index}` : tile.tileId}
-                    className={cn(
-                      "flex aspect-square min-w-0 flex-1 flex-col items-center justify-center rounded border text-center font-bold leading-tight transition-all duration-500 ease-out",
-                      isPlaceholder
-                        ? "border-white/10 bg-white/2 text-gray-400"
-                        : TILE_STYLES[Math.min(index, TILE_STYLES.length - 1)],
-                    )}
-                    style={{ fontSize: 11 }}
-                  >
-                    <span>#{tile.tileId}</span>
-                    <span className="text-gray-400">&times;{tile.wins}</span>
-                  </div>
-                );
-              })}
-            </div>
-            <p
-              className="mt-2 text-center font-medium text-gray-500 transition-opacity duration-300"
-              style={{ fontSize: "10px", opacity: hotTilesReady ? 1 : 0.75 }}
-            >
-              Most wins - last 40 rounds
-            </p>
-          </UiPanel>
-
-          <div className="mt-0.5 h-px shrink-0 bg-linear-to-r from-transparent via-white/6 to-transparent" />
-          <UiPanel
-            tone="warning"
-            padding="sm"
-            className="shrink-0 border-amber-500/10 bg-linear-to-br from-amber-500/4 to-violet-500/4 p-0"
-          >
-            <div className="px-1 py-0.5">
-              <div className="mb-2.5 flex items-center justify-between gap-1">
-                <p className="flex items-center gap-1 text-amber-200 text-[10px] font-bold uppercase tracking-widest">
-                  <span className="h-2.5 w-1 rounded-sm bg-amber-400 shadow-[0_0_6px_rgba(251,191,36,0.28)]" />
-                  Rewards
-                </p>
-                {rewardsWalletCta === "ready" && unclaimedWins.length > 1 && (
-                  <UiButton
-                    aria-label={claimAllLabel}
-                    title={claimAllLabel}
-                    onClick={onClaimAll}
-                    loading={isClaiming}
-                    variant="warning"
-                    size="xs"
-                    className="h-[22px] min-w-[108px] shrink-0 rounded-full border-0 bg-linear-to-r from-amber-500 to-orange-500 px-2.5 text-[9px] font-bold tracking-[0.01em] text-black shadow-none hover:from-amber-400 hover:to-orange-400 hover:shadow-none"
-                  >
-                    {isClaiming ? "Wait..." : `Claim all (${unclaimedWins.length})`}
-                  </UiButton>
-                )}
-              </div>
-              {rewardsWalletCta !== "ready" ? (
-                <RewardWalletAccess walletCta={rewardsWalletCta} message={rewardsWalletMessage} error={walletSetupError} onCreateWallet={onCreateWallet} />
-              ) : unclaimedWins.length > 0 ? (
-                <>
-                  <RewardScanStatus status={rewardStatus} onScan={onScan} retryLabel={retryLabel} isScanning={isScanning} />
-                  <div className="-mx-1 flex flex-col gap-1 pb-0.5">
-                    {unclaimedWins.map((win, idx) => (
-                      <RewardClaimRow
-                        key={win.epoch}
-                        epoch={win.epoch}
-                        amountWei={win.amountWei}
-                        delay={idx * 0.05}
-                        isClaiming={isClaiming}
-                        onClaim={onClaim}
-                      />
-                    ))}
-                  </div>
-                </>
-              ) : isScanning || rewardScanState.status === "loading" ? (
-                <>
-                  <div role="status" aria-live="polite" aria-busy="true" className="flex items-center justify-center gap-1.5 py-1">
-                    <svg className="h-2.5 w-2.5 animate-spin text-violet-400" fill="none" viewBox="0 0 24 24">
-                      <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
-                      <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
-                    </svg>
-                    <span className="text-[8px] font-bold uppercase tracking-widest text-gray-500">
-                      <LoreText items={searchingQuotes} />
+                className="h-auto max-h-[8.2rem] w-[13.5rem] xl:max-h-[8.6rem] xl:w-[14.25rem] object-contain -mt-1"
+                fallback={
+                  <div className="flex h-[6.5rem] w-full items-center justify-center rounded-xl border border-[#454a54]/50 bg-[#1b1d21]/90 px-4">
+                    <span className="lore-display lore-stone-text text-3xl font-bold tracking-[0.16em]">
+                      LORE
                     </span>
                   </div>
-                  <RewardScanStatus status={rewardStatus} onScan={onScan} retryLabel={retryLabel} isScanning={isScanning} />
-                </>
-              ) : canConfirmEmptyRewards ? (
-                <div data-testid="rewards-empty-state" className="flex items-center justify-center gap-1.5 py-1">
-                  <svg className="h-3 w-3 text-gray-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
-                    <path strokeLinecap="round" strokeLinejoin="round" d="M20 7l-8-4-8 4m16 0l-8 4m8-4v10l-8 4m0-10L4 7v10l8 4" />
-                  </svg>
-                  <span className="text-[9px] font-bold italic tracking-widest text-gray-400">
-                    No claimable rewards
-                  </span>
-                </div>
-              ) : (
-                <RewardScanStatus status={rewardStatus} onScan={onScan} retryLabel={retryLabel} isScanning={isScanning} />
-              )}
+                }
+              />
             </div>
-          </UiPanel>
-          <div className="mb-1 flex shrink-0 justify-center gap-1 pt-0.5">
-            <a
-              href="/privacy"
-              className="inline-flex min-h-11 items-center rounded-full px-3 py-2 text-[10px] font-bold uppercase tracking-[0.16em] text-slate-600 transition-colors hover:text-violet-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400/70"
-            >
-              Privacy
-            </a>
-            <a
-              href="/terms"
-              className="inline-flex min-h-11 items-center rounded-full px-3 py-2 text-[10px] font-bold uppercase tracking-[0.16em] text-slate-600 transition-colors hover:text-violet-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400/70"
-            >
-              Terms
-            </a>
+
+            {mobileOpen && (
+              <button
+                type="button"
+                onClick={onMobileClose}
+                className="absolute right-2.5 top-2.5 flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-[#454a54]/55 bg-[#1b1d21] text-[#f3ece1] transition-colors hover:bg-[#23262c] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300/80 lg:hidden"
+                aria-label="Close sidebar menu"
+                title="Close menu"
+              >
+                <svg aria-hidden="true" className="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                  <path d="m6 6 12 12M18 6 6 18" />
+                </svg>
+              </button>
+            )}
+          </div>
+
+          {/* Carved Dark-Stone Navigation Plaques seated cleanly inside the recessed wood layer */}
+          <nav aria-label="Main navigation" className="relative z-20 mt-0.5 space-y-1 px-5 xl:px-6 pb-1">
+            <NavItem
+              active={activeTab === "hub"}
+              onClick={goHub}
+              icon="M12 3l8 4.5v9L12 21l-8-4.5v-9L12 3zm0 9l8-4.5M12 12v9M12 12L4 7.5"
+              label="Mining Hub"
+              reducedMotion={reducedMotion}
+            />
+            <NavItem
+              active={activeTab === "analytics"}
+              onClick={goAnalytics}
+              onPrefetch={() => prefetchTabPanel("analytics")}
+              icon="M4 19h16M7 16v-5m5 5V7m5 9v-8"
+              label="Analytics"
+              reducedMotion={reducedMotion}
+            />
+            <NavItem
+              active={activeTab === "rewards"}
+              onClick={goRewards}
+              onPrefetch={() => prefetchTabPanel("rewards")}
+              icon="M12 3l2.4 5.2 5.6.7-4.1 3.9 1 5.6L12 15.7 7.1 18.4l1-5.6L4 8.9l5.6-.7L12 3z"
+              label="Rewards & XP"
+              reducedMotion={reducedMotion}
+            />
+            <NavItem
+              active={activeTab === "leaderboards"}
+              onClick={goLeaderboards}
+              onPrefetch={() => prefetchTabPanel("leaderboards")}
+              icon="M8 21h8m-4-4v4m-5-14H4v3a3 3 0 003 3m10-6h3v3a3 3 0 01-3 3M7 4h10v6a5 5 0 01-10 0V4z"
+              label="Leaderboards"
+              reducedMotion={reducedMotion}
+            />
+            <NavItem
+              active={activeTab === "whitepaper"}
+              onClick={goWhitepaper}
+              onPrefetch={() => prefetchTabPanel("whitepaper")}
+              icon="M4 6a2 2 0 012-2h5a3 3 0 013 3v12a2 2 0 00-2-2H6a2 2 0 01-2-2V6zm16 0a2 2 0 00-2-2h-5a3 3 0 00-3 3v12a2 2 0 012-2h6a2 2 0 002-2V6z"
+              label="White Paper"
+              reducedMotion={reducedMotion}
+            />
+            <NavItem
+              active={activeTab === "faq"}
+              onClick={goFaq}
+              onPrefetch={() => prefetchTabPanel("faq")}
+              icon="M9.75 9.25a2.5 2.5 0 014.5 1.5c0 1.5-2.25 1.8-2.25 3.25m0 3h.01M12 21a9 9 0 100-18 9 9 0 000 18z"
+              label="FAQ"
+              reducedMotion={reducedMotion}
+            />
+          </nav>
+
+          {/* Calm live telemetry plaque bridging the carved wood bay between FAQ and the parchment ledger */}
+          <SidebarLatticePulse
+            currentEpoch={currentEpoch}
+            walletAddress={rewardScanState.walletAddress}
+            isPageVisible={isPageVisible}
+            selectedTiles={selectedTiles}
+            onSelectTile={handleHotTileClick}
+            onOpenRewards={goRewards}
+            onOpenLeaderboards={goLeaderboards}
+          />
+
+          {/* 3D Tabletop Parchment Letters Collage — seated inside the recessed wood board, stationary outer hitboxes + spring hover */}
+          <div className="relative z-20 mt-auto flex shrink-0 flex-col justify-end overflow-visible px-4 xl:px-4.5 pt-2 pb-4">
+            <div className="relative flex flex-col">
+              <div className="grid grid-cols-[1.02fr_0.98fr] items-start gap-1.5">
+                {/* Letter 1: Tall Protocol stats */}
+                <div className="sidebar-note-hit relative z-10 min-w-0 hover:z-40">
+                  <m.div
+                    initial={false}
+                    animate={reducedMotion ? undefined : { rotate: -2.2 }}
+                    whileHover={reducedMotion ? undefined : { rotate: 0, y: -3, scale: 1.03 }}
+                    transition={{ type: "spring", stiffness: 360, damping: 24 }}
+                    className={cn(
+                      "ui-parchment-surface relative min-h-[9.5rem] px-3 pt-4 pb-5",
+                      reducedMotion && "[transform:rotate(-2.2deg)]",
+                    )}
+                  >
+                    <RasterLayer
+                      src={UI_ASSETS.sidebar.noteClean}
+                      fallbackSrc={UI_ASSETS.sidebar.parchmentNote}
+                      fit="fill"
+                      className="drop-shadow-[0_10px_14px_rgba(0,0,0,0.72)]"
+                    />
+                    <div className="pointer-events-none absolute -top-2.5 left-1/2 z-30 -translate-x-1/2 drop-shadow-[0_3px_4px_rgba(0,0,0,0.6)]">
+                      <RasterIcon src={UI_ASSETS.sidebar.pinAmethyst} alt="" className="h-6 w-5 object-contain" />
+                    </div>
+                    <div className="pointer-events-none absolute -bottom-3 -right-1.5 z-30 drop-shadow-[0_5px_7px_rgba(0,0,0,0.68)]">
+                      <RasterIcon src={UI_ASSETS.sidebar.waxSealRed} alt="" className="h-10 w-9 object-contain" />
+                    </div>
+                    <div className="relative z-10 min-w-0 lore-parchment-text">
+                      <p className="lore-display text-[12px] font-bold leading-tight text-[#1e1610]">
+                        Protocol stats
+                      </p>
+                      <div className="mt-1.5 space-y-1.5">
+                        <StatRow
+                          label="Total volume"
+                          value={
+                            totalVolumeFormatted
+                              ? `${totalVolumeFormatted.compact} LINEA`
+                              : statsStatus === "error"
+                                ? "Unavailable"
+                                : undefined
+                          }
+                          title={totalVolumeFormatted ? `${totalVolumeFormatted.full} LINEA` : undefined}
+                          loading={statsLoading && !stats}
+                        />
+                        <StatRow
+                          label="Resolved"
+                          value={
+                            resolvedEpochsFormatted
+                              ? resolvedEpochsFormatted.compact
+                              : statsStatus === "error"
+                                ? "Unavailable"
+                                : undefined
+                          }
+                          title={resolvedEpochsFormatted ? `${resolvedEpochsFormatted.full} rounds` : undefined}
+                          loading={statsLoading && !stats}
+                        />
+                        {statsStatus === "stale" && (
+                          <p role="status" aria-live="polite" className="text-[11px] font-semibold leading-tight text-[#5c3214]">
+                            Last known totals
+                          </p>
+                        )}
+                      </div>
+                    </div>
+                  </m.div>
+                </div>
+
+                {/* Letter 2: Clear Hot Tiles ledger */}
+                <div
+                  className="sidebar-note-hit relative z-20 mt-0.5 min-w-0 hover:z-40"
+                  title="Top 5 winning tiles over the last 40 rounds — click a tile to select it on the grid"
+                >
+                  <m.div
+                    initial={false}
+                    animate={reducedMotion ? undefined : { rotate: 2 }}
+                    whileHover={reducedMotion ? undefined : { rotate: 0, y: -3, scale: 1.03 }}
+                    transition={{ type: "spring", stiffness: 360, damping: 24 }}
+                    className={cn(
+                      "ui-parchment-surface relative min-h-[10.1rem] px-2.5 pt-3.5 pb-2.5",
+                      reducedMotion && "[transform:rotate(2deg)]",
+                    )}
+                  >
+                    <RasterLayer
+                      src={UI_ASSETS.sidebar.noteClean}
+                      fallbackSrc={UI_ASSETS.sidebar.parchmentNote}
+                      fit="fill"
+                      className="drop-shadow-[0_10px_14px_rgba(0,0,0,0.72)]"
+                    />
+                    <div className="pointer-events-none absolute -top-2.5 left-1/2 z-30 -translate-x-1/2 drop-shadow-[0_3px_4px_rgba(0,0,0,0.6)]">
+                      <RasterIcon src={UI_ASSETS.sidebar.pinAmethyst} alt="" className="h-6 w-5 object-contain" />
+                    </div>
+                    <div className="relative z-10 min-w-0 lore-parchment-text">
+                      <p className="lore-display text-center text-[12px] font-bold leading-tight text-[#1e1610]">
+                        Hot Tiles
+                      </p>
+                      <p className="mt-0.5 text-center text-[10.5px] font-semibold leading-tight text-[#5a432f]">
+                        Most wins - last 40 rounds
+                      </p>
+                      <div className="mt-1.5 flex flex-col gap-0.5">
+                        {hotTilesReady ? (
+                          activeHotTiles.map((tile, index) => {
+                            const isSelected = selectedTileSet.has(tile.tileId);
+                            const rowContent = (
+                              <>
+                                <div className="flex min-w-0 items-center gap-1.5">
+                                  <div className="relative flex h-[1.2rem] w-[1.2rem] shrink-0 items-center justify-center">
+                                    <RasterLayer src={UI_ASSETS.sidebar.hotCoin} fit="contain" />
+                                    <span className="lore-stone-text relative z-10 text-[11px] font-bold leading-none text-[#f6efe2]">
+                                      {index + 1}
+                                    </span>
+                                  </div>
+                                  <span className="whitespace-nowrap text-[12px] font-bold leading-none text-[#1e1610]">
+                                    #{tile.tileId}
+                                  </span>
+                                </div>
+                                <span className="shrink-0 whitespace-nowrap text-[11px] font-bold leading-none text-[#5c3214]">
+                                  {tile.wins} {tile.wins === 1 ? "win" : "wins"}
+                                </span>
+                              </>
+                            );
+                            return onSelectTile ? (
+                              <button
+                                key={tile.tileId}
+                                type="button"
+                                aria-pressed={isSelected}
+                                title={`Select tile #${tile.tileId} (${tile.wins} ${tile.wins === 1 ? "win" : "wins"})`}
+                                onClick={() => handleHotTileClick(tile.tileId)}
+                                className={cn(
+                                  "lore-nums flex w-full items-center justify-between gap-1 rounded px-1.5 py-0.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-700/75",
+                                  isSelected
+                                    ? "bg-[#1e1610]/20 ring-1 ring-[#5c3214]/45"
+                                    : "bg-[#1e1610]/[0.06] hover:bg-[#1e1610]/14",
+                                )}
+                              >
+                                {rowContent}
+                              </button>
+                            ) : (
+                              <div
+                                key={tile.tileId}
+                                className="lore-nums flex items-center justify-between gap-1 rounded bg-[#1e1610]/[0.06] px-1.5 py-0.5"
+                              >
+                                {rowContent}
+                              </div>
+                            );
+                          })
+                        ) : (
+                          Array.from({ length: 5 }, (_, index) => (
+                            <div
+                              key={`hot-skeleton-${index}`}
+                              data-testid={index === 0 ? "hot-tiles-skeleton" : undefined}
+                              aria-hidden="true"
+                              className="flex h-[1.35rem] items-center justify-between gap-2 rounded bg-[#1e1610]/[0.06] px-1.5"
+                            >
+                              <span className="h-2.5 w-9 animate-pulse rounded bg-[#1e1610]/16" />
+                              <span className="h-2.5 w-10 animate-pulse rounded bg-[#1e1610]/14" />
+                            </div>
+                          ))
+                        )}
+                      </div>
+                    </div>
+                  </m.div>
+                </div>
+              </div>
+
+              {/* Letter 3: Interactive Rewards envelope — pinned with purple hexagonal amethyst crystal pin */}
+              <div className="sidebar-note-hit relative z-30 -mt-2 ml-auto mr-2 w-[12.6rem] hover:z-40">
+                <m.div
+                  initial={false}
+                  animate={reducedMotion ? undefined : { rotate: 1.4 }}
+                  whileHover={reducedMotion ? undefined : { rotate: 0, y: -3, scale: 1.03 }}
+                  transition={{ type: "spring", stiffness: 360, damping: 24 }}
+                  className={cn(
+                    "ui-parchment-surface relative min-h-[5.5rem] px-3 pt-3.5 pb-3",
+                    reducedMotion && "[transform:rotate(1.4deg)]",
+                  )}
+                >
+                  <RasterLayer
+                    src={UI_ASSETS.sidebar.noteClean}
+                    fallbackSrc={UI_ASSETS.sidebar.parchmentNote}
+                    fit="fill"
+                    className="drop-shadow-[0_12px_16px_rgba(0,0,0,0.78)]"
+                  />
+                  <div className="pointer-events-none absolute -top-2.5 left-1/2 z-30 -translate-x-1/2 drop-shadow-[0_3px_4px_rgba(0,0,0,0.6)]">
+                    <RasterIcon src={UI_ASSETS.sidebar.pinAmethyst} alt="" className="h-6 w-5 object-contain" />
+                  </div>
+                  <div className="pointer-events-none absolute -bottom-3 -right-1.5 z-30 drop-shadow-[0_5px_7px_rgba(0,0,0,0.68)]">
+                    <RasterIcon src={UI_ASSETS.sidebar.waxSealGold} alt="" className="h-10 w-9 object-contain" />
+                  </div>
+                  <div className="relative z-10 min-w-0 space-y-1.5 pr-5 lore-parchment-text">
+                    <div className="flex items-baseline justify-between gap-1.5">
+                      <button
+                        type="button"
+                        onClick={goRewards}
+                        className="lore-display text-left text-[12px] font-bold leading-tight text-[#1e1610] underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-600/70 rounded"
+                        title="Open Rewards & XP"
+                      >
+                        Rewards &rarr;
+                      </button>
+                      {rewardsWalletCta === "ready" && (
+                        <span className="lore-nums shrink-0 text-[11px] font-bold text-[#4b392a]">
+                          {claimableCount} {claimableCount === 1 ? "rd" : "rds"}
+                        </span>
+                      )}
+                    </div>
+
+                    {rewardsWalletCta !== "ready" ? (
+                      <RewardWalletAccess
+                        walletCta={rewardsWalletCta}
+                        message={rewardsWalletMessage}
+                        error={walletSetupError}
+                        onCreateWallet={onCreateWallet}
+                      />
+                    ) : hasClaimableRewards ? (
+                      <>
+                        <button
+                          type="button"
+                          aria-label={claimAllLabel}
+                          title={claimAllTitle}
+                          onClick={onClaimAll}
+                          disabled={isClaiming}
+                          className={cn(
+                            "lore-pressable group relative flex w-full min-w-0 flex-col items-center overflow-hidden rounded-lg border bg-transparent px-2.5 py-1.5 text-center transition-all hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-65",
+                            isClaiming
+                              ? "border-[#454a54]/45"
+                              : "border-amber-300/55 shadow-[0_0_12px_rgba(245,158,11,0.28)]",
+                            uiTokens.focusRing,
+                          )}
+                        >
+                          <RasterLayer
+                            src={isClaiming ? UI_ASSETS.betPanel.btnStone : UI_ASSETS.betPanel.btnStoneGold}
+                            fallbackSrc={UI_ASSETS.betPanel.btnStone}
+                            fit="fill"
+                          />
+                          <span className="lore-display lore-stone-text relative z-10 max-w-full truncate text-[12px] font-bold leading-tight tracking-[0.03em]">
+                            {isClaiming ? "Claiming..." : `Claim: ${totalClaimableFormatted.compact}`}
+                          </span>
+                          <span className="relative z-10 max-w-full truncate text-[11px] font-semibold text-emerald-100/95">
+                            {isClaiming
+                              ? "Confirming..."
+                              : `${claimableCount} winning ${claimableCount === 1 ? "round" : "rounds"}`}
+                          </span>
+                        </button>
+
+                        <RewardScanStatus
+                          status={rewardStatus}
+                          onScan={onScan}
+                          retryLabel={retryLabel}
+                          isScanning={isScanning}
+                          showRetry={showRewardRetry}
+                        />
+
+                        <div className="no-scrollbar flex max-h-24 flex-col gap-1 overflow-y-auto pt-0.5">
+                          {unclaimedWins.map((win, idx) => (
+                            <RewardClaimRow
+                              key={win.epoch}
+                              epoch={win.epoch}
+                              amountWei={win.amountWei}
+                              delay={idx * 0.04}
+                              isClaiming={isClaiming}
+                              onClaim={onClaim}
+                            />
+                          ))}
+                        </div>
+                      </>
+                    ) : isScanning || rewardScanState.status === "loading" ? (
+                      <>
+                        <div role="status" aria-live="polite" aria-busy="true" className="flex items-center gap-1.5 py-0.5">
+                          <svg className="h-3.5 w-3.5 shrink-0 animate-spin text-[#4b392a]" fill="none" viewBox="0 0 24 24" aria-hidden="true">
+                            <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
+                            <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
+                          </svg>
+                          <span className="text-[11px] font-semibold leading-tight text-[#1e1610]">
+                            <LoreText items={searchingQuotes} />
+                          </span>
+                        </div>
+                        <RewardScanStatus
+                          status={rewardStatus}
+                          onScan={onScan}
+                          retryLabel={retryLabel}
+                          isScanning={isScanning}
+                        />
+                      </>
+                    ) : canConfirmEmptyRewards ? (
+                      <div data-testid="rewards-empty-state" className="py-0.5">
+                        <span className="text-[11px] font-semibold leading-tight text-[#1e1610]">
+                          No claimable rewards
+                        </span>
+                      </div>
+                    ) : (
+                      <RewardScanStatus
+                        status={rewardStatus}
+                        onScan={onScan}
+                        retryLabel={retryLabel}
+                        isScanning={isScanning}
+                        showRetry={showRewardRetry}
+                      />
+                    )}
+                  </div>
+                </m.div>
+              </div>
+            </div>
+          </div>
+
+          {/* Legal Footer Links below shield — instant client navigation via Next.js Link + prefetch */}
+          <div className="relative z-20 flex shrink-0 items-center justify-center gap-3 pl-8">
+            {hasAppRouter ? (
+              <>
+                <Link href="/privacy" prefetch className={SIDEBAR_LEGAL_LINK_CLASS}>
+                  Privacy
+                </Link>
+                <Link href="/terms" prefetch className={SIDEBAR_LEGAL_LINK_CLASS}>
+                  Terms
+                </Link>
+              </>
+            ) : (
+              <>
+                <a href="/privacy" className={SIDEBAR_LEGAL_LINK_CLASS}>
+                  Privacy
+                </a>
+                <a href="/terms" className={SIDEBAR_LEGAL_LINK_CLASS}>
+                  Terms
+                </a>
+              </>
+            )}
           </div>
         </div>
-      </div>
-    </aside>
+      </aside>
     </>
   );
 });
@@ -414,21 +658,42 @@ const RewardWalletAccess = React.memo(function RewardWalletAccess({
   onCreateWallet: () => Promise<void>;
 }) {
   return (
-    <div role="status" aria-live="polite" className="flex items-center justify-center gap-1.5 py-1 text-center">
-      <span className="text-[9px] font-medium text-amber-200/90">{message}</span>
-      {error && <span role="alert" className="text-[9px] font-medium text-red-300">{error}</span>}
+    <div role="status" aria-live="polite" className="flex flex-col items-stretch gap-1 py-0.5 text-left">
+      <span className="text-[11px] font-semibold leading-tight text-[#1e1610]">{message}</span>
+      {error && (
+        <span role="alert" className="text-[10.5px] font-semibold leading-tight text-[#8c1d18]">
+          {error}
+        </span>
+      )}
       {walletCta === "login" ? (
-        <UiButton aria-label="Log in to check rewards" title="Log in to check rewards" onClick={requestWalletLogin} variant="ghost" size="xs" className="h-6 shrink-0 px-2 text-[9px]">
+        <UiButton
+          aria-label="Log in to check rewards"
+          title="Log in to check rewards"
+          onClick={requestWalletLogin}
+          variant="secondary"
+          size="xs"
+          fullWidth
+          className="lore-display h-7 text-[11px]"
+        >
           Log in
         </UiButton>
       ) : walletCta === "create" ? (
-        <UiButton aria-label="Create LORE wallet to check rewards" title="Create LORE wallet to check rewards" onClick={() => void onCreateWallet()} variant="ghost" size="xs" className="h-6 shrink-0 px-2 text-[9px]">
+        <UiButton
+          aria-label="Create LORE wallet to check rewards"
+          title="Create LORE wallet to check rewards"
+          onClick={() => void onCreateWallet()}
+          variant="secondary"
+          size="xs"
+          fullWidth
+          className="lore-display h-7 text-[11px]"
+        >
           Create wallet
         </UiButton>
       ) : null}
     </div>
   );
 });
+
 function getRewardScanStatus(
   rewardScanState: RewardScanVerificationState,
   isScanning: boolean,
@@ -466,30 +731,35 @@ const RewardScanStatus = React.memo(function RewardScanStatus({
   onScan,
   retryLabel,
   isScanning,
+  showRetry = true,
 }: {
   status: string | null;
   onScan: () => void;
   retryLabel: string;
   isScanning: boolean;
+  showRetry?: boolean;
 }) {
   if (!status) return null;
   return (
-    <div role="status" aria-live="polite" className="flex items-center justify-center gap-1.5 py-1 text-center">
-      <span className="text-[9px] font-medium text-amber-200/90">{status}</span>
-      <UiButton
-        aria-label={retryLabel}
-        title={retryLabel}
-        onClick={onScan}
-        disabled={isScanning}
-        variant="ghost"
-        size="xs"
-        className="h-6 shrink-0 px-2 text-[9px]"
-      >
-        {isScanning ? "Scanning" : "Retry"}
-      </UiButton>
+    <div role="status" aria-live="polite" className="flex items-center justify-between gap-2 rounded-lg border border-[#1e1610]/20 bg-[#1e1610]/8 px-2.5 py-1.5">
+      <span className="min-w-0 flex-1 text-xs font-semibold leading-snug text-[#3d291a]">{status}</span>
+      {showRetry && (
+        <UiButton
+          aria-label={retryLabel}
+          title={retryLabel}
+          onClick={onScan}
+          disabled={isScanning}
+          variant="secondary"
+          size="xs"
+          className="lore-display h-7 shrink-0 px-2 text-[11px]"
+        >
+          {isScanning ? "Scanning" : "Retry"}
+        </UiButton>
+      )}
     </div>
   );
 });
+
 const RewardClaimRow = React.memo(function RewardClaimRow({
   epoch,
   amountWei,
@@ -507,18 +777,25 @@ const RewardClaimRow = React.memo(function RewardClaimRow({
     onClaim(epoch);
   }, [epoch, onClaim]);
   const claimLabel = isClaiming ? "Reward claim is already pending" : `Claim reward for epoch ${epoch}`;
+  const amountFormatted = useMemo(
+    () => formatCompactNumberString(formatLineaWeiAmountDisplay(amountWei, 2)),
+    [amountWei],
+  );
 
   return (
     <div
-      className="group flex items-center gap-1.5 rounded-md border border-amber-500/35 bg-amber-500/8 px-2.5 py-1.5 transition-colors hover:bg-amber-500/12 animate-slide-up"
+      className="group flex items-center justify-between gap-2 rounded-lg border border-[#1e1610]/22 bg-[#1e1610]/8 px-2.5 py-1.5 transition-colors hover:bg-[#1e1610]/14 animate-slide-up"
       style={{ animationDelay: `${delay}s` }}
     >
-      <div className="min-w-0 flex-1 pr-1">
-        <span className="lore-nums block text-[8px] font-bold uppercase leading-none tracking-wide text-amber-500/70">
-          #{epoch}
+      <div className="min-w-0 flex-1">
+        <span className="lore-nums block truncate text-xs font-semibold leading-tight text-[#4b392a]">
+          Round #{epoch}
         </span>
-        <span className="lore-nums mt-0.5 block truncate text-[9px] font-black leading-none tabular-nums text-emerald-400">
-          {formatLineaWeiAmountDisplay(amountWei, 1)} LINEA
+        <span
+          className="lore-nums mt-0.5 block min-w-0 truncate text-[13px] font-bold leading-tight text-[#115e3b]"
+          title={`${amountFormatted.full} LINEA`}
+        >
+          {amountFormatted.compact} LINEA
         </span>
       </div>
       <UiButton
@@ -526,9 +803,9 @@ const RewardClaimRow = React.memo(function RewardClaimRow({
         title={claimLabel}
         onClick={handleClaim}
         disabled={isClaiming}
-        variant="warning"
+        variant="secondary"
         size="xs"
-        className="h-[22px] w-[104px] shrink-0 rounded-full border-0 bg-linear-to-r from-amber-500 to-orange-500 px-2.5 text-[9px] font-bold tracking-[0.01em] text-black shadow-none hover:from-amber-400 hover:to-orange-400 hover:shadow-none"
+        className="lore-display h-7 shrink-0 px-2.5 text-[11px] font-bold"
       >
         {isClaiming ? "..." : "Claim"}
       </UiButton>
@@ -537,40 +814,31 @@ const RewardClaimRow = React.memo(function RewardClaimRow({
 });
 
 const StatRow = React.memo(function StatRow({
-  icon,
   label,
   value,
+  title,
   loading,
-  accent = "violet",
 }: {
-  icon: string;
   label: string;
   value?: string;
+  title?: string;
   loading?: boolean;
-  accent?: "violet" | "orange";
 }) {
-  const accentColor = accent === "orange" ? "text-orange-400" : "text-violet-400";
-  const glowColor = accent === "orange" ? "text-orange-400/60" : "text-violet-400/60";
-
   return (
-    <div className="flex items-center gap-2">
-      <div className={`shrink-0 ${glowColor}`}>
-        <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.8}>
-          <path strokeLinecap="round" strokeLinejoin="round" d={icon} />
-        </svg>
-      </div>
-      <div className="min-w-0 flex-1">
-        <p className="text-gray-500 font-semibold uppercase leading-none tracking-wider" style={{ fontSize: 9 }}>
-          {label}
+    <div className="min-w-0">
+      <p className="text-[11px] font-semibold leading-tight text-[#4b392a]">
+        {label}
+      </p>
+      {loading ? (
+        <div className="mt-0.5 h-3.5 w-16 animate-pulse rounded bg-[#1e1610]/18" />
+      ) : (
+        <p
+          className="lore-nums mt-0.5 min-w-0 truncate text-[12.5px] font-bold leading-tight text-[#1e1610]"
+          title={title ?? value}
+        >
+          {value ?? "—"}
         </p>
-        {loading ? (
-          <div className="mt-1 h-3 w-20 animate-pulse rounded bg-white/10" />
-        ) : (
-          <p className={`lore-nums mt-0.5 truncate font-bold leading-tight ${accentColor}`} style={{ fontSize: 12 }}>
-            {value ?? "—"}
-          </p>
-        )}
-      </div>
+      )}
     </div>
   );
 });
@@ -578,42 +846,53 @@ const StatRow = React.memo(function StatRow({
 const NavItem = React.memo(function NavItem({
   active,
   onClick,
+  onPrefetch,
   icon,
   label,
-  delay,
+  reducedMotion,
 }: {
   active: boolean;
   onClick: () => void;
+  onPrefetch?: () => void;
   icon: string;
   label: string;
-  delay: string;
+  reducedMotion: boolean;
 }) {
   return (
-    <button
+    <m.button
       type="button"
       onClick={onClick}
+      onMouseEnter={onPrefetch}
+      onFocus={onPrefetch}
       aria-current={active ? "page" : undefined}
+      whileHover={reducedMotion ? undefined : { scale: 1.02, x: 2 }}
+      whileTap={reducedMotion ? undefined : { scale: 0.98 }}
+      transition={{ type: "spring", stiffness: 420, damping: 28 }}
       className={cn(
-        "group flex w-full items-center gap-3 px-3 py-1.5 font-semibold transition-all duration-200 animate-slide-up",
-        uiTokens.radius.sm,
+        "group relative flex min-h-11 lg:min-h-0 lg:h-9.5 w-full items-center justify-center gap-2 overflow-hidden rounded-lg border-0 bg-transparent px-4 text-[13px] font-bold drop-shadow-[0_3px_5px_rgba(0,0,0,0.55)]",
         uiTokens.focusRing,
-        active
-          ? "bg-violet-500/15 text-violet-400 shadow-sm shadow-violet-500/10"
-          : "text-gray-500 hover:bg-white/4 hover:text-gray-300",
+        active ? "text-white" : "text-[#f2e8d7] hover:text-white",
       )}
-      style={{ animationDelay: delay, fontSize: 14 }}
     >
+      <RasterLayer
+        src={active ? UI_ASSETS.sidebar.navStoneActive : UI_ASSETS.sidebar.navStone}
+        fallbackSrc={UI_ASSETS.sidebar.navStone}
+        fit="fill"
+      />
       <svg
-        className={`h-[20px] w-[20px] shrink-0 transition-transform duration-200 ${active ? "" : "group-hover:scale-110"}`}
+        className={cn(
+          "relative z-10 h-3.5 w-3.5 shrink-0 transition-colors duration-150",
+          active ? "text-purple-200" : "text-amber-200/75 group-hover:text-amber-100",
+        )}
         fill="none"
         viewBox="0 0 24 24"
         stroke="currentColor"
-        strokeWidth={1.8}
+        strokeWidth={2}
+        aria-hidden="true"
       >
         <path strokeLinecap="round" strokeLinejoin="round" d={icon} />
       </svg>
-      {label}
-      {active && <div className="ml-auto h-1.5 w-1.5 rounded-full bg-violet-400 animate-synced-pulse" />}
-    </button>
+      <span className="lore-display lore-stone-text relative z-10 truncate tracking-[0.03em]">{label}</span>
+    </m.button>
   );
 });

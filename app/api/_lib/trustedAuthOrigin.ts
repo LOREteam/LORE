@@ -67,3 +67,25 @@ export function isTrustedAuthUri(uri: string, trustedOrigin: string, expectedPat
     return false;
   }
 }
+
+export function isSameOriginBrowserRequest(request: Request, nodeEnv = process.env.NODE_ENV): boolean {
+  const secFetchSite = request.headers.get("sec-fetch-site")?.trim().toLowerCase() ?? "";
+  if (secFetchSite && secFetchSite !== "same-origin" && secFetchSite !== "none") {
+    return false;
+  }
+  const origin = request.headers.get("origin")?.trim() ?? "";
+  const referer = !origin ? (request.headers.get("referer")?.trim() ?? "") : "";
+  const candidateUrl = origin || referer;
+  if (!candidateUrl) {
+    return true;
+  }
+  const trustedOrigin = getTrustedAuthOrigin(request.url, nodeEnv);
+  if (!trustedOrigin) {
+    return false;
+  }
+  try {
+    return new URL(candidateUrl).origin === trustedOrigin;
+  } catch {
+    return false;
+  }
+}

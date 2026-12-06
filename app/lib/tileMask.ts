@@ -20,3 +20,17 @@ export function tileMaskToTileIds(tileMask: number, gridSize = DEFAULT_GRID_SIZE
   }
   return tileIds;
 }
+
+export function pickRandomTileIds(
+  count: number,
+  gridSize = DEFAULT_GRID_SIZE,
+  randomFn: () => number = Math.random,
+): number[] {
+  const safeCount = Math.max(1, Math.min(gridSize, Math.floor(count)));
+  const pool = Array.from({ length: gridSize }, (_, index) => index + 1);
+  for (let i = pool.length - 1; i > 0; i -= 1) {
+    const j = Math.floor(randomFn() * (i + 1));
+    [pool[i], pool[j]] = [pool[j], pool[i]];
+  }
+  return pool.slice(0, safeCount).sort((a, b) => a - b);
+}

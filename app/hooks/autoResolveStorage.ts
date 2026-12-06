@@ -1,6 +1,8 @@
 "use client";
 
-const RESOLVE_STORAGE_KEY = "lore_resolve_epoch";
+import { APP_CHAIN_ID, CONTRACT_ADDRESS } from "../lib/constants";
+
+export const RESOLVE_STORAGE_KEY = `lore_resolve_epoch:${APP_CHAIN_ID}:${CONTRACT_ADDRESS.toLowerCase()}`;
 const RESOLVE_GUARD_MAX_FUTURE_SKEW_MS = 5_000;
 const RESOLVE_GUARD_MAX_EPOCH_DIGITS = 20;
 const MAX_SAFE_INTEGER_BIGINT = BigInt(Number.MAX_SAFE_INTEGER);

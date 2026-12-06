@@ -444,14 +444,24 @@ export function getBetErrorMessage(err: unknown): string {
   if (lower.includes("transfer amount exceeds balance") || lower.includes("amount exceeds balance")) {
     return "Bet failed: not enough LINEA token balance.";
   }
+  if (lower.includes("betbelowminimum")) {
+    return "Bet failed: minimum bet is 1 LINEA per tile.";
+  }
   if (lower.includes("alreadybetinepoch")) {
     return "You already placed a bet in this round. Wait for the next round to start.";
   }
-  if (lower.includes("revealblocknotreached")) {
-    return "Previous round is finalizing (~2s block delay). Retry in a moment.";
+  if (lower.includes("resolvenotcommitted") || lower.includes("revealblocknotreached")) {
+    return "Previous round is finalizing (~2-4s block delay). Retry in a moment.";
   }
   if (lower.includes("epoch ended") || lower.includes("epochclosing") || lower.includes("unexpectedepoch")) {
     return "Bet failed: epoch already ended. Try again.";
+  }
+  if (
+    lower.includes("bettingclosed") ||
+    lower.includes("revealwindowexpired") ||
+    lower.includes("epoch changed before wallet write")
+  ) {
+    return "Round ended and is waiting for settlement before new bets open.";
   }
   if (lower.includes("reverted")) {
     return "Bet reverted on-chain. No bet was placed.";
@@ -481,7 +491,11 @@ export function isDeterministicBetExecutionError(err: unknown): boolean {
     msg.includes("epochclosing") ||
     msg.includes("epochended") ||
     msg.includes("unexpectedepoch") ||
+    msg.includes("epoch changed before wallet write") ||
+    msg.includes("expected epoch is unavailable") ||
+    msg.includes("live epoch is unavailable") ||
     msg.includes("alreadybetinepoch") ||
+    msg.includes("betbelowminimum") ||
     msg.includes("missing required epoch-bound betting support") ||
     msg.includes("erc20insufficientallowance") ||
     msg.includes("insufficient allowance") ||

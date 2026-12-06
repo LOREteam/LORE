@@ -1,7 +1,9 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useMemo } from "react";
 import { createZeroTileUserCounts } from "./useGameData.helpers";
+
+const ZERO_TILE_USER_COUNTS = Object.freeze(createZeroTileUserCounts()) as unknown as number[];
 
 interface UseGameTileUserCountsOptions {
   gridDisplayEpochBigInt: bigint | null;
@@ -16,22 +18,14 @@ export function useGameTileUserCounts({
   serverStateMatchesGrid,
   fallbackTileUserCounts,
 }: UseGameTileUserCountsOptions) {
-  const [tileUserCounts, setTileUserCounts] = useState<number[]>(() => createZeroTileUserCounts());
-
-  useEffect(() => {
-    if (!gridDisplayEpochBigInt) {
-      setTileUserCounts(createZeroTileUserCounts());
-      return;
+  const tileUserCounts = useMemo(() => {
+    if (!gridDisplayEpochBigInt || !liveGrid || !serverStateMatchesGrid || !fallbackTileUserCounts) {
+      return ZERO_TILE_USER_COUNTS;
     }
-    if (!liveGrid || !serverStateMatchesGrid || !fallbackTileUserCounts) {
-      setTileUserCounts(createZeroTileUserCounts());
-      return;
-    }
-    setTileUserCounts(fallbackTileUserCounts);
+    return fallbackTileUserCounts;
   }, [fallbackTileUserCounts, gridDisplayEpochBigInt, liveGrid, serverStateMatchesGrid]);
 
   return {
     tileUserCounts,
-    setTileUserCounts,
   };
 }

@@ -153,6 +153,37 @@ assert.throws(
   "TTL expiry during asynchronous preflight must revoke the sink-adjacent lease",
 );
 
+controller.persistStart({ actor: ACTOR, betStr: "1", blocks: 2, rounds: 3 });
+controller.reserveSpend({ expectedEpoch: 301n, amountRaw: 2_000_000_000_000_000_000n });
+controller.persistCheckpoint({
+  betStr: "1",
+  blocks: 2,
+  rounds: 3,
+  nextRoundIndex: 1,
+  lastPlacedEpoch: 301n,
+});
+controller.finalizeRun("retry-wait");
+assert.equal(session.active, false, "retry-wait must persist the saved run as paused on disk");
+assert.throws(
+  () => controller.assertCurrentAuthorization(),
+  /authorization is missing/i,
+  "while waiting in retry-wait, no sink send may proceed until continuation is consumed",
+);
+const resumed = controller.consumeRetryContinuation(ACTOR);
+assert.deepEqual(resumed, {
+  betStr: "1",
+  blocks: 2,
+  rounds: 3,
+  startRoundIndex: 1,
+  lastPlacedEpoch: 301n,
+});
+assert.equal(session.active, true, "consuming an in-memory retry continuation reactivates the same run");
+assert.equal(session.remainingSpendRaw, "4000000000000000000", "retry continuation must preserve remaining spend budget");
+assert.equal(controller.consumeRetryContinuation(ACTOR), null, "retry continuation must be single-use");
+controller.finalizeRun("retry-wait");
+controller.pauseAndRelease();
+assert.equal(controller.consumeRetryContinuation(ACTOR), null, "unmount/pauseAndRelease must revoke retry continuation");
+
 const runnerSource = readFileSync("app/hooks/useMiningAutoMineRunner.ts", "utf8");
 const standardBetPathSource = readFileSync("app/hooks/useMiningStandardBetPath.ts", "utf8");
 const allowanceSource = readFileSync("app/hooks/useMiningAllowance.ts", "utf8");

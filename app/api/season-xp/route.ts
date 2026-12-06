@@ -1,9 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getAddress } from "viem";
 import {
-  getBetRowsByEpochs,
-  getEpochMap,
   getMetaJson,
+  getPublicReadModelRevision,
+  getSeasonXpDataRevision,
   pruneSeasonData,
   setMetaJson,
 } from "../../../server/storage";
@@ -12,38 +12,43 @@ import { readBoundedJsonBody } from "../_lib/boundedJsonBody";
 import { applyNoStoreHeaders } from "../_lib/responseHeaders";
 import { logRouteError } from "../_lib/routeError";
 import { enforceSharedRateLimit } from "../_lib/sharedRateLimit";
+import { isSameOriginBrowserRequest } from "../_lib/trustedAuthOrigin";
 import {
-  MINING_HOUR_EPOCHS_META_KEY,
-  normalizeMiningHourEpochIds,
-} from "../../lib/miningHour";
+  getSharedSeasonXpBoard,
+  invalidateSharedSeasonXpBoardCache,
+  type CachedSeasonXpBoard,
+} from "../_lib/seasonXpBoardCache";
 import {
   buildSeasonMerkleSnapshot,
-  computeSeasonXpBoard,
   pruneSeasonMerkleHistory,
   SEASON_MERKLE_HISTORY_META_KEY,
   SEASON_MERKLE_META_KEY,
   SEASON_MERKLE_RETENTION_MS,
   upsertSeasonMerkleSnapshotHistory,
   type SeasonMerkleSnapshot,
+  type SeasonXpUserSummary,
 } from "../../lib/seasonXp";
 
 export const dynamic = "force-dynamic";
 
-function loadCurrentSeasonXpBoard(walletAddress: string | null) {
-  const epochs = getEpochMap();
-  const epochKeys = Object.keys(epochs)
-    .map((key) => Number.parseInt(key, 10))
-    .filter((n) => Number.isSafeInteger(n) && n > 0)
-    .sort((a, b) => a - b);
-  const bets = epochKeys.length > 0 ? getBetRowsByEpochs(epochKeys) : [];
-  const miningHourEpochs = normalizeMiningHourEpochIds(getMetaJson(MINING_HOUR_EPOCHS_META_KEY));
-  const miningHourEpochSet = new Set<string>(miningHourEpochs);
-  return computeSeasonXpBoard({
-    epochs,
-    bets,
-    targetAddress: walletAddress,
-    miningHourEpochSet,
-  });
+function resolveCachedUserSummary(
+  board: CachedSeasonXpBoard,
+  normalizedWallet: `0x${string}` | null,
+): SeasonXpUserSummary | null {
+  if (!normalizedWallet) return null;
+  const hit = board.userSummaryByWallet.get(normalizedWallet);
+  if (hit) return hit;
+  return {
+    address: normalizedWallet,
+    xp: 0,
+    rank: null,
+    roundsPlayed: 0,
+    wins: 0,
+    rareHits: 0,
+    streakDays: 0,
+    streakMultiplier: 1.0,
+    estSharePct: 0,
+  };
 }
 
 function readRetainedMerkleSnapshots(now = Date.now()): SeasonMerkleSnapshot[] {
@@ -75,11 +80,13 @@ export async function GET(request: NextRequest) {
     }
   }
 
-  let board;
+  const now = Date.now();
+  let board: CachedSeasonXpBoard;
   let retainedSnapshots: SeasonMerkleSnapshot[];
   try {
-    board = loadCurrentSeasonXpBoard(normalizedWallet);
-    retainedSnapshots = readRetainedMerkleSnapshots(Date.now());
+    getPublicReadModelRevision();
+    board = await getSharedSeasonXpBoard(getSeasonXpDataRevision(), now);
+    retainedSnapshots = readRetainedMerkleSnapshots(now);
   } catch (error) {
     logRouteError("api/season-xp", error, { phase: "read" });
     return applyNoStoreHeaders(
@@ -101,26 +108,26 @@ export async function GET(request: NextRequest) {
     : [];
   const userClaim = userClaims[0] ?? null;
 
-  return applyNoStoreHeaders(
-    NextResponse.json({
-      status: "ok",
-      totalXp: board.totalXp,
-      activeMiners: board.activeMiners,
-      leaderboard: board.leaderboard,
-      userSummary: board.userSummary,
-      merkleEpoch: snapshot
-        ? {
-            week: snapshot.week,
-            merkleRoot: snapshot.merkleRoot,
-            totalBudgetWei: snapshot.totalBudgetWei,
-            generatedAt: snapshot.generatedAt,
-          }
-        : null,
-      retainedMerkleWeeks: retainedSnapshots.map((entry) => entry.week),
-      userClaim,
-      userClaims,
-    }),
-  );
+  const payload = {
+    status: "ok",
+    totalXp: board.totalXp,
+    activeMiners: board.activeMiners,
+    leaderboard: board.leaderboard,
+    userSummary: resolveCachedUserSummary(board, normalizedWallet),
+    merkleEpoch: snapshot
+      ? {
+          week: snapshot.week,
+          merkleRoot: snapshot.merkleRoot,
+          totalBudgetWei: snapshot.totalBudgetWei,
+          generatedAt: snapshot.generatedAt,
+        }
+      : null,
+    retainedMerkleWeeks: retainedSnapshots.map((entry) => entry.week),
+    userClaim,
+    userClaims,
+  };
+
+  return applyNoStoreHeaders(NextResponse.json(payload));
 }
 
 interface SeasonXpPostBody {
@@ -145,6 +152,13 @@ export async function POST(request: NextRequest) {
     );
   }
 
+  if (!isSameOriginBrowserRequest(request)) {
+    return applyNoStoreHeaders(
+      NextResponse.json({ error: "Forbidden cross-origin admin request" }, { status: 403 }),
+      { varyCookie: true },
+    );
+  }
+
   const parsed = await readBoundedJsonBody<SeasonXpPostBody>(request, 4_096);
   if (!parsed.ok) {
     const status =
@@ -165,6 +179,7 @@ export async function POST(request: NextRequest) {
     }
     try {
       const pruned = pruneSeasonData({ maxEpoch });
+      invalidateSharedSeasonXpBoardCache();
       return applyNoStoreHeaders(
         NextResponse.json({
           status: "ok",
@@ -199,7 +214,8 @@ export async function POST(request: NextRequest) {
 
   try {
     const now = Date.now();
-    const board = loadCurrentSeasonXpBoard(null);
+    getPublicReadModelRevision();
+    const board = await getSharedSeasonXpBoard(getSeasonXpDataRevision(), now);
     const snapshot = buildSeasonMerkleSnapshot({
       week,
       miners: board.allMiners,
@@ -224,6 +240,7 @@ export async function POST(request: NextRequest) {
 
     setMetaJson(SEASON_MERKLE_META_KEY, snapshot);
     setMetaJson(SEASON_MERKLE_HISTORY_META_KEY, nextHistory);
+    invalidateSharedSeasonXpBoardCache();
     return applyNoStoreHeaders(
       NextResponse.json({
         status: "ok",
@@ -259,10 +276,18 @@ export async function DELETE(request: NextRequest) {
     );
   }
 
+  if (!isSameOriginBrowserRequest(request)) {
+    return applyNoStoreHeaders(
+      NextResponse.json({ error: "Forbidden cross-origin admin request" }, { status: 403 }),
+      { varyCookie: true },
+    );
+  }
+
   const rawMaxEpoch = request.nextUrl.searchParams.get("maxEpoch");
   let maxEpoch: number | undefined;
   if (rawMaxEpoch !== null && rawMaxEpoch.trim() !== "") {
-    const parsedMax = Number.parseInt(rawMaxEpoch.trim(), 10);
+    const trimmedMax = rawMaxEpoch.trim();
+    const parsedMax = /^[1-9]\d*$/.test(trimmedMax) ? Number(trimmedMax) : Number.NaN;
     if (!Number.isSafeInteger(parsedMax) || parsedMax < 1) {
       return applyNoStoreHeaders(
         NextResponse.json({ error: "Invalid maxEpoch query param" }, { status: 400 }),
@@ -274,6 +299,7 @@ export async function DELETE(request: NextRequest) {
 
   try {
     const pruned = pruneSeasonData({ maxEpoch });
+    invalidateSharedSeasonXpBoardCache();
     return applyNoStoreHeaders(
       NextResponse.json({
         status: "ok",

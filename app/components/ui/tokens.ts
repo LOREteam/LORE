@@ -5,24 +5,19 @@ export const uiTokens = {
     lg: "rounded-2xl",
   },
   focusRing:
-    "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400 focus-visible:ring-offset-1 focus-visible:ring-offset-[#060612]",
-  modalSurface: "border border-violet-500/20 bg-[#0d0d1a] shadow-2xl shadow-violet-500/10",
+    "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300/80 focus-visible:ring-offset-1 focus-visible:ring-offset-[#161114]",
+  modalSurface:
+    "border border-[#9b744f]/55 bg-linear-to-b from-[#231b1f] to-[#171217] shadow-[inset_0_1px_0_rgba(255,232,198,0.12),0_24px_64px_rgba(4,2,6,0.78)]",
   panelBase: "border transition-colors",
-  sectionLabel: "text-[10px] font-bold uppercase tracking-widest",
-  helperText: "text-[10px] text-slate-500",
+  sectionLabel: "text-[13px] font-semibold tracking-tight text-[#cbbca8]",
+  helperText: "text-[13px] text-[#b4a390]",
   inputBase:
-    "w-full bg-[#060612] border px-3 py-2 text-sm text-white placeholder:text-slate-500 outline-none transition-all duration-200",
-  /** Reusable shadow presets to avoid inline duplication */
+    "w-full bg-[#191418] border px-3 py-2 text-sm text-[#f5ebd8] placeholder:text-[#8f7f70] outline-none transition-colors duration-150",
   shadow: {
-    /** Subtle inset + outer glow for panels */
-    panelInset: "shadow-[inset_0_1px_0_rgba(255,255,255,0.04),0_0_20px_rgba(139,92,246,0.06)]",
-    /** Standard inset-only top highlight */
-    insetHighlight: "shadow-[inset_0_1px_0_rgba(255,255,255,0.04)]",
-    /** Violet glow for cards */
-    cardGlow: "shadow-[0_0_16px_rgba(139,92,246,0.05)]",
+    panelInset: "shadow-[inset_0_1px_0_rgba(255,232,198,0.1)]",
+    insetHighlight: "shadow-[inset_0_1px_0_rgba(255,232,198,0.08)]",
+    cardGlow: "shadow-[0_10px_24px_rgba(4,2,6,0.45)]",
   },
-  /** Semantic label for secondary/muted text — passes WCAG AA on dark bg */
-  mutedText: "text-slate-500",
-  /** Very muted text for decorative labels */
-  dimText: "text-slate-600",
+  mutedText: "text-[#cbbca8]",
+  dimText: "text-[#a49380]",
 } as const;

@@ -1,4 +1,4 @@
-import { decodeEventLog, encodeEventTopics, toHex } from "viem";
+import { decodeEventLog, getAbiItem } from "viem";
 import {
   GAME_ABI as GENERATED_LIVE_STATE_ABI,
   GAME_EVENTS_ABI as LIVE_STATE_EVENTS_ABI,
@@ -10,6 +10,10 @@ import {
   CONTRACT_DEPLOY_BLOCK,
   isSafePositiveInteger,
 } from "../_lib/dataBridge";
+import {
+  isRpcLogRangeLimitError,
+  resolveReducedRpcLogChunk,
+} from "../_lib/rpcLogRange";
 import { parseLineaAmountWei } from "../../lib/tokenAmountMath";
 import {
   LIVE_STATE_LOG_SCAN_CHUNK,
@@ -25,11 +29,10 @@ import {
   withLiveStateTimeout,
 } from "./runtimePolicy";
 import {
+  getActiveStandingOrdersForEpoch,
   getBetJackpotContributionsWeiAfterBlocks,
   getEpochMapByIds,
-  getEpochTilePoolsWei,
-  getEpochTileUserCounts,
-  getEpochTileUserSets,
+  getEpochTileSummary,
   getMetaBigInt,
   getMetaJson,
   getMetaNumber,
@@ -47,14 +50,26 @@ const LIVE_STATE_SNAPSHOT_META_KEY = "snapshot:live-state:v1";
 const LIVE_STATE_SNAPSHOT_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 
 export const LIVE_STATE_ABI = GENERATED_LIVE_STATE_ABI;
-const [betPlacedSig] = encodeEventTopics({ abi: LIVE_STATE_EVENTS_ABI, eventName: "BatchBetPlaced" });
+const BATCH_BET_PLACED_EVENT = getAbiItem({
+  abi: LIVE_STATE_EVENTS_ABI,
+  name: "BatchBetPlaced",
+});
 
 export type LiveStatePayload = {
   currentEpoch: string;
   epochEndTime: string | null;
+  currentBlock?: string | null;
+  epochEndBlock?: string | null;
+  epochBlocks?: string | null;
+  pendingEpochBlocks?: string | null;
+  pendingEpochBlocksEta?: string | null;
   jackpotInfo: string[] | null;
+  surgeActiveRounds: string | null;
+  grandActiveRounds: string | null;
   rolloverPool: string | null;
   currentEpochData: [string, string, string, boolean, boolean, boolean] | null;
+  previousEpoch?: string | null;
+  previousEpochData?: [string, string, string, boolean, boolean, boolean] | null;
   tileData: { pools: string[]; users: string[] } | null;
   tileUserCounts: number[] | null;
   indexedTilePools: string[] | null;
@@ -95,17 +110,7 @@ let liveStateSnapshotCache: CachedLiveStateSnapshot | null = null;
 let liveStateTileUserScan: LiveStateTileUserScan | null = null;
 
 function isTooManyResultsError(err: unknown): boolean {
-  const message = err instanceof Error ? err.message.toLowerCase() : String(err).toLowerCase();
-  return (
-    message.includes("more than 10000 results") ||
-    message.includes("query returned more than 10000 results") ||
-    message.includes("block range") ||
-    message.includes("max block") ||
-    message.includes("too large") ||
-    (message.includes("range") && message.includes("exceeds limit")) ||
-    message.includes("request exceeds defined limit") ||
-    message.includes("exceeds the max")
-  );
+  return isRpcLogRangeLimitError(err);
 }
 
 function hasAnyPositivePool(tileData: LiveStateTileTuple | null) {
@@ -123,7 +128,6 @@ async function scanEpochTileUserCountsFromChain(
   seedTileUsers?: Set<string>[],
   gridSize = 25,
 ) {
-  const epochTopic = toHex(epoch, { size: 32 });
   const scanStartedAt = Date.now();
   const deadlineAt = scanStartedAt > Number.MAX_SAFE_INTEGER - LIVE_STATE_TILE_USER_COUNTS_TIMEOUT_MS
     ? Number.MAX_SAFE_INTEGER
@@ -161,7 +165,8 @@ async function scanEpochTileUserCountsFromChain(
       topics: log.topics,
     });
     if (decoded.eventName === "BatchBetPlaced") {
-      const args = decoded.args as { user: string; tileMask: number | bigint };
+      const args = decoded.args as { user: string; epoch: bigint; tileMask: number | bigint };
+      if (args.epoch !== epoch) return;
       const maskNum = typeof args.tileMask === "bigint" ? Number(args.tileMask) : Number(args.tileMask);
       if (!Number.isSafeInteger(maskNum) || maskNum <= 0 || maskNum > 0x1ffffff) return;
       const tileIds: number[] = [];
@@ -176,65 +181,87 @@ async function scanEpochTileUserCountsFromChain(
     }
   };
 
-  for (const topic0 of [betPlacedSig]) {
-    let cursor = fromBlock;
-    let chunkSize = LIVE_STATE_LOG_SCAN_CHUNK;
-    while (cursor <= toBlock) {
-      if (
-        rpcCalls >= LIVE_STATE_TILE_USER_SCAN_MAX_RPC_CALLS ||
-        queriedBlockWindows >= LIVE_STATE_TILE_USER_SCAN_MAX_BLOCK_QUERIES ||
-        observedLogs >= LIVE_STATE_TILE_USER_SCAN_MAX_LOGS ||
-        Date.now() >= deadlineAt
-      ) return null;
+  let cursor = fromBlock;
+  let maxChunkSize = LIVE_STATE_LOG_SCAN_CHUNK;
+  let chunkSize = maxChunkSize;
+  while (cursor <= toBlock) {
+    if (
+      rpcCalls >= LIVE_STATE_TILE_USER_SCAN_MAX_RPC_CALLS ||
+      queriedBlockWindows >= LIVE_STATE_TILE_USER_SCAN_MAX_BLOCK_QUERIES ||
+      observedLogs >= LIVE_STATE_TILE_USER_SCAN_MAX_LOGS ||
+      Date.now() >= deadlineAt
+    ) return null;
 
-      const remainingBlockBudget = LIVE_STATE_TILE_USER_SCAN_MAX_BLOCK_QUERIES - queriedBlockWindows;
-      const scanWindow = planLiveStateLogScanWindow({
-        cursor,
-        toBlock,
-        chunkSize,
-        remainingBlockBudget,
+    const remainingBlockBudget = LIVE_STATE_TILE_USER_SCAN_MAX_BLOCK_QUERIES - queriedBlockWindows;
+    const scanWindow = planLiveStateLogScanWindow({
+      cursor,
+      toBlock,
+      chunkSize,
+      remainingBlockBudget,
+    });
+    if (!scanWindow) return null;
+    const { requestedBlocks, chunkTo } = scanWindow;
+    rpcCalls += 1;
+
+    try {
+      const logs = await publicClient.getLogs({
+        address: CONTRACT_ADDRESS,
+        event: BATCH_BET_PLACED_EVENT,
+        args: { epoch },
+        fromBlock: cursor,
+        toBlock: chunkTo,
       });
-      if (!scanWindow) return null;
-      const { requestedBlocks, chunkTo } = scanWindow;
-      rpcCalls += 1;
       queriedBlockWindows += requestedBlocks;
-
-      try {
-        const logs = await publicClient.getLogs({
-          address: CONTRACT_ADDRESS,
-          topics: [topic0, null, epochTopic],
-          fromBlock: cursor,
-          toBlock: chunkTo,
-        } as Parameters<typeof publicClient.getLogs>[0]);
-        if (
-          Date.now() >= deadlineAt ||
-          logs.length > LIVE_STATE_TILE_USER_SCAN_MAX_LOGS - observedLogs
-        ) return null;
-        observedLogs += logs.length;
-        for (const log of logs) {
-          try {
-            decodeTileLog(log);
-          } catch {
-            // Ignore malformed logs and keep best-effort tile counts.
-          }
+      if (
+        Date.now() >= deadlineAt ||
+        logs.length > LIVE_STATE_TILE_USER_SCAN_MAX_LOGS - observedLogs
+      ) return null;
+      observedLogs += logs.length;
+      for (const log of logs) {
+        try {
+          decodeTileLog(log);
+        } catch {
+          // Ignore malformed logs and keep best-effort tile counts.
         }
-        cursor = chunkTo + 1n;
-        if (chunkSize < LIVE_STATE_LOG_SCAN_CHUNK) {
-          chunkSize =
-            chunkSize * 2n > LIVE_STATE_LOG_SCAN_CHUNK ? LIVE_STATE_LOG_SCAN_CHUNK : chunkSize * 2n;
-        }
-      } catch (err) {
-        if (!isTooManyResultsError(err) || chunkSize <= LIVE_STATE_LOG_SCAN_MIN_CHUNK) {
-          throw err;
-        }
-        const nextChunk = chunkSize / 2n;
-        chunkSize = nextChunk < LIVE_STATE_LOG_SCAN_MIN_CHUNK ? LIVE_STATE_LOG_SCAN_MIN_CHUNK : nextChunk;
       }
+      cursor = chunkTo + 1n;
+      if (chunkSize < maxChunkSize) {
+        chunkSize =
+          chunkSize * 2n > maxChunkSize ? maxChunkSize : chunkSize * 2n;
+      }
+    } catch (err) {
+      if (!isTooManyResultsError(err)) {
+        throw err;
+      }
+      const reduced = resolveReducedRpcLogChunk({
+        currentChunk: chunkSize,
+        maxChunk: maxChunkSize,
+        minChunk: LIVE_STATE_LOG_SCAN_MIN_CHUNK,
+        error: err,
+      });
+      if (!reduced) {
+        throw err;
+      }
+      chunkSize = reduced.nextChunk;
+      maxChunkSize = reduced.nextMaxChunk;
     }
   }
 
-  return perTile.map((set) => set.size);
+  return {
+    counts: perTile.map((set) => set.size),
+    sets: perTile,
+  };
 }
+
+let cachedTileUserDeltaScan: {
+  epoch: bigint;
+  fromBlock: bigint;
+  toBlock: bigint;
+  gridSize: number;
+  seedSignature: string;
+  counts: number[];
+  sets: Set<string>[];
+} | null = null;
 
 export function fetchEpochTileUserCountsFromChain(
   epoch: bigint,
@@ -244,6 +271,56 @@ export function fetchEpochTileUserCountsFromChain(
   gridSize = 25,
 ) {
   const seedSignature = seedTileUsers?.map((set) => set.size).join(",") ?? "none";
+  const cachedDelta = cachedTileUserDeltaScan;
+  if (
+    cachedDelta &&
+    cachedDelta.epoch === epoch &&
+    cachedDelta.fromBlock === fromBlock &&
+    cachedDelta.gridSize === gridSize &&
+    cachedDelta.seedSignature === seedSignature
+  ) {
+    if (toBlock === cachedDelta.toBlock) {
+      return Promise.resolve(cachedDelta.counts);
+    }
+    if (toBlock > cachedDelta.toBlock) {
+      const deltaFrom = BigInt(cachedDelta.toBlock) + BigInt(1);
+      const deltaKey = `${epoch}:${deltaFrom}:${toBlock}:${gridSize}:${seedSignature}`;
+      if (liveStateTileUserScan) {
+        return liveStateTileUserScan.key === deltaKey
+          ? liveStateTileUserScan.promise
+          : Promise.resolve(cachedDelta.counts);
+      }
+      const deltaBaseSets = cachedDelta.sets;
+      const deltaTask: Promise<number[] | null> = scanEpochTileUserCountsFromChain(
+        epoch,
+        deltaFrom,
+        toBlock,
+        deltaBaseSets,
+        gridSize,
+      )
+        .then((res) => {
+          if (!res) return null;
+          cachedTileUserDeltaScan = {
+            epoch,
+            fromBlock,
+            toBlock,
+            gridSize,
+            seedSignature,
+            counts: res.counts,
+            sets: res.sets,
+          };
+          return res.counts;
+        })
+        .finally(() => {
+          if (liveStateTileUserScan?.promise === deltaTask) {
+            liveStateTileUserScan = null;
+          }
+        });
+      liveStateTileUserScan = { key: deltaKey, promise: deltaTask };
+      return deltaTask;
+    }
+  }
+
   const key = `${epoch}:${fromBlock}:${toBlock}:${gridSize}:${seedSignature}`;
   if (liveStateTileUserScan) {
     return liveStateTileUserScan.key === key
@@ -257,11 +334,25 @@ export function fetchEpochTileUserCountsFromChain(
     toBlock,
     seedTileUsers,
     gridSize,
-  ).finally(() => {
-    if (liveStateTileUserScan?.promise === task) {
-      liveStateTileUserScan = null;
-    }
-  });
+  )
+    .then((res) => {
+      if (!res) return null;
+      cachedTileUserDeltaScan = {
+        epoch,
+        fromBlock,
+        toBlock,
+        gridSize,
+        seedSignature,
+        counts: res.counts,
+        sets: res.sets,
+      };
+      return res.counts;
+    })
+    .finally(() => {
+      if (liveStateTileUserScan?.promise === task) {
+        liveStateTileUserScan = null;
+      }
+    });
   liveStateTileUserScan = { key, promise: task };
   return task;
 }
@@ -328,20 +419,25 @@ function getLiveStateSnapshotSignature(payload: LiveStatePayload | null) {
   return JSON.stringify(stablePayload);
 }
 
+const LIVE_STATE_SNAPSHOT_PERSIST_HEARTBEAT_MS = 60_000;
+
 export function saveLiveStateSnapshot(payload: LiveStatePayload, source: "indexed") {
   const signature = getLiveStateSnapshotSignature(payload);
   const savedAt = Date.now();
+  const previousSavedAt = liveStateSnapshotCache?.savedAt ?? 0;
   if (lastLiveStateSnapshotSignature === signature) {
     liveStateSnapshotCache = {
       payload,
       savedAt,
       loadedAt: savedAt,
     };
-    setMetaJson(LIVE_STATE_SNAPSHOT_META_KEY, {
-      payload,
-      savedAt,
-      source,
-    });
+    if (savedAt - previousSavedAt >= LIVE_STATE_SNAPSHOT_PERSIST_HEARTBEAT_MS) {
+      setMetaJson(LIVE_STATE_SNAPSHOT_META_KEY, {
+        payload,
+        savedAt,
+        source,
+      });
+    }
     return;
   }
   lastLiveStateSnapshotSignature = signature;
@@ -406,6 +502,40 @@ function buildStoredJackpotInfoFallback(snapshot: LiveStatePayload | null, recen
   ];
 }
 
+function mergeStandingOrderTileUsers(
+  epochNumber: number | null,
+  baseCounts: number[] | null,
+  seedSets?: Set<string>[],
+): { counts: number[] | null; sets: Set<string>[] | undefined } {
+  if (epochNumber === null || !isSafePositiveInteger(epochNumber)) {
+    return { counts: baseCounts, sets: seedSets };
+  }
+  const activeOrders = getActiveStandingOrdersForEpoch(epochNumber);
+  if (activeOrders.length === 0) {
+    return { counts: baseCounts, sets: seedSets };
+  }
+  const sets: Set<string>[] = Array.from({ length: 25 }, (_, index) => {
+    const s = new Set<string>(seedSets?.[index] ?? []);
+    return s;
+  });
+  let addedAny = false;
+  for (const order of activeOrders) {
+    const user = order.user.trim().toLowerCase();
+    if (!user) continue;
+    for (const tileId of order.tileIds) {
+      if (Number.isInteger(tileId) && tileId >= 1 && tileId <= 25) {
+        sets[tileId - 1]?.add(user);
+        addedAny = true;
+      }
+    }
+  }
+  if (!addedAny) {
+    return { counts: baseCounts, sets: seedSets };
+  }
+  const counts = sets.map((set, index) => Math.max(baseCounts?.[index] ?? 0, set.size));
+  return { counts, sets };
+}
+
 export function buildStoredLiveStateBootstrap(): LiveStatePayload | null {
   const recentJackpots = getRecentJackpots(64);
   const watermark = getStoredLiveStateBootstrapWatermark(recentJackpots);
@@ -421,9 +551,18 @@ export function buildStoredLiveStateBootstrap(): LiveStatePayload | null {
   }
 
   const currentEpoch = String(storedCurrentEpochNumber);
-  const indexedTilePoolsWei = getEpochTilePoolsWei(storedCurrentEpochNumber);
+  const {
+    tilePoolsWei: indexedTilePoolsWei,
+    tileUserCounts: baseTileUserCounts,
+    tileUserSets,
+  } = getEpochTileSummary(storedCurrentEpochNumber);
+  const { counts: mergedTileUserCounts } = mergeStandingOrderTileUsers(
+    storedCurrentEpochNumber,
+    baseTileUserCounts,
+    tileUserSets,
+  );
+  const tileUserCounts = mergedTileUserCounts ?? baseTileUserCounts;
   const indexedTilePools = indexedTilePoolsWei.map((value) => value.toString());
-  const tileUserCounts = getEpochTileUserCounts(storedCurrentEpochNumber);
   const epochRow = getEpochMapByIds([storedCurrentEpochNumber])[currentEpoch];
   const totalPoolWei = indexedTilePoolsWei.reduce((acc, value) => acc + value, 0n);
   const snapshot = loadLiveStateSnapshot(Number.POSITIVE_INFINITY);
@@ -433,13 +572,20 @@ export function buildStoredLiveStateBootstrap(): LiveStatePayload | null {
   const payload: LiveStatePayload = {
     currentEpoch,
     epochEndTime: sameEpochSnapshot?.epochEndTime ?? snapshot?.epochEndTime ?? null,
+    currentBlock: snapshot?.currentBlock ?? null,
+    epochEndBlock: sameEpochSnapshot?.epochEndBlock ?? snapshot?.epochEndBlock ?? null,
+    epochBlocks: snapshot?.epochBlocks ?? null,
+    pendingEpochBlocks: snapshot?.pendingEpochBlocks ?? null,
+    pendingEpochBlocksEta: snapshot?.pendingEpochBlocksEta ?? null,
     jackpotInfo: storedJackpotInfo,
+    surgeActiveRounds: sameEpochSnapshot?.surgeActiveRounds ?? snapshot?.surgeActiveRounds ?? null,
+    grandActiveRounds: sameEpochSnapshot?.grandActiveRounds ?? snapshot?.grandActiveRounds ?? null,
     rolloverPool: snapshot?.rolloverPool ?? "0",
     currentEpochData:
       epochRow != null
         ? [
-            epochRow.totalPool,
-            epochRow.rewardPool,
+            parseLineaAmountWei(epochRow.totalPool).toString(),
+            parseLineaAmountWei(epochRow.rewardPool).toString(),
             String(epochRow.winningTile ?? 0),
             false,
             Boolean(epochRow.isDailyJackpot),
@@ -474,14 +620,18 @@ export function buildStoredLiveStateBootstrap(): LiveStatePayload | null {
 
 export async function buildLiveStatePayload(): Promise<LiveStatePayload> {
   const snapshot = loadLiveStateSnapshot();
-  const currentEpoch = await readLiveStateContract(
-    "currentEpoch",
-    publicClient.readContract({
-      address: CONTRACT_ADDRESS,
-      abi: LIVE_STATE_ABI,
-      functionName: "currentEpoch",
-    }),
-  );
+  const [liveCurrentEpoch, headBlock] = await Promise.all([
+    readLiveStateContract(
+      "currentEpoch",
+      publicClient.readContract({
+        address: CONTRACT_ADDRESS,
+        abi: LIVE_STATE_ABI,
+        functionName: "currentEpoch",
+      }),
+    ),
+    readLiveStateContract("blockNumber", publicClient.getBlockNumber()),
+  ]);
+  const previousEpochBigInt = liveCurrentEpoch > 1n ? liveCurrentEpoch - 1n : null;
 
   const snapshotResults = await readLiveStateContract(
     "snapshot",
@@ -507,13 +657,13 @@ export async function buildLiveStatePayload(): Promise<LiveStatePayload> {
           address: CONTRACT_ADDRESS,
           abi: LIVE_STATE_ABI,
           functionName: "epochs",
-          args: [currentEpoch],
+          args: [liveCurrentEpoch],
         },
         {
           address: CONTRACT_ADDRESS,
           abi: LIVE_STATE_ABI,
           functionName: "getTileData",
-          args: [currentEpoch],
+          args: [liveCurrentEpoch],
         },
         {
           address: CONTRACT_ADDRESS,
@@ -545,6 +695,42 @@ export async function buildLiveStatePayload(): Promise<LiveStatePayload> {
           abi: LIVE_STATE_ABI,
           functionName: "grandWindowStart",
         },
+        {
+          address: CONTRACT_ADDRESS,
+          abi: LIVE_STATE_ABI,
+          functionName: "epochEndBlock",
+        },
+        {
+          address: CONTRACT_ADDRESS,
+          abi: LIVE_STATE_ABI,
+          functionName: "epochBlocks",
+        },
+        {
+          address: CONTRACT_ADDRESS,
+          abi: LIVE_STATE_ABI,
+          functionName: "pendingEpochBlocks",
+        },
+        {
+          address: CONTRACT_ADDRESS,
+          abi: LIVE_STATE_ABI,
+          functionName: "pendingEpochBlocksEta",
+        },
+        {
+          address: CONTRACT_ADDRESS,
+          abi: LIVE_STATE_ABI,
+          functionName: "surgeActiveRounds",
+        },
+        {
+          address: CONTRACT_ADDRESS,
+          abi: LIVE_STATE_ABI,
+          functionName: "grandActiveRounds",
+        },
+        {
+          address: CONTRACT_ADDRESS,
+          abi: LIVE_STATE_ABI,
+          functionName: "epochs",
+          args: [previousEpochBigInt ?? 0n],
+        },
       ],
     }),
   );
@@ -560,8 +746,22 @@ export async function buildLiveStatePayload(): Promise<LiveStatePayload> {
   const grandPoolRes = snapshotResults[8];
   const surgeWindowStartRes = snapshotResults[9];
   const grandWindowStartRes = snapshotResults[10];
+  const epochEndBlockRes = snapshotResults[11];
+  const epochBlocksRes = snapshotResults[12];
+  const pendingEpochBlocksRes = snapshotResults[13];
+  const pendingEpochBlocksEtaRes = snapshotResults[14];
+  const surgeActiveRoundsRes = snapshotResults[15];
+  const grandActiveRoundsRes = snapshotResults[16];
+  const previousEpochDataRes = previousEpochBigInt !== null ? snapshotResults[17] : undefined;
   const normalizedCurrentEpochData =
     currentEpochData.status === "success" ? normalizeV11EpochTuple(currentEpochData.result) : null;
+  const normalizedPreviousEpochData =
+    previousEpochDataRes && previousEpochDataRes.status === "success"
+      ? normalizeV11EpochTuple(previousEpochDataRes.result)
+      : null;
+  const recentJackpots = getRecentJackpots(64);
+  const latestDaily = recentJackpots.find((row) => row.kind === "daily") ?? null;
+  const latestWeekly = recentJackpots.find((row) => row.kind === "weekly") ?? null;
   const liveJackpotTuple =
     surgePoolRes.status === "success" || grandPoolRes.status === "success"
       ? buildV11JackpotTuple({
@@ -569,19 +769,43 @@ export async function buildLiveStatePayload(): Promise<LiveStatePayload> {
           grandPool: grandPoolRes.status === "success" ? (grandPoolRes.result as bigint) : 0n,
           surgeWindowStart: surgeWindowStartRes.status === "success" ? (surgeWindowStartRes.result as bigint) : 0n,
           grandWindowStart: grandWindowStartRes.status === "success" ? (grandWindowStartRes.result as bigint) : 0n,
+          lastSurgeEpoch: latestDaily
+            ? BigInt(latestDaily.epoch)
+            : snapshot?.jackpotInfo?.[4]
+              ? BigInt(snapshot.jackpotInfo[4])
+              : 0n,
+          lastGrandEpoch: latestWeekly
+            ? BigInt(latestWeekly.epoch)
+            : snapshot?.jackpotInfo?.[5]
+              ? BigInt(snapshot.jackpotInfo[5])
+              : 0n,
+          lastSurgeAmount: latestDaily
+            ? parseLineaAmountWei(latestDaily.amount)
+            : snapshot?.jackpotInfo?.[6]
+              ? BigInt(snapshot.jackpotInfo[6])
+              : 0n,
+          lastGrandAmount: latestWeekly
+            ? parseLineaAmountWei(latestWeekly.amount)
+            : snapshot?.jackpotInfo?.[7]
+              ? BigInt(snapshot.jackpotInfo[7])
+              : 0n,
         })
       : null;
-  const currentEpochString = currentEpoch.toString();
+  const currentEpochString = liveCurrentEpoch.toString();
   const sameEpochSnapshot = snapshot?.currentEpoch === currentEpochString ? snapshot : null;
-  const currentEpochNumber = parseLiveStateChainEpoch(currentEpoch);
-  const indexedTileUserCounts =
+  const currentEpochNumber = parseLiveStateChainEpoch(liveCurrentEpoch);
+  const epochTileSummary =
     currentEpochNumber !== null
-      ? getEpochTileUserCounts(currentEpochNumber)
+      ? getEpochTileSummary(currentEpochNumber)
       : null;
-  const indexedTilePools =
-    currentEpochNumber !== null
-      ? getEpochTilePoolsWei(currentEpochNumber).map((value) => value.toString())
-      : sameEpochSnapshot?.indexedTilePools ?? null;
+  const { counts: indexedTileUserCounts, sets: indexedTileUserSets } = mergeStandingOrderTileUsers(
+    currentEpochNumber,
+    epochTileSummary?.tileUserCounts ?? null,
+    epochTileSummary?.tileUserSets,
+  );
+  const indexedTilePools = epochTileSummary
+    ? epochTileSummary.tilePoolsWei.map((value) => value.toString())
+    : sameEpochSnapshot?.indexedTilePools ?? null;
   const liveTileTuple =
     tileData.status === "success" ? (tileData.result as LiveStateTileTuple) : null;
   const shouldRefreshCurrentEpochTileUserCounts =
@@ -591,7 +815,7 @@ export async function buildLiveStatePayload(): Promise<LiveStatePayload> {
   if (shouldRefreshCurrentEpochTileUserCounts) {
     try {
       const recoveredTileUserCounts = await fetchEpochTileUserCountsFromChain(
-        currentEpoch,
+        liveCurrentEpoch,
         (() => {
           const lastIndexedBlock = getMetaBigInt("lastIndexedBlock");
           if (!lastIndexedBlock || lastIndexedBlock < CONTRACT_DEPLOY_BLOCK) {
@@ -599,13 +823,17 @@ export async function buildLiveStatePayload(): Promise<LiveStatePayload> {
           }
           return lastIndexedBlock + 1n;
         })(),
-        await publicClient.getBlockNumber(),
+        headBlock,
         hasAnyPositiveCount(indexedTileUserCounts)
-          ? getEpochTileUserSets(currentEpochNumber)
+          ? indexedTileUserSets
           : undefined,
       );
       if (recoveredTileUserCounts) {
-        tileUserCounts = recoveredTileUserCounts;
+        tileUserCounts = mergeStandingOrderTileUsers(
+          currentEpochNumber,
+          recoveredTileUserCounts,
+          indexedTileUserSets,
+        ).counts ?? recoveredTileUserCounts;
       }
     } catch {
       tileUserCounts = indexedTileUserCounts ?? sameEpochSnapshot?.tileUserCounts ?? null;
@@ -618,9 +846,34 @@ export async function buildLiveStatePayload(): Promise<LiveStatePayload> {
       epochEndTime.status === "success"
         ? epochEndTime.result.toString()
         : sameEpochSnapshot?.epochEndTime ?? null,
+    currentBlock: headBlock.toString(),
+    epochEndBlock:
+      epochEndBlockRes.status === "success"
+        ? epochEndBlockRes.result.toString()
+        : sameEpochSnapshot?.epochEndBlock ?? null,
+    epochBlocks:
+      epochBlocksRes.status === "success"
+        ? epochBlocksRes.result.toString()
+        : snapshot?.epochBlocks ?? null,
+    pendingEpochBlocks:
+      pendingEpochBlocksRes.status === "success"
+        ? pendingEpochBlocksRes.result.toString()
+        : snapshot?.pendingEpochBlocks ?? null,
+    pendingEpochBlocksEta:
+      pendingEpochBlocksEtaRes.status === "success"
+        ? pendingEpochBlocksEtaRes.result.toString()
+        : snapshot?.pendingEpochBlocksEta ?? null,
     jackpotInfo: liveJackpotTuple
       ? liveJackpotTuple.map((value) => value.toString())
       : snapshot?.jackpotInfo ?? null,
+    surgeActiveRounds:
+      surgeActiveRoundsRes.status === "success"
+        ? surgeActiveRoundsRes.result.toString()
+        : snapshot?.surgeActiveRounds ?? null,
+    grandActiveRounds:
+      grandActiveRoundsRes.status === "success"
+        ? grandActiveRoundsRes.result.toString()
+        : snapshot?.grandActiveRounds ?? null,
     rolloverPool:
       rolloverPool.status === "success" ? rolloverPool.result.toString() : snapshot?.rolloverPool ?? null,
     currentEpochData: normalizedCurrentEpochData
@@ -633,6 +886,17 @@ export async function buildLiveStatePayload(): Promise<LiveStatePayload> {
           normalizedCurrentEpochData[5],
         ]
       : sameEpochSnapshot?.currentEpochData ?? null,
+    previousEpoch: previousEpochBigInt !== null ? previousEpochBigInt.toString() : null,
+    previousEpochData: normalizedPreviousEpochData
+      ? [
+          normalizedPreviousEpochData[0].toString(),
+          normalizedPreviousEpochData[1].toString(),
+          normalizedPreviousEpochData[2].toString(),
+          normalizedPreviousEpochData[3],
+          normalizedPreviousEpochData[4],
+          normalizedPreviousEpochData[5],
+        ]
+      : sameEpochSnapshot?.previousEpochData ?? null,
     tileData:
       tileData.status === "success"
         ? {
@@ -669,4 +933,28 @@ export async function getLiveStatePayloadWithSnapshotFallback(): Promise<LiveSta
     loadSnapshot: () => loadLiveStateSnapshot(Number.POSITIVE_INFINITY),
     buildStoredBootstrap: buildStoredLiveStateBootstrap,
   });
+}
+
+let sharedLiveStateCacheEntry: { payload: LiveStatePayload; expiresAt: number } | null = null;
+let sharedLiveStateInflight: Promise<LiveStatePayload> | null = null;
+
+export async function getSharedLiveStatePayload(ttlMs = 1_500): Promise<LiveStatePayload> {
+  const now = Date.now();
+  if (sharedLiveStateCacheEntry && sharedLiveStateCacheEntry.expiresAt > now) {
+    return sharedLiveStateCacheEntry.payload;
+  }
+  if (!sharedLiveStateInflight) {
+    sharedLiveStateInflight = getLiveStatePayloadWithSnapshotFallback()
+      .then((payload) => {
+        sharedLiveStateCacheEntry = {
+          payload,
+          expiresAt: Date.now() + Math.max(250, ttlMs),
+        };
+        return payload;
+      })
+      .finally(() => {
+        sharedLiveStateInflight = null;
+      });
+  }
+  return sharedLiveStateInflight;
 }

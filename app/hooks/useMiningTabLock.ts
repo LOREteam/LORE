@@ -44,10 +44,7 @@ export function createNativeTabLockController(
       if (!lockManager) return false;
 
       return new Promise((resolve) => {
-        let release!: () => void;
-        const hold = new Promise<void>((releaseHold) => {
-          release = releaseHold;
-        });
+        const { promise: hold, resolve: release } = Promise.withResolvers<void>();
 
         try {
           void lockManager

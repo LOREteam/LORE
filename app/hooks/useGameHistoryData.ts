@@ -52,7 +52,8 @@ export function useGameHistoryData(options: UseGameHistoryDataOptions) {
     })),
     query: {
       enabled: historyEpochsList.length > 0 && isPageVisible,
-      refetchInterval: historyDetailed ? 15000 : 90000,
+      refetchInterval: historyDetailed ? 25_000 : 300_000,
+      staleTime: historyDetailed ? 15_000 : 120_000,
     },
   });
 
@@ -82,7 +83,7 @@ export function useGameHistoryData(options: UseGameHistoryDataOptions) {
     contracts: historyUserBetsCalls,
     query: {
       enabled: historyDetailed && historyUserBetsCalls.length > 0 && isPageVisible,
-      refetchInterval: 15000,
+      refetchInterval: 25_000,
     },
   });
 

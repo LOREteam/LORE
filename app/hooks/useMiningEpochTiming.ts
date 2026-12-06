@@ -57,18 +57,45 @@ export async function awaitEpochReadyToBet({
         continue;
       }
 
-      const endTime = (await withMiningRpcTimeout(
-        client.readContract({
-          address: CONTRACT_ADDRESS,
-          abi: GAME_ABI,
-          functionName: "epochEndTime",
-        }),
-        "epochTiming.epochEndTime",
-      )) as bigint;
+      const [endTime, endBlockRaw, headBlock, liveEpoch] = await Promise.all([
+        withMiningRpcTimeout(
+          client.readContract({
+            address: CONTRACT_ADDRESS,
+            abi: GAME_ABI,
+            functionName: "epochEndTime",
+          }),
+          "epochTiming.epochEndTime",
+        ) as Promise<bigint>,
+        withMiningRpcTimeout(
+          client.readContract({
+            address: CONTRACT_ADDRESS,
+            abi: GAME_ABI,
+            functionName: "epochEndBlock",
+          }),
+          "epochTiming.epochEndBlock",
+        ) as Promise<bigint | number>,
+        withMiningRpcTimeout(client.getBlockNumber(), "epochTiming.blockNumber"),
+        withMiningRpcTimeout(
+          client.readContract({
+            address: CONTRACT_ADDRESS,
+            abi: GAME_ABI,
+            functionName: "currentEpoch",
+          }),
+          "epochTiming.currentEpoch.wait",
+        ) as Promise<bigint>,
+      ]);
+      // Someone else already settled our last epoch; epochEndBlock now belongs to the next round.
+      if (liveEpoch > lastPlacedEpoch) break;
       const nowSec = BigInt(Math.floor(Date.now() / 1000));
-      if (nowSec >= endTime) break;
+      // V11.2 block-anchored settlement: the entropy block is epochEndBlock + 1, so the next bet can
+      // settle the previous round in 1 tx only once the head block is strictly past it.
+      const readyBlock = BigInt(endBlockRaw) + 1n;
+      if (headBlock > readyBlock) break;
 
-      const secLeft = Number(endTime - nowSec);
+      const blocksLeft = Number(readyBlock + 1n - headBlock);
+      const secLeftByBlocks = blocksLeft * 2;
+      const secLeftByTime = nowSec >= endTime ? 0 : Number(endTime - nowSec);
+      const secLeft = Math.max(secLeftByBlocks, secLeftByTime);
       const waitMs = secLeft <= 10
         ? Math.min(secLeft * 1000 + 100, 300)
         : secLeft <= 60

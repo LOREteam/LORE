@@ -180,4 +180,50 @@ test("HeaderJackpots renders active Daily and Weekly jackpot cards and awarded s
     }),
   );
   assert.match(v11PityReadyMarkup, /Pity ready/);
+
+  const v11ActiveRoundsMarkup = renderToStaticMarkup(
+    React.createElement(HeaderJackpots, {
+      jackpotInfo: {
+        dailyPool: 18,
+        weeklyPool: 140,
+        lastDailyDay: nowSec - 600,
+        lastWeeklyWeek: nowSec - 3600,
+        lastDailyJackpotEpoch: null,
+        lastWeeklyJackpotEpoch: null,
+        lastDailyJackpotAmount: 0,
+        lastWeeklyJackpotAmount: 0,
+        surgeActiveRounds: 42,
+        grandActiveRounds: 1250,
+      },
+      historyReady: true,
+      initialNowMs: nowMs,
+      isPageVisible: true,
+      jackpotHistory: [],
+    }),
+  );
+  assert.match(v11ActiveRoundsMarkup, /42 \/ 120 rounds/);
+  assert.match(v11ActiveRoundsMarkup, /1,250 \/ 4,320 rounds/);
+
+  const v11ActivePityMarkup = renderToStaticMarkup(
+    React.createElement(HeaderJackpots, {
+      jackpotInfo: {
+        dailyPool: 25,
+        weeklyPool: 250,
+        lastDailyDay: nowSec - 600,
+        lastWeeklyWeek: nowSec - 3600,
+        lastDailyJackpotEpoch: null,
+        lastWeeklyJackpotEpoch: null,
+        lastDailyJackpotAmount: 0,
+        lastWeeklyJackpotAmount: 0,
+        surgeActiveRounds: 120,
+        grandActiveRounds: 4320,
+      },
+      historyReady: true,
+      initialNowMs: nowMs,
+      isPageVisible: true,
+      jackpotHistory: [],
+    }),
+  );
+  assert.match(v11ActivePityMarkup, /Pity ready · 120\+/);
+  assert.match(v11ActivePityMarkup, /Pity ready · 4,320\+/);
 });

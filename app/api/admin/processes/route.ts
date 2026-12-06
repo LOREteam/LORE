@@ -6,6 +6,7 @@ import { readAdminSession } from "../../_lib/adminSession";
 import { enforceSharedRateLimit } from "../../_lib/sharedRateLimit";
 import { applyNoStoreHeaders } from "../../_lib/responseHeaders";
 import { readBoundedJsonBody } from "../../_lib/boundedJsonBody";
+import { isSameOriginBrowserRequest } from "../../_lib/trustedAuthOrigin";
 
 const MAX_REQUEST_BODY_BYTES = 1_024;
 const TRACKED_PID_RE = /^[1-9]\d{0,9}$/;
@@ -98,10 +99,14 @@ function startLocalProcess(target: ProcessKey) {
 function readTrackedPid(target: ProcessKey) {
   const config = PROCESS_CONFIG[target];
   if (!pathIsRegularFile(config.pidFile)) return null;
-  const raw = readFileSync(config.pidFile, "utf8").trim();
-  if (!TRACKED_PID_RE.test(raw)) return null;
-  const pid = BigInt(raw);
-  return pid <= MAX_TRACKED_PID_BIGINT ? Number(pid) : null;
+  try {
+    const raw = readFileSync(config.pidFile, "utf8").trim();
+    if (!TRACKED_PID_RE.test(raw)) return null;
+    const pid = BigInt(raw);
+    return pid <= MAX_TRACKED_PID_BIGINT ? Number(pid) : null;
+  } catch {
+    return null;
+  }
 }
 
 function isProcessAlive(pid: number) {
@@ -159,6 +164,13 @@ export async function POST(request: NextRequest) {
     );
   }
 
+  if (!isSameOriginBrowserRequest(request)) {
+    return applyNoStoreHeaders(
+      NextResponse.json({ error: "Forbidden cross-origin admin request" }, { status: 403 }),
+      { varyCookie: true },
+    );
+  }
+
   const parsedBody = await readBoundedJsonBody<{ target?: string }>(request, MAX_REQUEST_BODY_BYTES);
   if (!parsedBody.ok && parsedBody.reason === "too-large") {
     return applyNoStoreHeaders(
@@ -173,7 +185,7 @@ export async function POST(request: NextRequest) {
     );
   }
   const body = parsedBody.ok ? parsedBody.value : null;
-  if (!body?.target || !(body.target in PROCESS_CONFIG)) {
+  if (!body?.target || typeof body.target !== "string" || !Object.hasOwn(PROCESS_CONFIG, body.target)) {
     return applyNoStoreHeaders(
       NextResponse.json({ error: "Unknown process target" }, { status: 400 }),
       { varyCookie: true },
@@ -181,27 +193,34 @@ export async function POST(request: NextRequest) {
   }
 
   const target = body.target as ProcessKey;
-  const currentStatus = getProcessStatus(target);
-  if (currentStatus.running) {
+  try {
+    const currentStatus = getProcessStatus(target);
+    if (currentStatus.running) {
+      return applyNoStoreHeaders(
+        NextResponse.json({
+          status: "ok",
+          started: false,
+          reason: "already-running",
+          process: currentStatus,
+        }),
+        { varyCookie: true },
+      );
+    }
+
+    startLocalProcess(target);
+
     return applyNoStoreHeaders(
       NextResponse.json({
         status: "ok",
-        started: false,
-        reason: "already-running",
-        process: currentStatus,
+        started: true,
+        process: getProcessStatus(target),
       }),
       { varyCookie: true },
     );
+  } catch {
+    return applyNoStoreHeaders(
+      NextResponse.json({ error: "Failed to manage local process" }, { status: 500 }),
+      { varyCookie: true },
+    );
   }
-
-  startLocalProcess(target);
-
-  return applyNoStoreHeaders(
-    NextResponse.json({
-      status: "ok",
-      started: true,
-      process: getProcessStatus(target),
-    }),
-    { varyCookie: true },
-  );
 }

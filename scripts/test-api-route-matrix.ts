@@ -678,6 +678,7 @@ function assertHealthFinalityRawLagMutantRejected(tempRoot: string) {
 
 function validateAdminAuth(result: WorkerResult) {
   assert.equal(result.scenario, "admin-auth");
+  assertErrorResponse(result.crossOrigin, 403, "Forbidden cross-origin auth request", "admin auth cross-origin", true);
   assertErrorResponse(result.unsupportedType, 415, "Auth payload must be JSON", "admin auth unsupported type", true);
   assertErrorResponse(result.malformed, 400, "Invalid auth payload", "admin auth malformed", true);
   assertErrorResponse(result.oversized, 413, "Auth payload too large", "admin auth oversized", true);
@@ -702,14 +703,23 @@ function validateAdminAuth(result: WorkerResult) {
 
 function validateChatAuth(result: WorkerResult) {
   assert.equal(result.scenario, "chat-auth");
+  assertErrorResponse(result.crossOrigin, 403, "Forbidden cross-origin auth request", "chat auth cross-origin", true);
   assertErrorResponse(result.unsupportedType, 415, "Auth payload must be JSON", "chat auth unsupported type", true);
   assertErrorResponse(result.malformed, 400, "Invalid auth payload", "chat auth malformed", true);
   assertErrorResponse(result.oversized, 413, "Auth payload too large", "chat auth oversized", true);
   assertErrorResponse(result.wrongOrigin, 400, "Invalid auth origin", "chat auth origin binding", true);
   assertErrorResponse(result.refreshUnauthenticated, 401, "Chat auth required", "chat auth refresh", true);
+
+  const logout = asSnapshot(result.logoutUnauthenticated, "chat auth logout");
+  assertJsonStatus(logout, 200, "chat auth logout");
+  assertNoStore(logout, "chat auth logout", true);
+  assertNoCors(logout, "chat auth logout");
+  assert.deepEqual(logout.json, { ok: true });
+  assertNoIssuedSessionCookie(logout, "chat auth logout");
+
   assertSupportedRouteMethodBoundary(
     result.methods,
-    ["GET", "HEAD", "OPTIONS", "POST"],
+    ["DELETE", "GET", "HEAD", "OPTIONS", "POST"],
     "chat auth",
   );
   assertNoProtectedPersistenceChanges(result, "chat auth", [
@@ -722,6 +732,13 @@ function validateChatAuth(result: WorkerResult) {
 
 function validateChatMessages(result: WorkerResult) {
   assert.equal(result.scenario, "chat-messages");
+  assertErrorResponse(
+    result.crossOrigin,
+    403,
+    "Forbidden cross-origin request",
+    "chat messages cross-origin",
+    true,
+  );
   assertErrorResponse(
     result.unsupportedType,
     415,
@@ -770,6 +787,13 @@ function validateChatMessages(result: WorkerResult) {
 
 function validateChatProfile(result: WorkerResult) {
   assert.equal(result.scenario, "chat-profile");
+  assertErrorResponse(
+    result.crossOrigin,
+    403,
+    "Forbidden cross-origin request",
+    "chat profile cross-origin",
+    true,
+  );
   assertErrorResponse(
     result.unsupportedType,
     415,

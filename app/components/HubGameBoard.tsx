@@ -1,15 +1,21 @@
 "use client";
 
 import React from "react";
+import dynamic from "next/dynamic";
 import { isBackupConfirmedFor } from "./BackupGate";
 import { hasConfirmedFirstBet } from "../hooks/useMiningGuards";
 import { formatLineaWeiAmountDisplay } from "../lib/tokenAmountMath";
-import { JackpotBanner } from "./JackpotBanner";
 import { MiningGrid } from "./MiningGrid";
 import { deriveWalletCta } from "./BetPanel";
 import { requestWalletLogin } from "../lib/walletLoginRequest";
 import { UiButton } from "./ui/UiButton";
+import type { RecentWin } from "../hooks/useRecentWins";
 import type { RewardScanVerificationState } from "../lib/types";
+
+const LazyJackpotBanner = dynamic(
+  () => import("./JackpotBanner").then((mod) => mod.JackpotBanner),
+  { ssr: false },
+);
 
 interface TileViewRow {
   tileId: number;
@@ -63,6 +69,9 @@ interface HubGameBoardProps {
   onScan: () => void;
   onClaim: (epochId: string) => void;
   onClaimAll: () => void;
+  recentWins?: RecentWin[];
+  demoMode?: boolean;
+  onToggleDemo?: () => void;
 }
 
 export function getMobileRewardsWalletPresentation({
@@ -184,10 +193,6 @@ export const HubGameBoard = React.memo(function HubGameBoard({
   walletSetupCreating,
   walletSetupError,
   onCreateEmbeddedWallet,
-  onOpenWalletSettings,
-  formattedBalance,
-  formattedEthBalance,
-  lowEthBalance,
   isDailyJackpot,
   isWeeklyJackpot,
   jackpotAmount,
@@ -203,6 +208,8 @@ export const HubGameBoard = React.memo(function HubGameBoard({
   onScan,
   onClaim,
   onClaimAll,
+  recentWins = [],
+  demoMode = false,
 }: HubGameBoardProps) {
   const currentWalletRewards = getCurrentWalletMobileRewards({ walletAddress, rewardScanState, unclaimedWins });
   const currentWalletUnclaimedWins = currentWalletRewards.unclaimedWins;
@@ -238,12 +245,9 @@ export const HubGameBoard = React.memo(function HubGameBoard({
   const shouldShowRewardScanAction = rewardsWalletCta === "ready"
     && Boolean(walletAddress)
     && (currentWalletUnclaimedWins.length === 0 || rewardScanPresentation.canRetry);
-  const onboarding = getOnboardingState({ walletAddress, walletConnected, formattedBalance, formattedEthBalance, lowEthBalance });
-  const onboardingComplete = Object.values(onboarding).every(Boolean);
-  const onboardingAction = getOnboardingNextAction({ onboarding, walletCta: rewardsWalletCta });
 
   return (
-    <div className="gameplay-board-zone min-[900px]:col-span-9 flex min-w-0 flex-col gap-1.5">
+    <div className="gameplay-board-zone min-[900px]:col-span-8 flex min-w-0 flex-col gap-1.5 lg:min-h-0 lg:h-full">
       <MiningGrid
         coldBootDefaults={coldBootDefaults}
         liveStateReady={liveStateReady}
@@ -257,86 +261,36 @@ export const HubGameBoard = React.memo(function HubGameBoard({
         reducedMotion={reducedMotion}
         showSelection={showSelectionOnGrid}
         onTileClick={onTileClick}
-        isDailyJackpot={isDailyJackpot}
-        isWeeklyJackpot={isWeeklyJackpot}
-        jackpotAmount={jackpotAmount}
+        recentWins={recentWins}
+        demoMode={demoMode}
       />
 
-      <JackpotBanner
-        winningTileId={winningTileId}
-        isRevealing={isRevealing}
-        tileViewData={tileViewData}
-        epoch={gridDisplayEpoch}
-        walletAddress={walletAddress}
-        isDailyJackpot={isDailyJackpot}
-        isWeeklyJackpot={isWeeklyJackpot}
-        jackpotAmount={jackpotAmount}
-        jackpotFallbackAmount={jackpotFallbackAmount}
-        dailyJackpotFallbackAmount={dailyJackpotFallbackAmount}
-        weeklyJackpotFallbackAmount={weeklyJackpotFallbackAmount}
-        hasMyWinningBet={hasMyWinningBet}
-        reducedMotion={reducedMotion}
-      />
-
-      {!onboardingComplete && (() => {
-        const doneCount = Object.values(onboarding).filter(Boolean).length;
-        const incompleteSteps = [
-          { key: "wallet" as const, label: "Create wallet", detail: onboarding.wallet ? "Ready" : "Log in to create your LORE wallet" },
-          { key: "backup" as const, label: "Back up key", detail: onboarding.backup ? "Saved" : "Export the private key before funding" },
-          { key: "eth" as const, label: "Add ETH", detail: onboarding.eth ? "Gas ready" : !hasKnownFormattedBalance(formattedEthBalance) ? "ETH balance unavailable — check Wallet Settings" : "Fund ETH for gas" },
-          { key: "linea" as const, label: "Add LINEA", detail: onboarding.linea ? "Balance detected" : "Fund LINEA for a stake" },
-          { key: "firstBet" as const, label: "First bet", detail: onboarding.firstBet ? "Confirmed on-chain" : "Choose tiles and confirm a bet" },
-        ].filter((s) => !onboarding[s.key]);
-        return (
-          <section aria-label="Getting started checklist" className="rounded-xl border border-sky-300/25 bg-[#090d1a]/82 px-3 py-1.5 backdrop-blur-md">
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-baseline gap-2">
-                <h2 className="text-[11px] font-black uppercase tracking-[0.12em] text-sky-100 sm:text-xs">Getting started</h2>
-                <span className="text-[10px] font-semibold text-sky-200/70">{doneCount}/5</span>
-                <div className="hidden items-center gap-0.5 sm:flex">{Array.from({ length: 5 }, (_, i) => <span key={i} className={`h-1 w-3 rounded-full ${i < doneCount ? "bg-emerald-400/70" : "bg-white/12"}`} />)}</div>
-              </div>
-              {onboardingAction && (
-                <UiButton
-                  onClick={() => {
-                    if (onboardingAction.kind === "login") {
-                      requestWalletLogin();
-                    } else if (onboardingAction.kind === "create") {
-                      void onCreateEmbeddedWallet();
-                    } else if (onboardingAction.kind === "settings") {
-                      onOpenWalletSettings();
-                    } else {
-                      document.getElementById("bet-panel")?.scrollIntoView({ behavior: "smooth", block: "center" });
-                    }
-                  }}
-                  variant="primary"
-                  size="xs"
-                  className="min-h-8 shrink-0 px-2.5 text-[11px] max-[899px]:min-h-11"
-                >
-                  {onboardingAction.label}
-                </UiButton>
-              )}
-            </div>
-            {incompleteSteps.length > 0 && (
-              <div className="mt-1 flex flex-wrap gap-1.5">
-                {incompleteSteps.map((s) => (
-                  <span key={s.key} className="inline-flex items-center gap-1 rounded-md border border-white/12 bg-white/8 px-2 py-0.5 text-[10px] font-semibold text-slate-100">
-                    <span className="text-sky-300">→</span> {s.label}
-                  </span>
-                ))}
-              </div>
-            )}
-          </section>
-        );
-      })()}
+      {(isDailyJackpot || isWeeklyJackpot || winningTileId !== null) && (
+        <LazyJackpotBanner
+          winningTileId={winningTileId}
+          isRevealing={isRevealing}
+          tileViewData={tileViewData}
+          epoch={gridDisplayEpoch}
+          walletAddress={walletAddress}
+          isDailyJackpot={isDailyJackpot}
+          isWeeklyJackpot={isWeeklyJackpot}
+          jackpotAmount={jackpotAmount}
+          jackpotFallbackAmount={jackpotFallbackAmount}
+          dailyJackpotFallbackAmount={dailyJackpotFallbackAmount}
+          weeklyJackpotFallbackAmount={weeklyJackpotFallbackAmount}
+          hasMyWinningBet={hasMyWinningBet}
+          reducedMotion={reducedMotion}
+        />
+      )}
 
       <section
         aria-label="Unclaimed rewards"
-        className="min-[900px]:hidden rounded-xl border border-amber-400/24 bg-amber-500/8 p-3"
+        className="min-[900px]:hidden rounded-xl border border-amber-400/32 bg-[#16181c] p-3.5"
       >
         <div className="flex items-center justify-between gap-3">
           <div className="min-w-0">
-            <p className="text-xs font-black uppercase tracking-[0.12em] text-amber-200">Unclaimed rewards</p>
-            <p className="mt-1 text-sm font-bold text-white">
+            <p className="text-[13px] font-semibold text-amber-200">Unclaimed rewards</p>
+            <p className="mt-1 text-sm font-semibold text-[#f3f1ee]">
               {mobileRewardsMessage}
             </p>
           </div>

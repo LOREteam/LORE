@@ -17,26 +17,29 @@ type UiButtonSize = "xs" | "sm" | "md";
 
 const variantClasses: Record<UiButtonVariant, string> = {
   primary:
-    "border-violet-500/40 bg-linear-to-r from-violet-600 to-indigo-600 text-white shadow-lg shadow-violet-600/20 hover:from-violet-500 hover:to-indigo-500 hover:shadow-violet-500/30",
+    "border-emerald-400/55 bg-[#1b3a2e] text-[#f3ece1] hover:border-emerald-300/80 hover:bg-[#224839] hover:text-white",
   secondary:
-    "border-violet-500/25 bg-violet-500/10 text-violet-300 hover:bg-violet-500/16 hover:shadow-[0_0_12px_rgba(124,58,237,0.16)]",
-  ghost: "border-white/12 bg-white/2 text-slate-300 hover:bg-white/6 hover:text-white",
+    "border-[#8c6b4d]/38 bg-[#201a24] text-[#f3ece1] hover:border-amber-300/55 hover:bg-[#2a222f] hover:text-white",
+  ghost:
+    "border-[#f3ece1]/14 bg-[#17141d] text-[#cbbda9] hover:border-[#f3ece1]/28 hover:bg-[#221e2b] hover:text-[#f3ece1]",
   success:
-    "border-emerald-500/35 bg-emerald-500/10 text-emerald-300 hover:bg-emerald-500/16 hover:shadow-[0_0_12px_rgba(16,185,129,0.16)]",
+    "border-emerald-400/50 bg-[#143026] text-emerald-100 hover:border-emerald-300/75 hover:bg-[#1a3e31] hover:text-white",
   danger:
-    "border-red-500/35 bg-red-500/10 text-red-300 hover:bg-red-500/16 hover:shadow-[0_0_12px_rgba(239,68,68,0.15)]",
+    "border-red-400/55 bg-[#461b1f] text-red-100 hover:border-red-300/75 hover:bg-[#592227] hover:text-white",
   warning:
-    "border-amber-500/35 bg-amber-500/10 text-amber-300 hover:bg-amber-500/16 hover:shadow-[0_0_12px_rgba(245,158,11,0.18)]",
-  sky: "border-sky-500/35 bg-sky-500/10 text-sky-300 hover:bg-sky-500/16 hover:shadow-[0_0_12px_rgba(56,189,248,0.16)]",
-  locked: "border-white/5 bg-[#13132a] text-gray-400 hover:bg-[#16162f]",
+    "border-amber-400/50 bg-[#3a2a14] text-amber-100 hover:border-amber-300/75 hover:bg-[#4b361a] hover:text-amber-50",
+  sky:
+    "border-cyan-400/45 bg-[#152d38] text-cyan-100 hover:border-cyan-300/70 hover:bg-[#1c3b49] hover:text-white",
+  locked:
+    "border-[#f3ece1]/18 bg-[#221f27] text-[#cbbda9] hover:bg-[#292530]",
   pending:
-    "border-amber-500/30 bg-amber-500/10 text-amber-300 hover:bg-amber-500/14 hover:shadow-[0_0_12px_rgba(245,158,11,0.14)]",
+    "border-amber-400/45 bg-[#332615] text-amber-200 hover:bg-[#3f2f1a]",
 };
 
 const sizeClasses: Record<UiButtonSize, string> = {
-  xs: "px-2.5 py-1 text-[10px] rounded-md",
-  sm: "px-3 py-1.5 text-xs",
-  md: "px-4 py-2 text-sm",
+  xs: "px-2.5 py-1 text-xs rounded-lg",
+  sm: cn("px-3 py-1.5 text-[13px]", uiTokens.radius.md),
+  md: cn("px-4 py-2 text-sm", uiTokens.radius.md),
 };
 
 export interface UiButtonProps extends React.ButtonHTMLAttributes<HTMLButtonElement> {
@@ -65,12 +68,11 @@ export function UiButton({
       disabled={disabled || loading}
       aria-busy={loading || undefined}
       className={cn(
-        "inline-flex items-center justify-center gap-2 border font-semibold transition-all duration-200 active:scale-[0.98] disabled:opacity-60 disabled:cursor-not-allowed touch-manipulation select-none",
+        "inline-flex items-center justify-center gap-2 border font-semibold transition-[color,background-color,border-color,transform] duration-150 active:scale-[0.985] disabled:opacity-55 disabled:cursor-not-allowed touch-manipulation select-none",
         uiTokens.focusRing,
-        uiTokens.radius.md,
         variantClasses[variant],
         sizeClasses[size],
-        uppercase && "uppercase tracking-widest",
+        uppercase && "tracking-[0.04em]",
         fullWidth && "w-full",
         className,
       )}

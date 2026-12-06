@@ -12,7 +12,7 @@ import {
 import { useSetActiveWallet } from "@privy-io/wagmi";
 import { useAccount, usePublicClient } from "wagmi";
 import { createPublicClient, http, toHex, getAddress } from "viem";
-import { getStableLineaReadRpcs } from "../../config/publicConfig";
+import { getPreferredLineaRpcs, getStableLineaReadRpcs } from "../../config/publicConfig";
 import { APP_CHAIN, APP_CHAIN_ID, APP_CHAIN_NAME, APP_NETWORK } from "../lib/constants";
 import {
   assertKeeperFeeBudget,
@@ -76,9 +76,21 @@ type TransferAwareTransaction = {
 };
 
 type Eip1193Provider = ExternalWalletEip1193Provider & {
-  on?: (event: "accountsChanged", listener: (accounts: unknown) => void) => void;
-  removeListener?: (event: "accountsChanged", listener: (accounts: unknown) => void) => void;
+  on?: (event: "accountsChanged" | "chainChanged", listener: (payload: unknown) => void) => void;
+  removeListener?: (event: "accountsChanged" | "chainChanged", listener: (payload: unknown) => void) => void;
 };
+
+function parseChainIdValue(value: unknown): number | null {
+  if (typeof value === "number" && Number.isSafeInteger(value) && value > 0) return value;
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  const raw = trimmed.startsWith("eip155:") ? trimmed.slice("eip155:".length) : trimmed;
+  const parsed = raw.startsWith("0x") || raw.startsWith("0X")
+    ? Number.parseInt(raw, 16)
+    : Number.parseInt(raw, 10);
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
+}
 
 function getProviderSelectedAddress(accounts: unknown): `0x${string}` | null {
   if (!Array.isArray(accounts) || typeof accounts[0] !== "string") return null;
@@ -92,6 +104,49 @@ function normalizeWalletAddress(value: string | null | undefined): `0x${string}`
   } catch {
     return null;
   }
+}
+
+async function addAndSwitchAppChainViaEip3085(
+  provider: ExternalWalletEip1193Provider,
+  targetChainIdHex: `0x${string}`,
+  eipSwitchErr: unknown,
+) {
+  if (isUserRejection(eipSwitchErr)) throw eipSwitchErr;
+  const errObj = eipSwitchErr as { code?: unknown; data?: { originalError?: { code?: unknown } } } | null;
+  const errCode = errObj?.code ?? errObj?.data?.originalError?.code;
+  if (errCode !== 4902 && errCode !== "4902") {
+    throw eipSwitchErr;
+  }
+  log.info("PrivyWallet", `chain ${APP_CHAIN_ID} not found in wallet, adding via EIP-3085`);
+  const explorerUrl = APP_CHAIN.blockExplorers?.default?.url;
+  const configuredRpcs = APP_NETWORK === "mainnet"
+    ? process.env.NEXT_PUBLIC_LINEA_RPCS
+    : process.env.NEXT_PUBLIC_LINEA_SEPOLIA_RPCS;
+  const externalRpcUrls = getPreferredLineaRpcs(configuredRpcs, APP_NETWORK);
+  await withTimeout(
+    provider.request({
+      method: "wallet_addEthereumChain",
+      params: [
+        {
+          chainId: targetChainIdHex,
+          chainName: APP_CHAIN.name,
+          nativeCurrency: APP_CHAIN.nativeCurrency,
+          rpcUrls: externalRpcUrls.length > 0 ? externalRpcUrls : [...APP_CHAIN.rpcUrls.default.http],
+          ...(explorerUrl ? { blockExplorerUrls: [explorerUrl] } : {}),
+        },
+      ],
+    }),
+    EXTERNAL_WALLET_NETWORK_TIMEOUT_MS,
+    "External wallet wallet_addEthereumChain",
+  );
+  await withTimeout(
+    provider.request({
+      method: "wallet_switchEthereumChain",
+      params: [{ chainId: targetChainIdHex }],
+    }),
+    EXTERNAL_WALLET_NETWORK_TIMEOUT_MS,
+    "External wallet wallet_switchEthereumChain",
+  );
 }
 
 /** Resolve fee overrides for embedded-wallet sends. */
@@ -134,6 +189,7 @@ export function usePrivyWallet() {
   const { address } = useAccount();
   const publicClient = usePublicClient({ chainId: APP_CHAIN_ID });
   const [providerExternalWalletAddress, setProviderExternalWalletAddress] = useState<`0x${string}` | null>(null);
+  const [providerExternalChainId, setProviderExternalChainId] = useState<number | null>(null);
 
   const embeddedWallet = useMemo(() => getEmbeddedConnectedWallet(wallets), [wallets]);
   const linkedEmbeddedWalletAddress = useMemo(() => {
@@ -159,29 +215,48 @@ export function usePrivyWallet() {
     const updateAccount = (accounts: unknown) => {
       if (!cancelled) setProviderExternalWalletAddress(getProviderSelectedAddress(accounts));
     };
+    const updateChainId = (chainIdValue: unknown) => {
+      if (!cancelled) setProviderExternalChainId(parseChainIdValue(chainIdValue));
+    };
 
     if (!externalWallet) {
       setProviderExternalWalletAddress(null);
+      setProviderExternalChainId(null);
       return;
     }
 
     void externalWallet.getEthereumProvider().then((nextProvider) => {
+      if (cancelled) return null;
       provider = nextProvider as Eip1193Provider;
       provider.on?.("accountsChanged", updateAccount);
-      return provider.request({ method: "eth_accounts" });
-    }).then(updateAccount).catch(() => {
-      if (!cancelled) setProviderExternalWalletAddress(null);
+      provider.on?.("chainChanged", updateChainId);
+      return Promise.all([
+        provider.request({ method: "eth_accounts" }),
+        provider.request({ method: "eth_chainId" }).catch(() => externalWallet.chainId),
+      ]);
+    }).then((result) => {
+      if (!result) return;
+      const [accounts, chainIdResult] = result;
+      updateAccount(accounts);
+      updateChainId(chainIdResult);
+    }).catch(() => {
+      if (!cancelled) {
+        setProviderExternalWalletAddress(null);
+        setProviderExternalChainId(parseChainIdValue(externalWallet.chainId));
+      }
     });
 
     return () => {
       cancelled = true;
       provider?.removeListener?.("accountsChanged", updateAccount);
+      provider?.removeListener?.("chainChanged", updateChainId);
     };
   }, [externalWallet]);
 
   const embeddedWalletAddress = normalizeWalletAddress(embeddedWallet?.address) ?? normalizeWalletAddress(linkedEmbeddedWalletAddress);
   const embeddedWalletReady = Boolean(embeddedWallet);
   const externalWalletAddress = providerExternalWalletAddress ?? normalizeWalletAddress(externalWallet?.address);
+  const externalWalletChainId = providerExternalChainId ?? parseChainIdValue(externalWallet?.chainId);
   const embeddedWalletSyncing =
     authenticated &&
     !embeddedWalletAddress &&
@@ -229,14 +304,17 @@ export function usePrivyWallet() {
       gasOverrides?: FeeOverrides,
     ) => {
       if (!embeddedWallet || !embeddedWalletAddress) throw new Error("Privy embedded wallet not found.");
-      // Some flows can switch active signer to external wallet; force embedded signer for silent tx.
-      try {
-        await withTimeout(setActiveWallet(embeddedWallet), ACTIVE_WALLET_TIMEOUT_MS, "Privy setActiveWallet");
-      } catch (error) {
-        if (error instanceof Error && error.message.includes("Privy setActiveWallet timed out")) {
-          error.name = "WalletSwitchTimeoutError";
+      // Only switch active wallet when wagmi's active signer differs from the embedded wallet.
+      const activeAddress = normalizeWalletAddress(address);
+      if (!activeAddress || activeAddress !== embeddedWalletAddress) {
+        try {
+          await withTimeout(setActiveWallet(embeddedWallet), ACTIVE_WALLET_TIMEOUT_MS, "Privy setActiveWallet");
+        } catch (error) {
+          if (error instanceof Error && error.message.includes("Privy setActiveWallet timed out")) {
+            error.name = "WalletSwitchTimeoutError";
+          }
+          throw error;
         }
-        throw error;
       }
       const feeMode = tx.feeMode ?? "normal";
       const effectiveGas = tx.gas ?? (
@@ -328,8 +406,41 @@ export function usePrivyWallet() {
       }
       return submitSilentTransaction();
     },
-    [sendTransaction, embeddedWallet, embeddedWalletAddress, publicClient, setActiveWallet],
+    [address, sendTransaction, embeddedWallet, embeddedWalletAddress, publicClient, setActiveWallet],
   );
+
+  const switchExternalWalletChain = useCallback(async () => {
+    if (!externalWallet) throw new Error("External wallet not connected.");
+    const provider = await externalWallet.getEthereumProvider();
+    const targetChainIdHex = toHex(APP_CHAIN_ID) as `0x${string}`;
+    try {
+      await withTimeout(
+        externalWallet.switchChain(APP_CHAIN_ID),
+        EXTERNAL_WALLET_NETWORK_TIMEOUT_MS,
+        "External wallet switchChain",
+      );
+    } catch (switchErr) {
+      if (isUserRejection(switchErr)) throw switchErr;
+      if (switchErr instanceof Error && switchErr.name === "TimeoutError") {
+        throw new Error(`Network switch timed out. Switch your external wallet to ${APP_CHAIN_NAME} and try again.`);
+      }
+      log.warn("PrivyWallet", "switchChain failed, trying EIP-1193 fallback", switchErr);
+      try {
+        await withTimeout(
+          provider.request({
+            method: "wallet_switchEthereumChain",
+            params: [{ chainId: targetChainIdHex }],
+          }),
+          EXTERNAL_WALLET_NETWORK_TIMEOUT_MS,
+          "External wallet wallet_switchEthereumChain",
+        );
+      } catch (eipSwitchErr) {
+        await addAndSwitchAppChainViaEip3085(provider, targetChainIdHex, eipSwitchErr);
+      }
+    }
+    setProviderExternalChainId(APP_CHAIN_ID);
+    return provider;
+  }, [externalWallet]);
 
   const sendTransactionFromExternal = useCallback(
     async (tx: TransferAwareTransaction) => {
@@ -350,15 +461,20 @@ export function usePrivyWallet() {
           throw new Error(`Network switch timed out. Switch your external wallet to ${APP_CHAIN_NAME} and try again.`);
         }
         log.warn("PrivyWallet", "switchChain failed, trying EIP-1193 fallback", switchErr);
-        await withTimeout(
-          provider.request({
-            method: "wallet_switchEthereumChain",
-            params: [{ chainId: targetChainIdHex }],
-          }),
-          EXTERNAL_WALLET_NETWORK_TIMEOUT_MS,
-          "External wallet wallet_switchEthereumChain",
-        );
+        try {
+          await withTimeout(
+            provider.request({
+              method: "wallet_switchEthereumChain",
+              params: [{ chainId: targetChainIdHex }],
+            }),
+            EXTERNAL_WALLET_NETWORK_TIMEOUT_MS,
+            "External wallet wallet_switchEthereumChain",
+          );
+        } catch (eipSwitchErr) {
+          await addAndSwitchAppChainViaEip3085(provider, targetChainIdHex, eipSwitchErr);
+        }
       }
+      setProviderExternalChainId(APP_CHAIN_ID);
       const providerAccount = await assertExternalWalletProviderContext({
         provider,
         expectedChainId: APP_CHAIN_ID,
@@ -459,10 +575,12 @@ export function usePrivyWallet() {
       embeddedWalletAddress,
       embeddedWalletReady,
       externalWalletAddress,
+      externalWalletChainId,
       embeddedWalletSyncing,
       ensureEmbeddedWallet,
       exportEmbeddedWallet,
       createEmbeddedWallet,
+      switchExternalWalletChain,
       sendTransactionSilent,
       sendTransactionFromExternal,
     }),
@@ -471,10 +589,12 @@ export function usePrivyWallet() {
       embeddedWalletAddress,
       embeddedWalletReady,
       externalWalletAddress,
+      externalWalletChainId,
       embeddedWalletSyncing,
       ensureEmbeddedWallet,
       exportEmbeddedWallet,
       createEmbeddedWallet,
+      switchExternalWalletChain,
       sendTransactionSilent,
       sendTransactionFromExternal,
     ],

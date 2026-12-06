@@ -21,9 +21,11 @@ import { acquireExternalExpiringLock, requiresExternalSharedLock } from "../../_
 import { clearChatSession, issueChatSession, readChatSession } from "../../_lib/chatSession";
 import { acquireExpiringLock } from "../../../../server/storage";
 import { readBoundedJsonBody } from "../../_lib/boundedJsonBody";
-import { getTrustedAuthOrigin, isTrustedAuthUri } from "../../_lib/trustedAuthOrigin";
+import { getTrustedAuthOrigin, isSameOriginBrowserRequest, isTrustedAuthUri } from "../../_lib/trustedAuthOrigin";
 
 const MAX_REQUEST_BODY_BYTES = 8_192;
+// Allow 64-byte EIP-2098, 65-byte ECDSA, and bounded EIP-1271 / ERC-6492 smart-wallet signatures up to 2,048 bytes.
+const CHAT_SIGNATURE_HEX_RE = /^0x(?:[a-fA-F0-9]{2}){64,2048}$/;
 
 const CHAT_AUTH_RPC_INPUT = [
   process.env.KEEPER_RPC_URL,
@@ -87,6 +89,9 @@ export async function POST(request: NextRequest) {
     windowMs: 60_000,
   });
   if (rateLimited) return applyNoStoreHeaders(rateLimited, { varyCookie: true });
+  if (!isSameOriginBrowserRequest(request)) {
+    return applyNoStoreHeaders(NextResponse.json({ error: "Forbidden cross-origin auth request" }, { status: 403 }), { varyCookie: true });
+  }
 
   try {
     const parsedBody = await readBoundedJsonBody<ChatAuthPayload>(request, MAX_REQUEST_BODY_BYTES);
@@ -108,7 +113,7 @@ export async function POST(request: NextRequest) {
     if (!authAddress) {
       return applyNoStoreHeaders(NextResponse.json({ error: "Invalid auth address" }, { status: 400 }), { varyCookie: true });
     }
-    if (!/^0x[a-fA-F0-9]{128,130}$/.test(authSignature)) {
+    if (!CHAT_SIGNATURE_HEX_RE.test(authSignature)) {
       return applyNoStoreHeaders(NextResponse.json({ error: "Invalid signature" }, { status: 400 }), { varyCookie: true });
     }
 
@@ -146,6 +151,10 @@ export async function POST(request: NextRequest) {
 
     const response = applyNoStoreHeaders(NextResponse.json({ ok: true }), { varyCookie: true });
     const expiresAt = issueChatSession(response, authAddress);
+    if (expiresAt === null) {
+      clearChatSession(response);
+      return applyNoStoreHeaders(NextResponse.json({ error: "Chat auth required" }, { status: 401 }), { varyCookie: true });
+    }
     response.headers.set("x-chat-session-expires-at", String(expiresAt));
     return response;
   } catch (error) {
@@ -163,6 +172,9 @@ export async function GET(request: NextRequest) {
     windowMs: 60_000,
   });
   if (rateLimited) return applyNoStoreHeaders(rateLimited, { varyCookie: true });
+  if (!isSameOriginBrowserRequest(request)) {
+    return applyNoStoreHeaders(NextResponse.json({ error: "Forbidden cross-origin auth request" }, { status: 403 }), { varyCookie: true });
+  }
 
   const session = readChatSession(request);
   if (!session) {
@@ -175,7 +187,31 @@ export async function GET(request: NextRequest) {
   }
 
   const response = applyNoStoreHeaders(NextResponse.json({ ok: true }), { varyCookie: true });
-  const expiresAt = issueChatSession(response, session.address);
+  const expiresAt = issueChatSession(response, session.address, session.absoluteExpiresAt);
+  if (expiresAt === null) {
+    const unauthorized = applyNoStoreHeaders(
+      NextResponse.json({ error: "Chat auth required" }, { status: 401 }),
+      { varyCookie: true },
+    );
+    clearChatSession(unauthorized);
+    return unauthorized;
+  }
   response.headers.set("x-chat-session-expires-at", String(expiresAt));
+  return response;
+}
+
+export async function DELETE(request: NextRequest) {
+  const rateLimited = await enforceSharedRateLimit(request, {
+    bucket: "api-chat-auth-logout",
+    limit: 30,
+    windowMs: 60_000,
+  });
+  if (rateLimited) return applyNoStoreHeaders(rateLimited, { varyCookie: true });
+  if (!isSameOriginBrowserRequest(request)) {
+    return applyNoStoreHeaders(NextResponse.json({ error: "Forbidden cross-origin auth request" }, { status: 403 }), { varyCookie: true });
+  }
+
+  const response = applyNoStoreHeaders(NextResponse.json({ ok: true }), { varyCookie: true });
+  clearChatSession(response);
   return response;
 }

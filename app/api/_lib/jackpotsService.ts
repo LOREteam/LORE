@@ -1,4 +1,4 @@
-import { decodeEventLog, encodeEventTopics, formatUnits, toHex } from "viem";
+import { decodeEventLog, encodeEventTopics, formatUnits, getAbiItem } from "viem";
 import {
   GAME_EVENTS_ABI as EVENTS_ABI,
 } from "../../../config/generated/lineaOreV11Abi";
@@ -8,8 +8,13 @@ import {
   getIndexerBlockCheckpoints,
   getMetaBigInt,
   getRecentJackpots,
+  hasActiveIndexerLease,
   normalizeIndexerLogIndex,
 } from "../../../server/storage";
+import {
+  isRpcLogRangeLimitError,
+  resolveReducedRpcLogChunk,
+} from "./rpcLogRange";
 import {
   getIndexerFinalityTargetBlock,
   parseIndexerFinalityBlocks,
@@ -37,8 +42,12 @@ import {
 } from "./jackpotRouteRuntime";
 
 const [jackpotWonSig] = encodeEventTopics({ abi: EVENTS_ABI, eventName: "JackpotWon" });
+const JACKPOT_WON_EVENT = getAbiItem({
+  abi: EVENTS_ABI,
+  name: "JackpotWon",
+});
 const JACKPOT_LOG_SCAN_CHUNK = 10_000n;
-const JACKPOT_LOG_SCAN_MIN_CHUNK = 2_000n;
+const JACKPOT_LOG_SCAN_MIN_CHUNK = 50n;
 const JACKPOT_ROUTE_CACHE_MS = 60_000;
 const JACKPOT_EVENT_CACHE_MS = 5 * 60 * 1000;
 const JACKPOT_BACKGROUND_RECOVERY_COOLDOWN_MS = 2 * 60 * 1000;
@@ -95,7 +104,8 @@ type JackpotBlockTimestampCacheEntry = { value: number | null; expiresAt: number
 type JackpotLog = Awaited<ReturnType<typeof publicClient.getLogs>>[number];
 type JackpotLogsRequest = {
   address: typeof CONTRACT_ADDRESS;
-  topics: readonly unknown[];
+  event: typeof JACKPOT_WON_EVENT;
+  args?: { epoch?: bigint; isGrand?: boolean };
   fromBlock: bigint;
   toBlock: bigint;
 };
@@ -229,13 +239,23 @@ async function getJackpotLogsWithinBudget(
   budget: JackpotRecoveryBudget,
   request: Parameters<typeof publicClient.getLogs>[0] & { fromBlock: bigint; toBlock: bigint },
 ) {
-  const logs = await runBudgetedJackpotRecoveryRpc(
-    budget,
-    () => publicClient.getLogs(request),
-    { fromBlock: request.fromBlock, toBlock: request.toBlock },
-  );
-  recordJackpotRecoveryLogCount(budget, logs.length);
-  return logs;
+  const scannedBlocks = request.toBlock >= request.fromBlock
+    ? request.toBlock - request.fromBlock + 1n
+    : 0n;
+  try {
+    const logs = await runBudgetedJackpotRecoveryRpc(
+      budget,
+      () => publicClient.getLogs(request),
+      { fromBlock: request.fromBlock, toBlock: request.toBlock },
+    );
+    recordJackpotRecoveryLogCount(budget, logs.length);
+    return logs;
+  } catch (err) {
+    if (scannedBlocks > 0n && isRpcLogRangeLimitError(err)) {
+      budget.remainingLogBlocks += scannedBlocks;
+    }
+    throw err;
+  }
 }
 
 export type FinalizedRecoveryContext = {
@@ -454,15 +474,13 @@ function commitJackpotResponseCache(payload: JackpotPayload, ttlMs: number, seq:
 function isTooManyResultsError(err: unknown): boolean {
   const message = err instanceof Error ? err.message.toLowerCase() : String(err).toLowerCase();
   return (
-    message.includes("more than 10000 results") ||
-    message.includes("query returned more than 10000 results") ||
     (message.includes("range") && message.includes("exceeds limit")) ||
-    message.includes("request exceeds defined limit")
+    isRpcLogRangeLimitError(err)
   );
 }
 
 function sortJackpotsDesc(rows: JackpotRow[]) {
-  return [...rows].sort((a, b) => {
+  return rows.toSorted((a, b) => {
     const aBlock = parseStoredBlockNumber(a.blockNumber);
     const bBlock = parseStoredBlockNumber(b.blockNumber);
     if (aBlock === bBlock) {
@@ -583,7 +601,8 @@ async function getLogsChunked(
   if (!boundedRange) return all;
 
   let cursor = boundedRange.fromBlock;
-  let chunkSize = JACKPOT_LOG_SCAN_CHUNK;
+  let maxChunkSize = JACKPOT_LOG_SCAN_CHUNK;
+  let chunkSize = maxChunkSize;
 
   while (cursor <= boundedRange.toBlock) {
     const chunkTo =
@@ -599,14 +618,24 @@ async function getLogsChunked(
       } as Parameters<typeof publicClient.getLogs>[0] & { fromBlock: bigint; toBlock: bigint });
       all.push(...logs);
       cursor = chunkTo + 1n;
-      if (chunkSize < JACKPOT_LOG_SCAN_CHUNK) {
-        chunkSize = chunkSize * 2n > JACKPOT_LOG_SCAN_CHUNK ? JACKPOT_LOG_SCAN_CHUNK : chunkSize * 2n;
+      if (chunkSize < maxChunkSize) {
+        chunkSize = chunkSize * 2n > maxChunkSize ? maxChunkSize : chunkSize * 2n;
       }
     } catch (err) {
-      if (!isTooManyResultsError(err) || chunkSize <= JACKPOT_LOG_SCAN_MIN_CHUNK) {
+      if (!isTooManyResultsError(err)) {
         throw err;
       }
-      chunkSize = chunkSize / 2n;
+      const reduced = resolveReducedRpcLogChunk({
+        currentChunk: chunkSize,
+        maxChunk: maxChunkSize,
+        minChunk: JACKPOT_LOG_SCAN_MIN_CHUNK,
+        error: err,
+      });
+      if (!reduced) {
+        throw err;
+      }
+      chunkSize = reduced.nextChunk;
+      maxChunkSize = reduced.nextMaxChunk;
     }
   }
 
@@ -621,7 +650,7 @@ async function fetchJackpotLogsInRange(
   if (toBlock < fromBlock || !jackpotWonSig) return [] as JackpotLog[];
   return getLogsChunked({
     address: CONTRACT_ADDRESS,
-    topics: [jackpotWonSig],
+    event: JACKPOT_WON_EVENT,
     fromBlock,
     toBlock,
   }, budget);
@@ -641,7 +670,8 @@ async function fetchRecentJackpotLogsFromChain(
   if (!boundedRange || !jackpotWonSig) return collected;
 
   let scanToBlock = boundedRange.toBlock;
-  let chunkSize = JACKPOT_BOOTSTRAP_SCAN_CHUNK;
+  let maxChunkSize = JACKPOT_BOOTSTRAP_SCAN_CHUNK;
+  let chunkSize = maxChunkSize;
 
   while (scanToBlock >= boundedRange.fromBlock && collected.length < limit) {
     const fromBlock =
@@ -652,18 +682,31 @@ async function fetchRecentJackpotLogsFromChain(
     try {
       const logs = await getJackpotLogsWithinBudget(budget, {
         address: CONTRACT_ADDRESS,
-        topics: [jackpotWonSig],
+        event: JACKPOT_WON_EVENT,
         fromBlock,
         toBlock: scanToBlock,
       } as Parameters<typeof publicClient.getLogs>[0] & { fromBlock: bigint; toBlock: bigint });
       collected.push(...logs);
       if (fromBlock === boundedRange.fromBlock) break;
       scanToBlock = fromBlock - 1n;
+      if (chunkSize < maxChunkSize) {
+        chunkSize = chunkSize * 2n > maxChunkSize ? maxChunkSize : chunkSize * 2n;
+      }
     } catch (err) {
-      if (!isTooManyResultsError(err) || chunkSize <= JACKPOT_LOG_SCAN_MIN_CHUNK) {
+      if (!isTooManyResultsError(err)) {
         throw err;
       }
-      chunkSize = chunkSize / 2n;
+      const reduced = resolveReducedRpcLogChunk({
+        currentChunk: chunkSize,
+        maxChunk: maxChunkSize,
+        minChunk: JACKPOT_LOG_SCAN_MIN_CHUNK,
+        error: err,
+      });
+      if (!reduced) {
+        throw err;
+      }
+      chunkSize = reduced.nextChunk;
+      maxChunkSize = reduced.nextMaxChunk;
     }
   }
 
@@ -685,14 +728,13 @@ export async function fetchJackpotEventByEpoch(
   }
 
   if (!jackpotWonSig) return null;
-  const epochTopic = toHex(BigInt(epoch), { size: 32 });
-  const isGrandTopic = toHex(kind === "weekly" ? 1n : 0n, { size: 32 });
   const logs = await getLogsChunked({
     address: CONTRACT_ADDRESS,
-    topics: [jackpotWonSig, epochTopic, isGrandTopic],
+    event: JACKPOT_WON_EVENT,
+    args: { epoch: BigInt(epoch), isGrand: kind === "weekly" },
     fromBlock: CONTRACT_DEPLOY_BLOCK,
     toBlock: context.blockNumber,
-  } as const, budget);
+  }, budget);
   let recoveredEvent: JackpotRow | null = null;
   for (const log of logs) {
     const row = mapJackpotLog(log, context.blockNumber);
@@ -758,12 +800,36 @@ function normalizeStoredJackpots(): JackpotRow[] {
   return sortJackpotsDesc(jackpots).slice(0, JACKPOT_HISTORY_LIMIT);
 }
 
+let jackpotVerifiedThroughBlock: bigint | null = null;
+
 function shouldRecoverJackpots(
   storedJackpots: JackpotRow[],
   finalizedTargetBlock: bigint,
 ) {
-  if (storedJackpots.length === 0) return true;
   const lastIndexedBlock = getMetaBigInt("lastIndexedBlock");
+  const hasCaughtUpIndexedState =
+    lastIndexedBlock !== null &&
+    lastIndexedBlock >= CONTRACT_DEPLOY_BLOCK &&
+    (finalizedTargetBlock <= lastIndexedBlock ||
+      finalizedTargetBlock - lastIndexedBlock < JACKPOT_RECOVERY_BLOCK_LAG);
+
+  if (storedJackpots.length === 0) {
+    if (hasCaughtUpIndexedState && hasActiveIndexerLease()) {
+      return false;
+    }
+    if (jackpotVerifiedThroughBlock !== null) {
+      const coveredBlock =
+        lastIndexedBlock !== null && lastIndexedBlock > jackpotVerifiedThroughBlock
+          ? lastIndexedBlock
+          : jackpotVerifiedThroughBlock;
+      return (
+        finalizedTargetBlock > coveredBlock &&
+        finalizedTargetBlock - coveredBlock >= JACKPOT_RECOVERY_BLOCK_LAG
+      );
+    }
+    return true;
+  }
+
   if (!lastIndexedBlock || lastIndexedBlock < CONTRACT_DEPLOY_BLOCK) return true;
   return (
     finalizedTargetBlock > lastIndexedBlock &&
@@ -814,15 +880,38 @@ async function buildOnchainJackpots(
   context: FinalizedRecoveryContext,
   budget: JackpotRecoveryBudget,
 ) {
-  const onchainRows =
-    existingJackpots.length > 0
-      ? await fetchOnchainJackpotDelta(existingJackpots, context.blockNumber, budget)
-      : (await fetchRecentJackpotLogsFromChain(context.blockNumber, budget, JACKPOT_HISTORY_LIMIT))
-          .map((log) => mapJackpotLog(log, context.blockNumber))
-          .filter((row): row is JackpotRow => row !== null);
+  let onchainRows: JackpotRow[];
+  if (existingJackpots.length > 0) {
+    onchainRows = await fetchOnchainJackpotDelta(existingJackpots, context.blockNumber, budget);
+  } else if (
+    jackpotVerifiedThroughBlock !== null &&
+    jackpotVerifiedThroughBlock >= CONTRACT_DEPLOY_BLOCK
+  ) {
+    const deltaLogs =
+      context.blockNumber > jackpotVerifiedThroughBlock
+        ? await fetchJackpotLogsInRange(
+            jackpotVerifiedThroughBlock + 1n,
+            context.blockNumber,
+            budget,
+          )
+        : [];
+    onchainRows = deltaLogs
+      .map((log) => mapJackpotLog(log, context.blockNumber))
+      .filter((row): row is JackpotRow => row !== null);
+  } else {
+    onchainRows = (await fetchRecentJackpotLogsFromChain(context.blockNumber, budget, JACKPOT_HISTORY_LIMIT))
+      .map((log) => mapJackpotLog(log, context.blockNumber))
+      .filter((row): row is JackpotRow => row !== null);
+  }
 
   if (!(await isRecoveryContextCurrent(context, budget))) {
     return existingJackpots;
+  }
+  if (!budget.cacheOnly) {
+    jackpotVerifiedThroughBlock =
+      jackpotVerifiedThroughBlock !== null && jackpotVerifiedThroughBlock > context.blockNumber
+        ? jackpotVerifiedThroughBlock
+        : context.blockNumber;
   }
   const merged = mergeJackpotRows(existingJackpots, onchainRows);
 
@@ -932,14 +1021,20 @@ export async function readJackpotPayload(options: JackpotReadOptions = {}): Prom
   }
 
   const staleCache = jackpotResponseCache?.payload ?? null;
-  if (staleCache) {
-    maybeStartJackpotRecovery(staleCache.jackpots);
+  const freshSlice = seedJackpots.slice(0, JACKPOT_HISTORY_LIMIT);
+  const storedMatchesStale =
+    staleCache !== null &&
+    staleCache.jackpots.length === freshSlice.length &&
+    staleCache.jackpots[0]?.txHash === freshSlice[0]?.txHash &&
+    staleCache.jackpots[0]?.eventId === freshSlice[0]?.eventId;
+  if (staleCache && storedMatchesStale) {
+    maybeStartJackpotRecovery(seedJackpots);
     return { payload: staleCache, source: "stale-cache" };
   }
 
   const seq = ++jackpotBuildSeq;
   const payload = commitJackpotResponseCache(
-    { jackpots: seedJackpots.slice(0, JACKPOT_HISTORY_LIMIT) },
+    { jackpots: freshSlice },
     JACKPOT_ROUTE_CACHE_MS,
     seq,
   );

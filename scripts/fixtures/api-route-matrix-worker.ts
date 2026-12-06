@@ -589,13 +589,17 @@ async function runDepositsRecoveryScenario(options: { globalBoundMutant?: boolea
   ];
   publicClient.readContract = (async () => 12n) as typeof publicClient.readContract;
   publicClient.getBlockNumber = (async () => 130n) as typeof publicClient.getBlockNumber;
-  publicClient.getLogs = (async (request: { topics?: readonly unknown[] }) => {
+  publicClient.getLogs = (async (request: {
+    topics?: readonly unknown[];
+    args?: { user?: unknown };
+  }) => {
     activeLogCalls += 1;
     maxActiveLogCalls = Math.max(maxActiveLogCalls, activeLogCalls);
     logCallCount += 1;
     try {
+      const argUser = typeof request.args?.user === "string" ? request.args.user : "";
       const userTopic = String(request.topics?.[1] ?? "");
-      const user = `0x${userTopic.slice(-40)}` as `0x${string}`;
+      const user = (argUser || `0x${userTopic.slice(-40)}`) as `0x${string}`;
       await new Promise<void>((resolveDone) => setTimeout(resolveDone, 10));
       return logCallCount === 1 || (options.globalBoundMutant === true && logCallCount === 2)
         ? variants.map((variant, index) => buildRecoveryBetLog(user, variant, logCallCount * 10 + index))
@@ -910,6 +914,14 @@ const TEST_WALLET = "0x1111111111111111111111111111111111111111";
 const OTHER_WALLET = "0x2222222222222222222222222222222222222222";
 const FAKE_SIGNATURE = `0x${"11".repeat(65)}`;
 
+function sameOriginHeaders(extra: HeadersInit = {}) {
+  return requestHeaders({ origin: "https://playlore.xyz", ...Object.fromEntries(new Headers(extra)) });
+}
+
+function sameOriginJsonHeaders(extra: HeadersInit = {}) {
+  return sameOriginHeaders({ "content-type": "application/json", ...Object.fromEntries(new Headers(extra)) });
+}
+
 async function runAdminAuthScenario() {
   const readNetworkFetchUrls = installForbiddenNetworkFetch();
   const { APP_CHAIN_ID } = await import("../../app/lib/constants");
@@ -929,27 +941,31 @@ async function runAdminAuthScenario() {
     authSignature: FAKE_SIGNATURE,
   });
   const captured = await captureRouteLogs(async () => ({
+    crossOrigin: await snapshotResponse(await dispatch(route, "POST", baseUrl, {
+      headers: jsonHeaders(),
+      body: "{}",
+    })),
     unsupportedType: await snapshotResponse(await dispatch(route, "POST", baseUrl, {
-      headers: requestHeaders({ "content-type": "text/plain" }),
+      headers: sameOriginHeaders({ "content-type": "text/plain" }),
       body: "{}",
     })),
     malformed: await snapshotResponse(await dispatch(route, "POST", baseUrl, {
-      headers: jsonHeaders(),
+      headers: sameOriginJsonHeaders(),
       body: "{",
     })),
     oversized: await snapshotResponse(await dispatch(route, "POST", baseUrl, {
-      headers: jsonHeaders(),
+      headers: sameOriginJsonHeaders(),
       body: JSON.stringify({ authMessage: "x".repeat(9_000) }),
     })),
     wrongOrigin: await snapshotResponse(await dispatch(route, "POST", baseUrl, {
-      headers: jsonHeaders(),
+      headers: sameOriginJsonHeaders(),
       body: wrongOriginBody,
     })),
     refreshUnauthenticated: await snapshotResponse(await dispatch(route, "GET", baseUrl, {
-      headers: requestHeaders({ cookie: "lore_admin_session=hostile.invalid.value" }),
+      headers: sameOriginHeaders({ cookie: "lore_admin_session=hostile.invalid.value" }),
     })),
     logoutUnauthenticated: await snapshotResponse(await dispatch(route, "DELETE", baseUrl, {
-      headers: requestHeaders({ cookie: "lore_admin_session=hostile.invalid.value" }),
+      headers: sameOriginHeaders({ cookie: "lore_admin_session=hostile.invalid.value" }),
     })),
     methods: await supportedRouteMethodBoundary(route, baseUrl, "PUT"),
   }));
@@ -982,26 +998,33 @@ async function runChatAuthScenario() {
     authSignature: FAKE_SIGNATURE,
   });
   const captured = await captureRouteLogs(async () => ({
+    crossOrigin: await snapshotResponse(await dispatch(route, "POST", baseUrl, {
+      headers: jsonHeaders(),
+      body: "{}",
+    })),
     unsupportedType: await snapshotResponse(await dispatch(route, "POST", baseUrl, {
-      headers: requestHeaders({ "content-type": "text/plain" }),
+      headers: sameOriginHeaders({ "content-type": "text/plain" }),
       body: "{}",
     })),
     malformed: await snapshotResponse(await dispatch(route, "POST", baseUrl, {
-      headers: jsonHeaders(),
+      headers: sameOriginJsonHeaders(),
       body: "{",
     })),
     oversized: await snapshotResponse(await dispatch(route, "POST", baseUrl, {
-      headers: jsonHeaders(),
+      headers: sameOriginJsonHeaders(),
       body: JSON.stringify({ authMessage: "x".repeat(9_000) }),
     })),
     wrongOrigin: await snapshotResponse(await dispatch(route, "POST", baseUrl, {
-      headers: jsonHeaders(),
+      headers: sameOriginJsonHeaders(),
       body: wrongOriginBody,
     })),
     refreshUnauthenticated: await snapshotResponse(await dispatch(route, "GET", baseUrl, {
-      headers: requestHeaders({ cookie: "lore_chat_session=hostile.invalid.value" }),
+      headers: sameOriginHeaders({ cookie: "lore_chat_session=hostile.invalid.value" }),
     })),
-    methods: await supportedRouteMethodBoundary(route, baseUrl, "DELETE"),
+    logoutUnauthenticated: await snapshotResponse(await dispatch(route, "DELETE", baseUrl, {
+      headers: sameOriginHeaders({ cookie: "lore_chat_session=hostile.invalid.value" }),
+    })),
+    methods: await supportedRouteMethodBoundary(route, baseUrl, "PUT"),
   }));
   return {
     scenario: "chat-auth",
@@ -1022,28 +1045,32 @@ async function runChatMessagesScenario() {
   const canonicalSenderCookie = chatSessionCookie(canonicalSender);
   const before = await persistenceState();
   const captured = await captureRouteLogs(async () => ({
+    crossOrigin: await snapshotResponse(await dispatch(route, "POST", baseUrl, {
+      headers: jsonHeaders({ cookie: sessionCookie }),
+      body: JSON.stringify({ text: "must not persist", sender: TEST_WALLET }),
+    })),
     unsupportedType: await snapshotResponse(await dispatch(route, "POST", baseUrl, {
-      headers: requestHeaders({ "content-type": "text/plain" }),
+      headers: sameOriginHeaders({ "content-type": "text/plain" }),
       body: "{}",
     })),
     malformed: await snapshotResponse(await dispatch(route, "POST", baseUrl, {
-      headers: jsonHeaders(),
+      headers: sameOriginJsonHeaders(),
       body: "{",
     })),
     oversized: await snapshotResponse(await dispatch(route, "POST", baseUrl, {
-      headers: jsonHeaders(),
+      headers: sameOriginJsonHeaders(),
       body: JSON.stringify({ text: "x".repeat(17_000) }),
     })),
     textTooLong: await snapshotResponse(await dispatch(route, "POST", baseUrl, {
-      headers: jsonHeaders({ cookie: sessionCookie }),
+      headers: sameOriginJsonHeaders({ cookie: sessionCookie }),
       body: JSON.stringify({ text: "x".repeat(281), sender: TEST_WALLET }),
     })),
     senderNameTooLong: await snapshotResponse(await dispatch(route, "POST", baseUrl, {
-      headers: jsonHeaders({ cookie: sessionCookie }),
+      headers: sameOriginJsonHeaders({ cookie: sessionCookie }),
       body: JSON.stringify({ text: "hello", sender: TEST_WALLET, senderName: "x".repeat(21) }),
     })),
     unauthenticated: await snapshotResponse(await dispatch(route, "POST", baseUrl, {
-      headers: jsonHeaders({ cookie: "lore_chat_session=hostile.invalid.value" }),
+      headers: sameOriginJsonHeaders({ cookie: "lore_chat_session=hostile.invalid.value" }),
       body: JSON.stringify({ text: "must not persist", sender: TEST_WALLET }),
     })),
     afterRejected: await persistenceState(),
@@ -1051,7 +1078,7 @@ async function runChatMessagesScenario() {
       headers: requestHeaders(),
     })),
     mixedCaseSender: await snapshotResponse(await dispatch(route, "POST", baseUrl, {
-      headers: jsonHeaders({ cookie: canonicalSenderCookie }),
+      headers: sameOriginJsonHeaders({ cookie: canonicalSenderCookie }),
       body: JSON.stringify({ text: "canonical sender", sender: `0x${canonicalSender.slice(2).toUpperCase()}` }),
     })),
     methods: await supportedRouteMethodBoundary(route, baseUrl, "PUT"),
@@ -1073,24 +1100,28 @@ async function runChatProfileScenario() {
   const sessionCookie = chatSessionCookie(TEST_WALLET);
   const before = await persistenceState();
   const captured = await captureRouteLogs(async () => ({
+    crossOrigin: await snapshotResponse(await dispatch(route, "PUT", baseUrl, {
+      headers: jsonHeaders({ cookie: sessionCookie }),
+      body: JSON.stringify({ walletAddress: TEST_WALLET, name: "must-not-persist" }),
+    })),
     unsupportedType: await snapshotResponse(await dispatch(route, "PUT", baseUrl, {
-      headers: requestHeaders({ "content-type": "text/plain" }),
+      headers: sameOriginHeaders({ "content-type": "text/plain" }),
       body: "{}",
     })),
     malformed: await snapshotResponse(await dispatch(route, "PUT", baseUrl, {
-      headers: jsonHeaders(),
+      headers: sameOriginJsonHeaders(),
       body: "{",
     })),
     oversized: await snapshotResponse(await dispatch(route, "PUT", baseUrl, {
-      headers: jsonHeaders(),
+      headers: sameOriginJsonHeaders(),
       body: JSON.stringify({ customAvatar: "x".repeat(17_000) }),
     })),
     nameTooLong: await snapshotResponse(await dispatch(route, "PUT", baseUrl, {
-      headers: jsonHeaders({ cookie: sessionCookie }),
+      headers: sameOriginJsonHeaders({ cookie: sessionCookie }),
       body: JSON.stringify({ walletAddress: TEST_WALLET, name: "x".repeat(21) }),
     })),
     unauthenticated: await snapshotResponse(await dispatch(route, "PUT", baseUrl, {
-      headers: jsonHeaders({ cookie: "lore_chat_session=hostile.invalid.value" }),
+      headers: sameOriginJsonHeaders({ cookie: "lore_chat_session=hostile.invalid.value" }),
       body: JSON.stringify({ walletAddress: TEST_WALLET, name: "must-not-persist" }),
     })),
     getMissing: await snapshotResponse(await dispatch(route, "GET", baseUrl, {

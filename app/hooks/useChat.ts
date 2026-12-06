@@ -132,7 +132,9 @@ export function useChat(walletAddress: string | null, options?: { open?: boolean
   );
   const [sendCooldownRemainingMs, setSendCooldownRemainingMs] = useState(0);
   const [isSending, setIsSending] = useState(false);
+  const [sendError, setSendError] = useState<string | null>(null);
   const open = options?.open ?? false;
+  const sendingRef = useRef(false);
   const lastSentRef = useRef(0);
   const sendCooldownUntilRef = useRef(0);
   const messagesRef = useRef(messages);
@@ -255,6 +257,7 @@ export function useChat(walletAddress: string | null, options?: { open?: boolean
 
   const sendMessage = useCallback(
     async (text: string, senderName: string | null, senderAvatar: string | null) => {
+      if (sendingRef.current) return false;
       const normalizedWallet = normalizeChatAuthAddress(walletAddress);
       if (!normalizedWallet) return false;
       const trimmed = text.trim().slice(0, MAX_TEXT_LENGTH);
@@ -266,14 +269,10 @@ export function useChat(walletAddress: string | null, options?: { open?: boolean
         setSendCooldownRemainingMs(cooldownRemainingMs);
         return false;
       }
-      startSendCooldown(CHAT_RATE_LIMIT_MS);
-      setIsSending(true);
 
-      const authOk = await ensureChatAuth();
-      if (!authOk) {
-        setIsSending(false);
-        return false;
-      }
+      sendingRef.current = true;
+      setIsSending(true);
+      setSendError(null);
 
       const payload: Record<string, unknown> = {
         text: trimmed,
@@ -301,6 +300,12 @@ export function useChat(walletAddress: string | null, options?: { open?: boolean
       };
 
       try {
+        const authOk = await ensureChatAuth();
+        if (!authOk) {
+          setSendError("Wallet verification required to send messages.");
+          return false;
+        }
+
         addOptimisticMessage();
         let savedMessage: ChatMessage | null = null;
         try {
@@ -320,27 +325,34 @@ export function useChat(walletAddress: string | null, options?: { open?: boolean
         }
 
         replaceOptimisticMessage(savedMessage);
+        startSendCooldown(CHAT_RATE_LIMIT_MS);
         setConnected(true);
+        setSendError(null);
         sendWarnAtRef.current = 0;
-        setIsSending(false);
         return true;
       } catch (err) {
         commitMessages(reconcileChatSendAttempt(messagesRef.current, optimisticMessage, { ok: false, error: err }));
-        setConnected(false);
         if (isChatRateLimitError(err)) {
           startSendCooldown(err.retryAfterMs);
+          setSendError("Sending too fast. Please wait a moment and retry.");
           warnChatNetworkOnce("[Chat] Send rate limited:", sendWarnAtRef, err);
         } else if (isNetworkFetchError(err)) {
+          setConnected(false);
+          setSendError("Network unavailable. Check your connection and retry.");
           warnChatNetworkOnce("[Chat] Send network unavailable:", sendWarnAtRef, err);
         } else {
+          setConnected(false);
+          setSendError("Message could not be sent. Please try again.");
           warnChatNetworkOnce("[Chat] Send failed:", sendWarnAtRef, err);
         }
-        setIsSending(false);
         return false;
+      } finally {
+        sendingRef.current = false;
+        setIsSending(false);
       }
     },
     [walletAddress, clearAuth, commitMessages, ensureChatAuth, refreshAuth, startSendCooldown],
   );
 
-  return { messages, sendMessage, connected, authReady, ensureChatAuth, sendCooldownRemainingMs, isSending };
+  return { messages, sendMessage, connected, authReady, ensureChatAuth, sendCooldownRemainingMs, isSending, sendError };
 }

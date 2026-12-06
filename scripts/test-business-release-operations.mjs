@@ -4090,7 +4090,7 @@ export function runReleaseOperationsTests() {
   );
   assert.match(
     liveRoundCanarySource,
-    /function bigintDeltaToBoundedSeconds\(upper: bigint, lower: bigint\)[\s\S]*Number\.MAX_SAFE_INTEGER[\s\S]*Number\.MIN_SAFE_INTEGER[\s\S]*const secondsLeft = bigintDeltaToBoundedSeconds\(endTime, block\.timestamp\)/,
+    /function bigintDeltaToBoundedSeconds\(upper: bigint, lower: bigint\)[\s\S]*Number\.MAX_SAFE_INTEGER[\s\S]*Number\.MIN_SAFE_INTEGER[\s\S]*const secondsLeft = bigintDeltaToBoundedSeconds\((?:endTime, block\.timestamp|blocksLeft \* 2n, 0n)\)/,
     "live canary must bound epoch-window second deltas before safe-window decisions",
   );
   assert.doesNotMatch(
@@ -4184,8 +4184,8 @@ export function runReleaseOperationsTests() {
   );
   assert.equal(
     indexerSource.match(/buildNormalizedEventIdForLog\(log\)/g)?.length,
-    4,
-    "all four V11 normalized indexer event branches must use the shared log adapter",
+    10,
+    "all ten V11.4 normalized indexer event branches must use the shared log adapter",
   );
   assert.doesNotMatch(
     indexerSource,
@@ -4411,7 +4411,7 @@ export function runReleaseOperationsTests() {
     "JackpotWon",
     "RewardClaimed",
     "ClaimedAll",
-    "ResolverRewardClaimed",
+    "ResolverRewardAccrued",
     "TreasuryClaimed",
   ];
   const indexerAbiSource = readFileSync("scripts/indexer.ts", "utf8");

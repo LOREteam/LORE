@@ -348,8 +348,12 @@ export function getFallbackFeeOverrides(
   }
 
   const priority = getPriorityFloor(chainId);
-  const cap = getPriorityCap(chainId);
-  const maxFee = cap !== undefined && cap > priority ? cap : priority;
+  const maxFee =
+    chainId === LINEA_MAINNET_CHAIN_ID
+      ? parseGwei("0.25")
+      : chainId === LINEA_SEPOLIA_CHAIN_ID
+        ? parseGwei("0.5")
+        : priority;
   if (supportsEip1559Fallback(chainId)) {
     return {
       maxFeePerGas: maxFee,

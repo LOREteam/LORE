@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 const LOGIN_PENDING_TIMEOUT_MS = 20_000;
+const PRIVY_READY_SLOW_TIMEOUT_MS = 6_000;
 const LOGIN_FAILURE_MESSAGE = "Wallet login failed. Try again or reload the page.";
 const PRIVY_READY_SLOW_MESSAGE = "Wallet login is still loading. Check blockers or reload the page.";
 
@@ -132,7 +133,7 @@ export function usePrivyLoginAccessibility(input: {
     }
     const timeoutId = window.setTimeout(() => {
       if (mountedRef.current) setReadySlow(true);
-    }, LOGIN_PENDING_TIMEOUT_MS);
+    }, PRIVY_READY_SLOW_TIMEOUT_MS);
     return () => window.clearTimeout(timeoutId);
   }, [ready]);
 
@@ -174,7 +175,7 @@ export function usePrivyLoginAccessibility(input: {
     return () => window.clearTimeout(timeoutId);
   }, [authenticated, modalOpen, pending, restoreFocus]);
 
-  const requestLogin = useCallback((trigger: LoginTrigger, focusFallback?: FocusFallback | null) => {
+  const requestLogin = useCallback((trigger: LoginTrigger | null = null, focusFallback?: FocusFallback | null) => {
     if (!canRequestPrivyLogin({
       authenticated,
       invocationPending: invocationPendingRef.current,
@@ -213,8 +214,11 @@ export function usePrivyLoginAccessibility(input: {
     [authenticated, error, modalOpen, pending, ready],
   );
 
-  return {
-    requestLogin,
-    uiState,
-  };
+  return useMemo(
+    () => ({
+      requestLogin,
+      uiState,
+    }),
+    [requestLogin, uiState],
+  );
 }

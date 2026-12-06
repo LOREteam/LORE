@@ -16,6 +16,7 @@ import {
 import { privateKeyToAccount } from "viem/accounts";
 
 import {
+  DEFAULT_SEPOLIA_EXPECTED_CURRENT_EPOCH_BLOCKS,
   DEFAULT_SEPOLIA_EXPECTED_CURRENT_EPOCH_DURATION,
   DEFAULT_SEPOLIA_EXPECTED_CURRENT_FEE_RECIPIENT_ADDRESS,
   DEFAULT_SEPOLIA_LINEA_TOKEN_ADDRESS,
@@ -197,7 +198,8 @@ async function main() {
   const initialOwner = getAddress(account.address);
   const treasuryRecipient = getAddress(DEFAULT_SEPOLIA_EXPECTED_CURRENT_FEE_RECIPIENT_ADDRESS);
   const epochDuration = BigInt(DEFAULT_SEPOLIA_EXPECTED_CURRENT_EPOCH_DURATION);
-  const constructorArgs = [lineaToken, initialOwner, treasuryRecipient, epochDuration] as const;
+  const epochBlocks = BigInt(DEFAULT_SEPOLIA_EXPECTED_CURRENT_EPOCH_BLOCKS);
+  const constructorArgs = [lineaToken, initialOwner, treasuryRecipient, epochDuration, epochBlocks] as const;
 
   const confirm = process.argv.includes(CONFIRM_FLAG);
   if (!confirm) {
@@ -214,6 +216,7 @@ async function main() {
             initialOwner,
             treasuryRecipient,
             epochDuration: epochDuration.toString(),
+            epochBlocks: epochBlocks.toString(),
           },
           compilation: {
             abiSha256: compiled.abiSha256,
@@ -251,7 +254,8 @@ async function main() {
   });
   const feeEstimate = await publicClient.estimateFeesPerGas();
   const maxFeePerGas = feeEstimate.maxFeePerGas ?? feeEstimate.gasPrice ?? 2_000_000_000n;
-  const maxPriorityFeePerGas = feeEstimate.maxPriorityFeePerGas ?? 100_000_000n;
+  const rawPriorityFee = feeEstimate.maxPriorityFeePerGas ?? 100_000_000n;
+  const maxPriorityFeePerGas = rawPriorityFee > maxFeePerGas ? maxFeePerGas : rawPriorityFee;
   const gasLimit = (estimatedGas * 120n) / 100n;
   const maxCostWei = gasLimit * maxFeePerGas;
 
@@ -282,7 +286,7 @@ async function main() {
   }
 
   const deployedAddress = getAddress(receipt.contractAddress);
-  const [onChainOwner, onChainTreasury, onChainToken, onChainEpochDuration, onChainEpoch] =
+  const [onChainOwner, onChainTreasury, onChainToken, onChainEpochDuration, onChainEpochBlocks, onChainEpoch] =
     await Promise.all([
       publicClient.readContract({
         address: deployedAddress,
@@ -303,6 +307,11 @@ async function main() {
         address: deployedAddress,
         abi: compiled.abi,
         functionName: "epochDuration",
+      }),
+      publicClient.readContract({
+        address: deployedAddress,
+        abi: compiled.abi,
+        functionName: "epochBlocks",
       }),
       publicClient.readContract({
         address: deployedAddress,
@@ -328,6 +337,7 @@ async function main() {
           treasuryRecipient: String(onChainTreasury),
           lineaToken: String(onChainToken),
           epochDuration: String(onChainEpochDuration),
+          epochBlocks: String(onChainEpochBlocks),
           currentEpoch: String(onChainEpoch),
         },
         compilation: {

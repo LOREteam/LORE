@@ -15,46 +15,45 @@ export function MaintenanceOverlay() {
       aria-busy="true"
       aria-labelledby="maintenance-title"
       aria-describedby="maintenance-description"
-      className="fixed inset-0 z-9999 flex items-center justify-center overflow-hidden bg-background"
+      className="fixed inset-0 z-9999 flex items-center justify-center overflow-hidden bg-[#0d0c10] text-[#f3ece1]"
     >
-      {/* Animated gradient orbs */}
-      <div aria-hidden="true" className={`absolute top-[15%] left-[20%] w-[40%] h-[40%] rounded-full bg-violet-500/20 blur-[120px] ${motionClass(reducedMotion, "animate-[orb-drift-1_12s_ease-in-out_infinite]")}`} />
-      <div aria-hidden="true" className={`absolute bottom-[20%] right-[15%] w-[35%] h-[35%] rounded-full bg-sky-500/15 blur-[100px] ${motionClass(reducedMotion, "animate-[orb-drift-2_14s_ease-in-out_infinite]")}`} />
-      <div aria-hidden="true" className={`absolute top-[50%] left-[50%] w-[50%] h-[50%] -translate-x-1/2 -translate-y-1/2 rounded-full bg-fuchsia-500/10 blur-[150px] ${motionClass(reducedMotion, "animate-[breathe_6s_ease-in-out_infinite]")}`} />
-
-      {/* Floating grid pattern */}
+      {/* Zero-blur G2 atmospheric radial gradients (composited transform/opacity only) */}
       <div
         aria-hidden="true"
-        className="absolute inset-0 opacity-[0.03]"
-        style={{
-          backgroundImage: `
-            linear-gradient(rgba(255,255,255,0.1) 1px, transparent 1px),
-            linear-gradient(90deg, rgba(255,255,255,0.1) 1px, transparent 1px)
-          `,
-          backgroundSize: "60px 60px",
-        }}
+        className={`pointer-events-none absolute top-[12%] left-[16%] h-[44%] w-[44%] rounded-full bg-[radial-gradient(circle,rgba(168,85,247,0.20)_0%,rgba(168,85,247,0)_70%)] ${motionClass(reducedMotion, "animate-[orb-drift-1_12s_ease-in-out_infinite]")}`}
+      />
+      <div
+        aria-hidden="true"
+        className={`pointer-events-none absolute right-[14%] bottom-[16%] h-[40%] w-[40%] rounded-full bg-[radial-gradient(circle,rgba(217,119,6,0.15)_0%,rgba(217,119,6,0)_70%)] ${motionClass(reducedMotion, "animate-[orb-drift-2_14s_ease-in-out_infinite]")}`}
+      />
+      <div
+        aria-hidden="true"
+        className={`pointer-events-none absolute top-1/2 left-1/2 h-[54%] w-[54%] -translate-x-1/2 -translate-y-1/2 rounded-full bg-[radial-gradient(circle,rgba(140,107,77,0.18)_0%,rgba(140,107,77,0)_72%)] ${motionClass(reducedMotion, "animate-crystal-breathe")}`}
       />
 
-      {/* Central content */}
-      <div className="relative z-10 flex flex-col items-center justify-center px-6 text-center max-w-2xl">
+      {/* Subtle carved grid pattern */}
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-0 opacity-[0.03] bg-[linear-gradient(rgba(243,236,225,0.12)_1px,transparent_1px),linear-gradient(90deg,rgba(243,236,225,0.12)_1px,transparent_1px)] bg-[size:60px_60px]"
+      />
+
+      {/* Central G2 carved stone card */}
+      <div className="relative z-10 mx-4 flex max-w-2xl flex-col items-center justify-center rounded-2xl border border-[#8c6b4d]/40 bg-[#18141d]/92 px-8 py-10 text-center shadow-[0_18px_40px_rgba(0,0,0,0.82)] transition-colors">
         {/* Logo */}
-        <div className={`mb-8 ${motionClass(reducedMotion, "animate-float")}`}>
+        <div className={`mb-6 ${motionClass(reducedMotion, "animate-float")}`}>
           <Image
             src="/icon.png"
             alt="LORE"
             width={80}
             height={80}
-            className="w-20 h-20 object-contain drop-shadow-[0_0_20px_rgba(139,92,246,0.4)]"
+            className="h-20 w-20 object-contain drop-shadow-[0_4px_16px_rgba(168,85,247,0.35)]"
           />
         </div>
 
         {/* Main heading */}
         <h1
           id="maintenance-title"
-          className={`text-3xl md:text-4xl font-black uppercase tracking-[0.15em] text-white mb-4 ${motionClass(reducedMotion, "animate-[fade-in_0.8s_ease-out_0.2s_both]")}`}
-          style={{
-            textShadow: "0 0 40px rgba(139,92,246,0.3), 0 0 80px rgba(139,92,246,0.15)",
-          }}
+          className={`lore-display mb-4 text-3xl font-bold uppercase tracking-[0.12em] text-[#f3ece1] transition-colors md:text-4xl [text-shadow:0_2px_24px_rgba(168,85,247,0.28)] ${motionClass(reducedMotion, "animate-[fade-in_0.45s_ease-out_0.1s_both]")}`}
         >
           {maintenance.heading}
         </h1>
@@ -62,8 +61,7 @@ export function MaintenanceOverlay() {
         {/* Lore subtext */}
         <p
           id="maintenance-description"
-          className={`text-base md:text-lg text-gray-400 font-medium leading-relaxed italic ${motionClass(reducedMotion, "animate-[fade-in_0.8s_ease-out_0.5s_both]")}`}
-          style={{ maxWidth: "460px" }}
+          className={`max-w-[460px] text-base font-medium italic leading-relaxed text-[#dfd4c3] transition-colors md:text-lg ${motionClass(reducedMotion, "animate-[fade-in_0.45s_ease-out_0.2s_both]")}`}
         >
           {maintenance.body}
         </p>
@@ -71,20 +69,16 @@ export function MaintenanceOverlay() {
         {/* Animated divider */}
         <div
           aria-hidden="true"
-          className={`mt-8 h-px w-32 rounded-full opacity-70 ${motionClass(reducedMotion, "animate-gradient-x")}`}
-          style={{
-            background: "linear-gradient(90deg, transparent, rgba(139,92,246,0.9), transparent)",
-            backgroundSize: "200% 100%",
-          }}
+          className={`mt-7 h-px w-32 rounded-full bg-[linear-gradient(90deg,transparent,rgba(217,119,6,0.75),rgba(168,85,247,0.8),transparent)] opacity-80 ${motionClass(reducedMotion, "animate-gradient-x")}`}
         />
 
         {/* Status indicator */}
-        <div className={`mt-8 flex items-center gap-2 ${motionClass(reducedMotion, "animate-[fade-in_0.8s_ease-out_0.7s_both]")}`}>
+        <div className={`mt-7 flex items-center gap-2 transition-colors ${motionClass(reducedMotion, "animate-[fade-in_0.45s_ease-out_0.3s_both]")}`}>
           <span aria-hidden="true" className="relative flex h-2 w-2">
             <span className={`absolute inline-flex h-full w-full rounded-full bg-amber-400 opacity-60 ${motionClass(reducedMotion, "animate-ping")}`} />
             <span className="relative inline-flex h-2 w-2 rounded-full bg-amber-400" />
           </span>
-          <span className="text-xs font-bold uppercase tracking-[0.15em] text-amber-400/90">
+          <span className="text-xs font-bold uppercase tracking-[0.15em] text-amber-300">
             {maintenance.status}
           </span>
         </div>
@@ -92,7 +86,7 @@ export function MaintenanceOverlay() {
 
       {/* Bottom branding */}
       <div
-        className={`absolute bottom-8 left-0 right-0 text-center text-[10px] font-bold uppercase tracking-[0.2em] text-gray-400 ${motionClass(reducedMotion, "animate-[fade-in_1s_ease-out_1s_both]")}`}
+        className={`absolute right-0 bottom-8 left-0 text-center text-[11px] font-bold uppercase tracking-[0.2em] text-[#cbbda9] transition-colors ${motionClass(reducedMotion, "animate-[fade-in_0.5s_ease-out_0.35s_both]")}`}
       >
         {maintenance.brand}
       </div>

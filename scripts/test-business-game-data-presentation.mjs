@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import * as miningGridModule from "../app/components/MiningGrid.tsx";
+import * as headerModule from "../app/components/Header.tsx";
 import * as gameDataHelpersModule from "../app/hooks/useGameData.helpers.ts";
 import * as roundPresentationModule from "../app/lib/roundPresentation.ts";
 
@@ -65,6 +66,103 @@ export function runGameDataPresentationTests() {
     "stale-indexer",
     "stale indexed evidence must be visible after a valid chain presentation is derived",
   );
+
+  // Block-based round presentation (V11.2 configurable epochBlocks)
+  const blockRoundInput = {
+    actualCurrentEpoch: 18n,
+    gridDisplayEpoch: "18",
+    visualEpoch: "18",
+    isRevealing: false,
+    liveStateReady: true,
+    timerReady: true,
+    timeLeft: 40,
+    currentRoundEvidence: {
+      currentEpoch: 18n,
+      currentEpochTotalPoolWei: 5_000_000_000_000_000_000n,
+      effectiveEpochEndTime: 2n,
+      currentBlock: 1_004n,
+      epochEndBlock: 1_010n,
+      epochBlocks: 10n,
+    },
+    nowMs: 1_000,
+  };
+  const blockActive = roundPresentation.deriveRoundPresentation(blockRoundInput);
+  assert.equal(blockActive.timerMode, "blocks");
+  assert.equal(blockActive.timerHeading, "Blocks Left");
+  assert.equal(blockActive.blocksLeft, 6);
+  assert.equal(blockActive.totalBlocks, 10);
+  assert.equal(blockActive.kind, "active");
+  assert.equal(blockActive.statusLabel, "Mining");
+  const blockActiveEmpty = roundPresentation.deriveRoundPresentation({
+    ...blockRoundInput,
+    currentRoundEvidence: { ...blockRoundInput.currentRoundEvidence, currentEpochTotalPoolWei: 0n },
+  });
+  assert.equal(blockActiveEmpty.kind, "active-empty");
+  assert.equal(blockActiveEmpty.blocksLeft, 6);
+  const blockSealing = roundPresentation.deriveRoundPresentation({
+    ...blockRoundInput,
+    currentRoundEvidence: { ...blockRoundInput.currentRoundEvidence, currentBlock: 1_010n },
+  });
+  assert.equal(blockSealing.kind, "countdown-zero");
+  assert.equal(blockSealing.statusLabel, "Sealing");
+  assert.equal(blockSealing.blocksLeft, 0);
+  const blockSettling = roundPresentation.deriveRoundPresentation({
+    ...blockRoundInput,
+    currentRoundEvidence: { ...blockRoundInput.currentRoundEvidence, currentBlock: 1_012n },
+  });
+  assert.equal(blockSettling.kind, "settlement-pending");
+  assert.equal(blockSettling.statusLabel, "Settling");
+  const blockDelayed = roundPresentation.deriveRoundPresentation({
+    ...blockRoundInput,
+    currentRoundEvidence: { ...blockRoundInput.currentRoundEvidence, currentBlock: 1_045n },
+  });
+  assert.equal(blockDelayed.kind, "keeper-delayed");
+  assert.equal(blockDelayed.accent, "danger");
+  const blockExpiredEmpty = roundPresentation.deriveRoundPresentation({
+    ...blockRoundInput,
+    currentRoundEvidence: {
+      ...blockRoundInput.currentRoundEvidence,
+      currentBlock: 1_012n,
+      currentEpochTotalPoolWei: 0n,
+    },
+  });
+  assert.equal(blockExpiredEmpty.kind, "expired-empty");
+  assert.equal(blockExpiredEmpty.statusLabel, "Ready");
+  const blockResolvedNext = roundPresentation.deriveRoundPresentation({
+    ...blockRoundInput,
+    gridDisplayEpoch: "17",
+    isRevealing: true,
+  });
+  assert.equal(blockResolvedNext.kind, "resolved-next-round");
+  assert.equal(blockResolvedNext.timerMode, "blocks");
+  assert.equal(blockResolvedNext.timerHeading, "Next #18");
+  assert.equal(blockResolvedNext.blocksLeft, 6);
+  const Header = (headerModule.default ?? headerModule).Header ?? headerModule.Header;
+  const headerBlocksMarkup = renderToStaticMarkup(
+    React.createElement(Header, {
+      actualCurrentEpoch: 18n,
+      gridDisplayEpoch: "18",
+      visualEpoch: "18",
+      currentRoundEvidence: blockRoundInput.currentRoundEvidence,
+      isRevealing: false,
+      liveStateReady: true,
+      timerReady: true,
+      timeLeft: 40,
+      realTotalStaked: 5,
+      rolloverAmount: 0,
+      jackpotInfo: null,
+      linePath: "",
+      embeddedWalletAddress: null,
+      privyEthBalance: "0",
+      privyTokenBalance: "0",
+      onOpenWalletSettings: () => {},
+      muted: true,
+      onToggleMute: () => {},
+      reducedMotion: true,
+    }),
+  );
+  assert.match(headerBlocksMarkup, /data-testid="header-blocks-countdown"/, "Header must render block countdown in block mode");
+  assert.match(headerBlocksMarkup, />6<\/span>[\s\S]*\/ 10/, "Header block countdown must show remaining and total blocks");
   assert.equal(gameDataHelpers.buildJackpotInfo({}), null);
   assert.equal(gameDataHelpers.buildRolloverAmount("bad-shape"), 0);
   assert.equal(gameDataHelpers.buildRealTotalStaked([[1_000_000_000_000_000_000n, "bad"], []], 2_000_000_000_000_000_000n), 3);

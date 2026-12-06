@@ -4,6 +4,7 @@ import { getUserParticipatingEpochPage } from "../../../server/storage";
 import { enforceSharedRateLimit } from "../_lib/sharedRateLimit";
 import { applyNoStoreHeaders } from "../_lib/responseHeaders";
 import { parseBoundedPositiveIntegerParam, parsePositiveIntegerParam } from "../_lib/queryParams";
+import { logRouteError } from "../_lib/routeError";
 
 const DEFAULT_PAGE_SIZE = 200;
 const MAX_PAGE_SIZE = 400;
@@ -40,9 +41,14 @@ export async function GET(request: NextRequest) {
   const requestedLimit = limitParam === null ? DEFAULT_PAGE_SIZE : parseBoundedPositiveIntegerParam(limitParam, MAX_PAGE_SIZE);
   if (requestedLimit === null) return jsonNoStore({ error: "Invalid limit" }, 400);
 
-  const page = getUserParticipatingEpochPage(user, {
-    beforeEpoch,
-    limit: requestedLimit,
-  });
-  return jsonNoStore(page);
+  try {
+    const page = getUserParticipatingEpochPage(user, {
+      beforeEpoch,
+      limit: requestedLimit,
+    });
+    return jsonNoStore(page);
+  } catch (error) {
+    logRouteError("api/claim-candidates", error, { user });
+    return jsonNoStore({ error: "Claim candidates temporarily unavailable" }, 503);
+  }
 }

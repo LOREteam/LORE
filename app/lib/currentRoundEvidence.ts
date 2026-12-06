@@ -5,12 +5,21 @@ export interface CurrentRoundEvidence {
   currentEpochTotalPoolWei: bigint | null;
   /** Canonical current-epoch Unix end time in seconds. */
   effectiveEpochEndTime: bigint | null;
+  /** Observed chain head block number when available. */
+  currentBlock?: bigint | null;
+  /** Fixed contract closing block for the active epoch. */
+  epochEndBlock?: bigint | null;
+  /** Configured block-length per epoch. */
+  epochBlocks?: bigint | null;
 }
 
 export interface DeriveCurrentRoundEvidenceInput {
   currentEpoch: unknown;
   currentEpochData: unknown;
   effectiveEpochEndTime: unknown;
+  currentBlock?: unknown;
+  epochEndBlock?: unknown;
+  epochBlocks?: unknown;
 }
 
 function positiveBigIntOrNull(value: unknown): bigint | null {
@@ -38,19 +47,42 @@ export function deriveCurrentRoundEvidence({
   currentEpoch,
   currentEpochData,
   effectiveEpochEndTime,
+  currentBlock,
+  epochEndBlock,
+  epochBlocks,
 }: DeriveCurrentRoundEvidenceInput): CurrentRoundEvidence {
+  const hasBlockArgs =
+    currentBlock !== undefined || epochEndBlock !== undefined || epochBlocks !== undefined;
   const boundEpoch = positiveBigIntOrNull(currentEpoch);
   if (boundEpoch === null) {
-    return {
-      currentEpoch: null,
-      currentEpochTotalPoolWei: null,
-      effectiveEpochEndTime: null,
-    };
+    return hasBlockArgs
+      ? {
+          currentEpoch: null,
+          currentEpochTotalPoolWei: null,
+          effectiveEpochEndTime: null,
+          currentBlock: null,
+          epochEndBlock: null,
+          epochBlocks: null,
+        }
+      : {
+          currentEpoch: null,
+          currentEpochTotalPoolWei: null,
+          effectiveEpochEndTime: null,
+        };
   }
 
-  return {
-    currentEpoch: boundEpoch,
-    currentEpochTotalPoolWei: exactEpochPoolWeiOrNull(currentEpochData),
-    effectiveEpochEndTime: positiveBigIntOrNull(effectiveEpochEndTime),
-  };
+  return hasBlockArgs
+    ? {
+        currentEpoch: boundEpoch,
+        currentEpochTotalPoolWei: exactEpochPoolWeiOrNull(currentEpochData),
+        effectiveEpochEndTime: positiveBigIntOrNull(effectiveEpochEndTime),
+        currentBlock: positiveBigIntOrNull(currentBlock),
+        epochEndBlock: positiveBigIntOrNull(epochEndBlock),
+        epochBlocks: positiveBigIntOrNull(epochBlocks),
+      }
+    : {
+        currentEpoch: boundEpoch,
+        currentEpochTotalPoolWei: exactEpochPoolWeiOrNull(currentEpochData),
+        effectiveEpochEndTime: positiveBigIntOrNull(effectiveEpochEndTime),
+      };
 }

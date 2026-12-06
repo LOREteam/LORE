@@ -3,7 +3,7 @@
 import { log } from "../lib/logger";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { usePublicClient } from "wagmi";
-import { decodeEventLog, encodeEventTopics, getAddress, pad, type Log, type Hex } from "viem";
+import { decodeEventLog, getAddress, parseAbiItem, type Log } from "viem";
 import { formatLineaAmountFixed, formatLineaWeiDisplayNumber } from "../lib/tokenAmountMath";
 import {
   CONTRACT_DEPLOY_BLOCK,
@@ -13,12 +13,16 @@ import {
   TOKEN_ABI as TRANSFER_ABI,
 } from "../lib/constants";
 
-const CHUNK_BLOCKS = 100_000;
-const FALLBACK_CHUNK_BLOCKS = 20_000;
+const CHUNK_BLOCKS = 10_000;
+const MIN_CHUNK_BLOCKS = 500n;
+const MAX_SCAN_BLOCKS = 250_000n;
 const FALLBACK_MAX_BLOCKS = 250_000n;
 const CACHE_MS = 120_000;
 const PERSISTED_CACHE_PREFIX = "lore:wallet-transfer-history:v3";
 const MAX_PERSISTED_TRANSFERS = 500;
+const TRANSFER_EVENT = parseAbiItem(
+  "event Transfer(address indexed from, address indexed to, uint256 value)",
+);
 
 export type WalletTransferDataStatus = "live" | "stale" | "partial" | "error";
 export type WalletTransferScanCoverage = "full" | "partial";
@@ -252,6 +256,7 @@ export function useWalletTransfers(embeddedAddress?: string, externalWalletAddre
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      requestIdRef.current += 1;
     };
   }, []);
 
@@ -296,7 +301,7 @@ export function useWalletTransfers(embeddedAddress?: string, externalWalletAddre
       if (mountedRef.current) setData(errorSummary);
       return;
     }
-    if (loading && runningForRef.current === cacheKey) {
+    if (runningForRef.current === cacheKey) {
       return;
     }
     if (
@@ -326,56 +331,80 @@ export function useWalletTransfers(embeddedAddress?: string, externalWalletAddre
         return;
       }
 
-      const transferSig = encodeEventTopics({ abi: TRANSFER_ABI, eventName: "Transfer" })[0];
-      if (!transferSig) {
-        const unavailableSummary = dataRef.current ?? createEmptyWalletTransfersSummary(
-          "error",
-          "Transfer history is temporarily unavailable. Check your network connection and try again.",
-        );
-        if (mountedRef.current && requestId === requestIdRef.current) {
-          setData({
-            ...unavailableSummary,
-            dataStatus: unavailableSummary.dataStatus === "stale" ? "stale" : "error",
-            statusMessage: unavailableSummary.statusMessage ?? "Transfer history is temporarily unavailable. Check your network connection and try again.",
-          });
-        }
-        return;
-      }
-      const paddedAddr = pad(addr as Hex, { size: 32 }).toLowerCase() as Hex;
+      const normalizedActor = getAddress(addr);
+      const normalizedExternalCounterparty = externalAddr ? getAddress(externalAddr) : null;
+      const boundedFromBlock = getWalletTransferFallbackFromBlock(fromBlock, toBlock, MAX_SCAN_BLOCKS);
+      let hasPartialCoverage = boundedFromBlock > fromBlock;
 
-      const fetchChunked = async (topics: (Hex | Hex[] | null)[]) => {
+      const isRangeLimitError = (error: unknown) => {
+        const msg = error instanceof Error ? error.message.toLowerCase() : String(error ?? "").toLowerCase();
+        return (
+          msg.includes("too many results") ||
+          msg.includes("exceeds limit") ||
+          msg.includes("block range") ||
+          msg.includes("max block") ||
+          msg.includes("more than 10000") ||
+          msg.includes("too large") ||
+          msg.includes("limit")
+        );
+      };
+
+      const fetchChunked = async (direction: "out" | "in") => {
         const result: Log[] = [];
-        for (let from = fromBlock; from <= toBlock; from += BigInt(CHUNK_BLOCKS)) {
-          const to = from + BigInt(CHUNK_BLOCKS) > toBlock ? toBlock : from + BigInt(CHUNK_BLOCKS - 1);
-          const request = {
-            address: LINEA_TOKEN_ADDRESS,
-            topics,
-            fromBlock: from,
-            toBlock: to,
-          } as unknown as Parameters<typeof publicClient.getLogs>[0];
-          const chunk = await publicClient.getLogs(request);
-          result.push(...chunk);
+        let from = boundedFromBlock;
+        let chunkSize = BigInt(CHUNK_BLOCKS);
+        const filterArgs =
+          direction === "out"
+            ? normalizedExternalCounterparty
+              ? { from: normalizedActor, to: normalizedExternalCounterparty }
+              : { from: normalizedActor }
+            : normalizedExternalCounterparty
+              ? { from: normalizedExternalCounterparty, to: normalizedActor }
+              : { to: normalizedActor };
+        while (from <= toBlock) {
+          if (requestId !== requestIdRef.current) {
+            return result;
+          }
+          const to = from + chunkSize - 1n > toBlock ? toBlock : from + chunkSize - 1n;
+          try {
+            const chunk = await publicClient.getLogs({
+              address: LINEA_TOKEN_ADDRESS,
+              event: TRANSFER_EVENT,
+              args: filterArgs,
+              fromBlock: from,
+              toBlock: to,
+            });
+            result.push(...chunk);
+            from = to + 1n;
+            if (chunkSize < BigInt(CHUNK_BLOCKS)) {
+              chunkSize = chunkSize * 2n > BigInt(CHUNK_BLOCKS) ? BigInt(CHUNK_BLOCKS) : chunkSize * 2n;
+            }
+          } catch (err) {
+            if (!isRangeLimitError(err) || chunkSize <= MIN_CHUNK_BLOCKS) {
+              throw err;
+            }
+            const nextChunk = chunkSize / 2n;
+            chunkSize = nextChunk < MIN_CHUNK_BLOCKS ? MIN_CHUNK_BLOCKS : nextChunk;
+          }
         }
         return result;
       };
 
-      // Query 1: outgoing – Transfer(from=embedded, to=any)
-      // topics: [sig, paddedAddr]  (no null gap)
-      const outTopics: (Hex | null)[] = [transferSig, paddedAddr];
-
-      // Query 2: incoming – Transfer(from=any, to=embedded)
-      // topics: [sig, null, paddedAddr]  (null gap for topic[1])
-      const inTopics: (Hex | null)[] = [transferSig, null, paddedAddr];
-
       let outLogs: Log[] = [];
       let inLogs: Log[] = [];
-      let hasPartialCoverage = false;
 
-      // Try both queries in parallel; if incoming fails (null gap not supported), fallback
       const [outResult, inResult] = await Promise.allSettled([
-        fetchChunked(outTopics),
-        fetchChunked(inTopics),
+        fetchChunked("out"),
+        fetchChunked("in"),
       ]);
+
+      if (outResult.status === "rejected" && inResult.status === "rejected") {
+        log.warn("WalletTransfers", "outgoing and incoming transfer fetches failed", {
+          outgoingReason: String(outResult.reason),
+          incomingReason: String(inResult.reason),
+        });
+        throw outResult.reason;
+      }
 
       if (outResult.status === "fulfilled") {
         outLogs = outResult.value;
@@ -387,30 +416,8 @@ export function useWalletTransfers(embeddedAddress?: string, externalWalletAddre
       if (inResult.status === "fulfilled") {
         inLogs = inResult.value;
       } else {
-        // Fallback: fetch all Transfer events (only by sig) and filter client-side
-        // Limit the unfiltered scan window; full-token Transfer scans are too heavy on mainnet.
-        const allLogs: Log[] = [];
-        const fallbackFromBlock = getWalletTransferFallbackFromBlock(fromBlock, toBlock);
-        if (fallbackFromBlock > fromBlock) {
-          hasPartialCoverage = true;
-        }
-        for (let from = fallbackFromBlock; from <= toBlock; from += BigInt(FALLBACK_CHUNK_BLOCKS)) {
-          const to = from + BigInt(FALLBACK_CHUNK_BLOCKS) > toBlock ? toBlock : from + BigInt(FALLBACK_CHUNK_BLOCKS - 1);
-          try {
-            const request = {
-              address: LINEA_TOKEN_ADDRESS,
-              topics: [transferSig],
-              fromBlock: from,
-              toBlock: to,
-            } as unknown as Parameters<typeof publicClient.getLogs>[0];
-            const chunk = await publicClient.getLogs(request);
-            allLogs.push(...chunk);
-          } catch {
-            hasPartialCoverage = true;
-            // If even this fails, skip this chunk
-          }
-        }
-        inLogs = allLogs;
+        hasPartialCoverage = true;
+        log.warn("WalletTransfers", "incoming fetch failed", { reason: String(inResult.reason) });
       }
 
       const contractAddr = CONTRACT_ADDRESS.toLowerCase();
@@ -534,7 +541,7 @@ export function useWalletTransfers(embeddedAddress?: string, externalWalletAddre
         runningForRef.current = null;
       }
     }
-  }, [publicClient, embeddedAddress, externalWalletAddress, loading]);
+  }, [publicClient, embeddedAddress, externalWalletAddress]);
 
   return { data, loading, fetch };
 }

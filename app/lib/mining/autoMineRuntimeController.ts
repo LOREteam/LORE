@@ -71,22 +71,33 @@ function buildSession(params: {
 }
 
 export function createAutoMineRuntimeController(deps: AutoMineRuntimeControllerDeps) {
-  let activeActor: `0x${string}` | null = null;
-  let activeRunId: string | null = null;
-  let activeAuthorization: {
+  type ActiveSpendAuthorization = {
     issuedAt: number;
     expiresAt: number;
     maxSpendPerBetRaw: bigint;
     totalSpendRaw: bigint;
     remainingSpendRaw: bigint;
     reservedByEpoch: Map<string, bigint>;
+  };
+  let activeActor: `0x${string}` | null = null;
+  let activeRunId: string | null = null;
+  let activeAuthorization: ActiveSpendAuthorization | null = null;
+  // In-memory-only continuation preserved across transient "retry-wait" pauses within the same mounted tab.
+  // Never populated from persisted storage, and immediately revoked on stop, unmount, actor change, or reload.
+  let pendingRetryContinuation: {
+    actor: `0x${string}`;
+    runId: string;
+    authorization: ActiveSpendAuthorization;
   } | null = null;
   const now = () => deps.now?.() ?? Date.now();
 
-  function resetActiveAuthorization() {
+  function resetActiveAuthorization(preserveRetryContinuation = false) {
     activeActor = null;
     activeRunId = null;
     activeAuthorization = null;
+    if (!preserveRetryContinuation) {
+      pendingRetryContinuation = null;
+    }
   }
 
   function currentSessionMatchesActiveRun() {
@@ -114,12 +125,19 @@ export function createAutoMineRuntimeController(deps: AutoMineRuntimeControllerD
     return activeAuthorization;
   }
 
-  function pauseActiveSession() {
+  function pauseActiveSession(preserveRetryContinuation = false) {
     const current = deps.readSession();
     if (activeActor && activeRunId && currentSessionMatchesActiveRun() && current?.active) {
       deps.saveSession({ ...current, active: false });
+      if (preserveRetryContinuation && activeAuthorization && now() < activeAuthorization.expiresAt) {
+        pendingRetryContinuation = {
+          actor: activeActor,
+          runId: activeRunId,
+          authorization: activeAuthorization,
+        };
+      }
     }
-    resetActiveAuthorization();
+    resetActiveAuthorization(preserveRetryContinuation);
   }
 
   return {
@@ -144,7 +162,55 @@ export function createAutoMineRuntimeController(deps: AutoMineRuntimeControllerD
       return { kind: "paused", session: paused };
     },
 
+    consumeRetryContinuation(actorAddress: string | null): {
+      betStr: string;
+      blocks: number;
+      rounds: number;
+      startRoundIndex: number;
+      lastPlacedEpoch: bigint | null;
+    } | null {
+      const continuation = pendingRetryContinuation;
+      pendingRetryContinuation = null;
+      if (!continuation || !actorAddress) return null;
+      if (continuation.actor.toLowerCase() !== actorAddress.toLowerCase()) return null;
+      if (now() >= continuation.authorization.expiresAt) {
+        const saved = deps.readSession();
+        if (saved && saved.runId === continuation.runId) {
+          deps.clearSession();
+        }
+        return null;
+      }
+      const saved = deps.readSession();
+      if (
+        !saved ||
+        saved.runId !== continuation.runId ||
+        saved.actor.toLowerCase() !== continuation.actor.toLowerCase() ||
+        saved.nextRoundIndex >= saved.rounds
+      ) {
+        return null;
+      }
+      const normalizedEpoch = normalizeCheckpointEpoch(saved.lastPlacedEpoch);
+      if (normalizedEpoch === undefined) return null;
+
+      activeActor = continuation.actor;
+      activeRunId = continuation.runId;
+      activeAuthorization = continuation.authorization;
+      deps.saveSession({
+        ...saved,
+        active: true,
+        remainingSpendRaw: continuation.authorization.remainingSpendRaw.toString(),
+      });
+      return {
+        betStr: saved.betStr,
+        blocks: saved.blocks,
+        rounds: saved.rounds,
+        startRoundIndex: saved.nextRoundIndex,
+        lastPlacedEpoch: normalizedEpoch !== null ? BigInt(normalizedEpoch) : null,
+      };
+    },
+
     persistStart(params: AutoMineControllerRunParams) {
+      pendingRetryContinuation = null;
       const envelope = getAutoMinerSpendEnvelope(params);
       if (!envelope) throw new Error("Auto-Miner spend authorization is invalid.");
       const issuedAt = now();
@@ -287,8 +353,10 @@ export function createAutoMineRuntimeController(deps: AutoMineRuntimeControllerD
     finalizeRun(stopReason: string) {
       if (stopReason === "completed" || stopReason === "insufficient-balance") {
         clearActiveSession();
+      } else if (stopReason === "retry-wait") {
+        pauseActiveSession(true);
       } else {
-        pauseActiveSession();
+        pauseActiveSession(false);
       }
       deps.releaseTabLock();
     },

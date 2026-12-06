@@ -388,6 +388,33 @@ export async function acquireExternalExpiringLock(
   throw new Error("external rate-limit store returned an invalid shared lock response");
 }
 
+export async function releaseExternalExpiringLock(
+  lockName: string,
+  fetchImpl: FetchLike = fetch,
+): Promise<boolean> {
+  const baseUrl = process.env.UPSTASH_REDIS_REST_URL?.trim().replace(/\/$/, "");
+  const token = process.env.UPSTASH_REDIS_REST_TOKEN?.trim();
+  if (!baseUrl || !token) throw new Error("external rate-limit store is not configured");
+  const endpoint = parsePublicRateLimitEndpoint(baseUrl);
+  if (!endpoint) throw new Error("external rate-limit store must use a public HTTPS endpoint");
+
+  const key = createHash("sha256").update(lockName).digest("hex");
+  const response = await fetchImpl(endpoint, {
+    method: "POST",
+    headers: {
+      authorization: `Bearer ${token}`,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify(["DEL", `lore:proof-lock:${key}`]),
+    signal: AbortSignal.timeout(3_000),
+  });
+  const payload = await readExternalRateLimitJson(response);
+  if (!response.ok || payload?.error) {
+    throw new Error(`external rate-limit store rejected request (${response.status})`);
+  }
+  return payload?.result === 1;
+}
+
 export async function reserveExternalKeeperDailyBudget(
   input: ExternalKeeperDailyBudgetReservationInput,
   fetchImpl: FetchLike = fetch,

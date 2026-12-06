@@ -178,10 +178,20 @@ export function useRecentWins(initialWins: RecentWin[] = []) {
     if (initializedRef.current) return;
     initializedRef.current = true;
     const cached = initialCacheRef.current ?? { wins: [], savedAt: null };
+    if (initialWins.length > 0) {
+      const now = Date.now();
+      saveCache(initialWins);
+      cacheSavedAtRef.current = now;
+      cachedWinsCountRef.current = initialWins.length;
+      if (mountedRef.current) {
+        setWins(initialWins);
+      }
+      return;
+    }
     cacheSavedAtRef.current = cached.savedAt;
     cachedWinsCountRef.current = cached.wins.length;
-    if (mountedRef.current) {
-      setWins(cached.wins.length > 0 ? cached.wins : initialWins);
+    if (mountedRef.current && cached.wins.length > 0) {
+      setWins(cached.wins);
     }
   }, [initialWins]);
 

@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { getAddress } from "viem";
 import type { WagmiBalanceLike } from "../lib/balanceFormatting";
-import { APP_CHAIN_ID, CONTRACT_ADDRESS } from "../lib/constants";
+import { APP_CHAIN_ID, CONTRACT_ADDRESS, MIN_BET_PER_TILE_LINEA } from "../lib/constants";
 import { validateBetAmount } from "../lib/utils";
 import { normalizeTiles } from "./useMining.shared";
 import type { ReceiptState } from "./useMining.stateTypes";
@@ -154,7 +154,7 @@ function sanitizeLastBet(value: unknown): LastBet | null {
   if (!value || typeof value !== "object") return null;
   const raw = value as Partial<LastBet>;
   if (!Array.isArray(raw.tiles) || typeof raw.amount !== "string") return null;
-  if (validateBetAmount(raw.amount) !== null) return null;
+  if (validateBetAmount(raw.amount, MIN_BET_PER_TILE_LINEA) !== null) return null;
   const tiles = normalizeTiles(raw.tiles);
   if (tiles.length === 0) return null;
   return { tiles, amount: raw.amount };
@@ -224,10 +224,8 @@ export function useMiningGuards({
         return;
       }
       const tilesSnapshot = [...selectedTiles];
-      notify(...getManualBetNotification("signing"));
       const result = await onManualMine(amount);
       if (result === "pending") {
-        notify(...getManualBetNotification("pending"));
         return;
       }
       if (result !== "confirmed") return;
@@ -269,10 +267,8 @@ export function useMiningGuards({
       );
       return;
     }
-    notify("Signing repeat bet transaction.", "info");
     const result = await onDirectMine(lastBet.tiles, lastBet.amount);
     if (result === "pending") {
-      notify("Repeat bet transaction submitted and is still pending. Waiting for on-chain confirmation.", "info");
       return;
     }
     if (result !== "confirmed") return;
@@ -288,7 +284,7 @@ export function useMiningGuards({
 
   const handleAutoMineWithGuard = useCallback(
     async (bet: string, blocks: number, rounds: number) => {
-      if (!embeddedWalletAddress) {
+      if (!isAutoMining && !embeddedWalletAddress) {
         notify("Create a Privy wallet first in Wallet Settings.", "warning");
         onOpenWalletSettings();
         return;

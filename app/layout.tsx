@@ -11,9 +11,12 @@ import { assertProductionRuntimeConfig } from '../config/productionRuntime';
 
 assertProductionRuntimeConfig("web");
 
-const interDigits = localFont({
-  src: './fonts/Inter-latin.woff2',
-  weight: '400 900',
+const spectralBody = localFont({
+  src: [
+    { path: './fonts/Spectral-500-latin.woff2', weight: '500', style: 'normal' },
+    { path: './fonts/Spectral-600-latin.woff2', weight: '600', style: 'normal' },
+    { path: './fonts/Spectral-700-latin.woff2', weight: '700', style: 'normal' },
+  ],
   display: 'swap',
   variable: '--font-lore-digits',
 });
@@ -23,16 +26,6 @@ const loreTitle = localFont({
   weight: '600 900',
   display: 'swap',
   variable: '--font-lore-title',
-});
-
-const loreHud = localFont({
-  src: [
-    { path: './fonts/Rajdhani-500-latin.woff2', weight: '500' },
-    { path: './fonts/Rajdhani-600-latin.woff2', weight: '600' },
-    { path: './fonts/Rajdhani-700-latin.woff2', weight: '700' },
-  ],
-  display: 'swap',
-  variable: '--font-lore-hud',
 });
 
 const siteUrl = (process.env.NEXT_PUBLIC_SITE_URL ?? 'https://playlore.xyz').trim().replace(/\/+$/, '');
@@ -83,7 +76,7 @@ export default async function RootLayout({
         {/* eslint-disable-next-line @next/next/no-sync-scripts */}
         <script nonce={nonce} src="/early-runtime.js" suppressHydrationWarning />
       </head>
-      <body className={`${interDigits.variable} ${loreTitle.variable} ${loreHud.variable} antialiased`}>
+      <body className={`${spectralBody.variable} ${loreTitle.variable} antialiased`}>
         <WebVitalsTelemetry />
         <ErrorCatcher />
         <MaintenanceGate>

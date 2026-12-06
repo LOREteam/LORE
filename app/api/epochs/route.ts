@@ -14,7 +14,7 @@ import {
   markRouteInflightJoin,
   markRouteStaleServed,
 } from "../_lib/runtimeMetrics";
-import { getEpochMap, getEpochMapByIds, getMetaNumber } from "../../../server/storage";
+import { getEpochMapByIds, getMetaNumber, getRecentEpochs } from "../../../server/storage";
 import {
   CONTRACT_ADDRESS,
   CONTRACT_DEPLOY_BLOCK,
@@ -41,6 +41,7 @@ const EPOCHS_STALE_REFRESH_MS = 60_000;
 const EPOCHS_CHAIN_MULTICALL_CHUNK = 96;
 const EPOCHS_ROUTE_CACHE_MAX_KEYS = 256;
 const MAX_REQUESTED_EPOCHS = 100;
+const MAX_DEFAULT_RECENT_EPOCHS = 200;
 const CURRENT_EPOCH_CACHE_MS = 5_000;
 const ROUTE_METRIC_KEY = "api/epochs";
 
@@ -86,7 +87,7 @@ function parseRequestedEpochs(request: Request): RequestedEpochsParseResult {
 
 function getCacheKey(requestedEpochs: number[]) {
   if (requestedEpochs.length === 0) return "*";
-  return requestedEpochs.slice().sort((a, b) => a - b).join(",");
+  return requestedEpochs.toSorted((a, b) => a - b).join(",");
 }
 
 async function resolveCachedCurrentEpoch(): Promise<number | null> {
@@ -97,9 +98,13 @@ async function resolveCachedCurrentEpoch(): Promise<number | null> {
 
   const storedCurrentEpoch = getMetaNumber("currentEpoch");
   const storedCurrentEpochNumber = storedCurrentEpoch ?? 0;
-  if (isSafePositiveInteger(storedCurrentEpochNumber)) {
+  const knownBestEpoch =
+    currentEpochCache?.value != null && isSafePositiveInteger(currentEpochCache.value)
+      ? Math.max(currentEpochCache.value, storedCurrentEpochNumber)
+      : storedCurrentEpochNumber;
+  if (isSafePositiveInteger(knownBestEpoch)) {
     currentEpochCache = {
-      value: storedCurrentEpochNumber,
+      value: knownBestEpoch,
       expiresAt: now + CURRENT_EPOCH_CACHE_MS,
     };
 
@@ -114,7 +119,7 @@ async function resolveCachedCurrentEpoch(): Promise<number | null> {
           const onChainCurrentEpochNum = parseReadModelEpochNumber(onChainCurrentEpoch);
           if (
             onChainCurrentEpochNum !== null &&
-            onChainCurrentEpochNum >= storedCurrentEpochNumber
+            onChainCurrentEpochNum >= knownBestEpoch
           ) {
             currentEpochCache = {
               value: onChainCurrentEpochNum,
@@ -129,7 +134,7 @@ async function resolveCachedCurrentEpoch(): Promise<number | null> {
       })();
     }
 
-    return storedCurrentEpochNumber;
+    return knownBestEpoch;
   }
 
   if (currentEpochInflight) {
@@ -259,13 +264,10 @@ async function buildEpochsPayload(
   requestedEpochs: number[],
   options: EpochBuildOptions = {},
 ): Promise<EpochBuildResult> {
-  const currentEpoch =
-    requestedEpochs.length === 0
-      ? await resolveCachedCurrentEpoch()
-      : getMetaNumber("currentEpoch");
+  const currentEpoch = await resolveCachedCurrentEpoch();
   const raw =
     requestedEpochs.length === 0
-      ? (getEpochMap() as Record<string, EpochRow | null>)
+      ? (getRecentEpochs(MAX_DEFAULT_RECENT_EPOCHS) as Record<string, EpochRow | null>)
       : (getEpochMapByIds(requestedEpochs) as Record<string, EpochRow | null>);
   let epochs = filterEpochRowsByCurrentEpoch(compactEpochRows(raw), currentEpoch);
 
@@ -333,9 +335,11 @@ async function buildEpochsPayload(
       refreshNeeded: true,
     };
   }
-  const target = missing
-    .filter((epoch) => epoch < finalizedCurrentEpoch)
-    .slice(-Math.max(1, MAX_CHAIN_RECONCILE_EPOCHS));
+  const missingFiltered = missing.filter((epoch) => epoch < finalizedCurrentEpoch);
+  const target =
+    requestedEpochs.length > 0
+      ? missingFiltered
+      : missingFiltered.slice(-Math.max(1, MAX_CHAIN_RECONCILE_EPOCHS));
   if (target.length === 0) {
     return {
       payload: { epochs },
@@ -350,9 +354,10 @@ async function buildEpochsPayload(
     };
   }
   if (Object.keys(responseRows).length > 0) {
+    const effectiveMaxEpoch = Math.max(currentEpochNumber, finalizedCurrentEpoch);
     epochs = {
       ...epochs,
-      ...filterEpochRowsByCurrentEpoch(responseRows, currentEpoch),
+      ...filterEpochRowsByCurrentEpoch(responseRows, effectiveMaxEpoch),
     };
   }
 

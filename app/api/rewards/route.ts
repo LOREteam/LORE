@@ -89,7 +89,7 @@ export async function POST(request: Request) {
       return jsonNoStore({ error: parsedEpochs.error }, 400);
     }
     const epochs = parsedEpochs.epochs;
-    const cacheKey = `${user}:${epochs.join(",")}`;
+    const cacheKey = `${user}:${epochs.toSorted((a, b) => a - b).join(",")}`;
     const now = Date.now();
     const cached = rewardsRouteCache.getFresh(cacheKey, now);
     if (cached) {

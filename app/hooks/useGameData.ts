@@ -1,21 +1,52 @@
 "use client";
 
-import { useMemo } from "react";
+import { useEffect, useMemo, useRef } from "react";
 import { useGameCountdown } from "./useGameCountdown";
 import { useGameCoreReads } from "./useGameCoreReads";
 import { useGameDerivedState } from "./useGameDerivedState";
-import { useGameEffectiveState } from "./useGameEffectiveState";
+import { useGameEffectiveState, resolveLatestPositiveEpoch } from "./useGameEffectiveState";
 import { useGameRevealState } from "./useGameEpochPresentation";
 import { useGameEpochUiState } from "./useGameEpochUiState";
 import { useGameGridReads } from "./useGameGridReads";
 import { useGameHistoryData } from "./useGameHistoryData";
 import { useGameLiveStateSnapshot, type LiveStateApiResponse } from "./useGameLiveStateSnapshot";
 import { getFormattedBalance } from "../lib/balanceFormatting";
-import { deriveCurrentRoundEvidence } from "../lib/currentRoundEvidence";
+import { deriveCurrentRoundEvidence, type CurrentRoundEvidence } from "../lib/currentRoundEvidence";
 import { useGamePollingConfig } from "./useGamePollingConfig";
 import { useGameTileUserCounts } from "./useGameTileUserCounts";
 import { useGameUserBets } from "./useGameUserBets";
 import { useGameWalletContext } from "./useGameWalletContext";
+
+function shallowEqualObject<T extends object>(left: T | null, right: T | null): boolean {
+  if (Object.is(left, right)) return true;
+  if (!left || !right) return false;
+  const leftRecord = left as Record<string, unknown>;
+  const rightRecord = right as Record<string, unknown>;
+  const leftKeys = Object.keys(leftRecord);
+  const rightKeys = Object.keys(rightRecord);
+  if (leftKeys.length !== rightKeys.length) return false;
+  for (let i = 0; i < rightKeys.length; i += 1) {
+    const key = rightKeys[i]!;
+    if (!Object.prototype.hasOwnProperty.call(leftRecord, key) || !Object.is(leftRecord[key], rightRecord[key])) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function stabilizeObjectArray<T extends object>(previous: T[] | null, next: T[]): T[] {
+  if (!previous) return next;
+  let allSame = previous.length === next.length;
+  const merged = next.map((item, index) => {
+    const prevItem = previous[index];
+    if (prevItem && shallowEqualObject(prevItem, item)) {
+      return prevItem;
+    }
+    allSame = false;
+    return item;
+  });
+  return allSame ? previous : merged;
+}
 
 interface UseGameDataOptions {
   historyDetailed?: boolean;
@@ -24,23 +55,24 @@ interface UseGameDataOptions {
   preferredAddress?: `0x${string}` | string | null;
 }
 
-const positiveBigIntOrUndefined = (value: bigint | null | undefined) =>
-  value != null && value > 0n ? value : undefined;
+export function shouldTriggerBlockZeroRefetch(liveContractReadsEnabled: boolean): boolean {
+  return Boolean(liveContractReadsEnabled);
+}
 
 export function useGameData(options?: UseGameDataOptions) {
   const historyDetailed = options?.historyDetailed ?? false;
   const initialServerLiveState = options?.initialServerLiveState ?? null;
   const liveGrid = options?.liveGrid ?? true;
   const preferredAddress = options?.preferredAddress ?? null;
-  const seededVisualEpoch = (() => {
-    const value = initialServerLiveState?.currentEpoch;
-    if (!value) return null;
+  const seededCurrentEpoch = initialServerLiveState?.currentEpoch ?? null;
+  const seededVisualEpoch = useMemo(() => {
+    if (!seededCurrentEpoch) return null;
     try {
-      return BigInt(value) > 0n ? value : null;
+      return BigInt(seededCurrentEpoch) > 0n ? seededCurrentEpoch : null;
     } catch {
       return null;
     }
-  })();
+  }, [seededCurrentEpoch]);
   const {
     address,
     chainId,
@@ -56,9 +88,18 @@ export function useGameData(options?: UseGameDataOptions) {
   const {
     fallbackCurrentEpoch,
     fallbackEpochEndTime,
+    fallbackCurrentBlock,
+    fallbackEpochEndBlock,
+    fallbackEpochBlocks,
+    fallbackPendingEpochBlocks,
+    fallbackPendingEpochBlocksEta,
     fallbackJackpotInfoRaw,
+    fallbackSurgeActiveRounds,
+    fallbackGrandActiveRounds,
     fallbackRolloverPoolRaw,
     fallbackCurrentEpochData,
+    fallbackPreviousEpoch,
+    fallbackPreviousEpochData,
     fallbackTileData,
     fallbackTileUserCounts,
     fallbackIndexedTilePools,
@@ -110,18 +151,25 @@ export function useGameData(options?: UseGameDataOptions) {
     pendingEpochDuration,
     pendingEpochDurationEta,
     pendingEpochDurationEffectiveFromEpoch,
+    epochBlocksRaw,
+    pendingEpochBlocks,
+    pendingEpochBlocksEta,
     jackpotInfoRaw,
+    surgeActiveRounds,
+    grandActiveRounds,
     rolloverPoolRaw,
   } = useGameCoreReads({
     liveContractReadsEnabled,
     isPageVisible,
     epochInterval,
   });
-  const currentEpochForReads =
-    positiveBigIntOrUndefined(actualCurrentEpoch) ?? positiveBigIntOrUndefined(fallbackCurrentEpoch);
+  const currentEpochForReads = resolveLatestPositiveEpoch(actualCurrentEpoch, fallbackCurrentEpoch);
   const {
     epochEndTime,
     refetchEpochEndTime,
+    epochEndBlockRaw,
+    refetchEpochEndBlock,
+    currentBlockRaw,
     tileData,
     refetchTileData,
     gridAndCurrentAreSame,
@@ -150,7 +198,15 @@ export function useGameData(options?: UseGameDataOptions) {
     currentEpochData,
     currentEpochResolved,
     effectiveEpochEndTime,
+    effectiveCurrentBlock,
+    effectiveEpochEndBlock,
+    effectiveEpochBlocks,
+    effectivePendingEpochBlocks,
+    effectivePendingEpochBlocksEta,
+    effectiveBlocksLeft,
     effectiveJackpotInfoRaw,
+    effectiveSurgeActiveRounds,
+    effectiveGrandActiveRounds,
     effectiveRolloverPoolRaw,
     effectiveEpochDurationSec,
     effectivePendingEpochDuration,
@@ -164,6 +220,8 @@ export function useGameData(options?: UseGameDataOptions) {
     gridDisplayEpochBigInt,
     gridEpochData,
     fallbackCurrentEpochData,
+    fallbackPreviousEpoch,
+    fallbackPreviousEpochData,
     tileData,
     fallbackTileData,
     fallbackIndexedTilePools,
@@ -171,8 +229,22 @@ export function useGameData(options?: UseGameDataOptions) {
     separateCurrentEpochData,
     epochEndTime,
     fallbackEpochEndTime,
+    currentBlock: currentBlockRaw,
+    fallbackCurrentBlock,
+    epochEndBlock: epochEndBlockRaw,
+    fallbackEpochEndBlock,
+    epochBlocks: epochBlocksRaw,
+    fallbackEpochBlocks,
+    pendingEpochBlocks,
+    fallbackPendingEpochBlocks,
+    pendingEpochBlocksEta,
+    fallbackPendingEpochBlocksEta,
     jackpotInfoRaw,
     fallbackJackpotInfoRaw,
+    surgeActiveRounds,
+    fallbackSurgeActiveRounds,
+    grandActiveRounds,
+    fallbackGrandActiveRounds,
     rolloverPoolRaw,
     fallbackRolloverPoolRaw,
     epochDurationSec,
@@ -185,15 +257,29 @@ export function useGameData(options?: UseGameDataOptions) {
     fallbackPendingEpochDurationEffectiveFromEpoch,
   });
 
-  const currentRoundEvidence = useMemo(
-    () =>
-      deriveCurrentRoundEvidence({
-        currentEpoch: resolvedCurrentEpoch,
-        currentEpochData,
-        effectiveEpochEndTime,
-      }),
-    [currentEpochData, effectiveEpochEndTime, resolvedCurrentEpoch],
-  );
+  const prevCurrentRoundEvidenceRef = useRef<CurrentRoundEvidence | null>(null);
+  const currentRoundEvidence = useMemo(() => {
+    const next = deriveCurrentRoundEvidence({
+      currentEpoch: resolvedCurrentEpoch,
+      currentEpochData,
+      effectiveEpochEndTime,
+      currentBlock: effectiveCurrentBlock,
+      epochEndBlock: effectiveEpochEndBlock,
+      epochBlocks: effectiveEpochBlocks,
+    });
+    if (shallowEqualObject(prevCurrentRoundEvidenceRef.current, next)) {
+      return prevCurrentRoundEvidenceRef.current!;
+    }
+    prevCurrentRoundEvidenceRef.current = next;
+    return next;
+  }, [
+    currentEpochData,
+    effectiveCurrentBlock,
+    effectiveEpochBlocks,
+    effectiveEpochEndBlock,
+    effectiveEpochEndTime,
+    resolvedCurrentEpoch,
+  ]);
 
   const { userBetsAll, refetchUserBets } = useGameUserBets({
     chainId,
@@ -225,6 +311,8 @@ export function useGameData(options?: UseGameDataOptions) {
 
   useGameCountdown({
     effectiveEpochEndTime,
+    hasBlockCountdown: effectiveBlocksLeft !== null,
+    liveContractReadsEnabled,
     liveStateReady: timerReady,
     isRevealing,
     visualEpoch,
@@ -237,8 +325,54 @@ export function useGameData(options?: UseGameDataOptions) {
     setPollPhase,
   });
 
+  const lastBlockZeroRefetchAtRef = useRef(0);
+  const prevBlocksLeftRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (!timerReady || effectiveBlocksLeft === null) return;
+    const nextPhase = effectiveBlocksLeft === 0 ? "fast" : effectiveBlocksLeft <= 2 ? "medium" : "slow";
+    setPollPhase(nextPhase);
+    const prevBlocks = prevBlocksLeftRef.current;
+    prevBlocksLeftRef.current = effectiveBlocksLeft;
+    const now = Date.now();
+    const justHitBlockZero = effectiveBlocksLeft === 0 && prevBlocks !== null && prevBlocks > 0;
+    const shouldRetryStalledBlockZero =
+      effectiveBlocksLeft === 0 &&
+      !isRevealing &&
+      isPageVisible &&
+      now - lastBlockZeroRefetchAtRef.current >= 5_000;
+    if (justHitBlockZero || shouldRetryStalledBlockZero) {
+      lastBlockZeroRefetchAtRef.current = now;
+      if (visualEpoch && !lockedGridEpoch && !isRevealing) {
+        setLockedGridEpoch(visualEpoch);
+      }
+      if (shouldTriggerBlockZeroRefetch(liveContractReadsEnabled)) {
+        refetchEpoch();
+        refetchGridEpochData();
+        refetchEpochEndBlock();
+      }
+    }
+  }, [
+    effectiveBlocksLeft,
+    isPageVisible,
+    isRevealing,
+    liveContractReadsEnabled,
+    lockedGridEpoch,
+    refetchEpoch,
+    refetchEpochEndBlock,
+    refetchGridEpochData,
+    setLockedGridEpoch,
+    setPollPhase,
+    timerReady,
+    visualEpoch,
+  ]);
+
+  const tokenBalanceFormatted = useMemo(
+    () => getFormattedBalance(tokenBalance) ?? undefined,
+    [tokenBalance],
+  );
+
   const {
-    jackpotInfo,
+    jackpotInfo: rawJackpotInfo,
     rolloverAmount,
     realTotalStaked,
     formattedLineaBalance,
@@ -246,14 +380,17 @@ export function useGameData(options?: UseGameDataOptions) {
     hasMyWinningBet,
     currentEpochJackpotInfo,
     jackpotAmount,
-    tileViewData,
-    epochDurationChange,
+    tileViewData: rawTileViewData,
+    epochDurationChange: rawEpochDurationChange,
+    epochBlocksChange: rawEpochBlocksChange,
   } = useGameDerivedState({
     chainId,
     effectiveJackpotInfoRaw,
+    effectiveSurgeActiveRounds,
+    effectiveGrandActiveRounds,
     effectiveRolloverPoolRaw,
     effectiveTileData,
-    tokenBalanceFormatted: getFormattedBalance(tokenBalance) ?? undefined,
+    tokenBalanceFormatted,
     isRevealing,
     effectiveGridEpochData,
     gridDisplayEpochBigInt,
@@ -265,10 +402,13 @@ export function useGameData(options?: UseGameDataOptions) {
     effectivePendingEpochDuration,
     effectivePendingEpochDurationEta,
     effectivePendingEpochDurationEffectiveFromEpoch,
+    effectiveEpochBlocks,
+    effectivePendingEpochBlocks,
+    effectivePendingEpochBlocksEta,
   });
 
   const {
-    historyViewData,
+    historyViewData: rawHistoryViewData,
     historyError,
     historyLoading,
     historyRefreshing,
@@ -284,6 +424,47 @@ export function useGameData(options?: UseGameDataOptions) {
     walletAddress,
   });
 
+  const prevJackpotInfoRef = useRef<typeof rawJackpotInfo>(null);
+  const jackpotInfo = useMemo(() => {
+    if (shallowEqualObject(prevJackpotInfoRef.current, rawJackpotInfo)) {
+      return prevJackpotInfoRef.current;
+    }
+    prevJackpotInfoRef.current = rawJackpotInfo;
+    return rawJackpotInfo;
+  }, [rawJackpotInfo]);
+
+  const prevTileViewDataRef = useRef<typeof rawTileViewData | null>(null);
+  const tileViewData = useMemo(() => {
+    const stabilized = stabilizeObjectArray(prevTileViewDataRef.current, rawTileViewData);
+    prevTileViewDataRef.current = stabilized;
+    return stabilized;
+  }, [rawTileViewData]);
+
+  const prevHistoryViewDataRef = useRef<typeof rawHistoryViewData | null>(null);
+  const historyViewData = useMemo(() => {
+    const stabilized = stabilizeObjectArray(prevHistoryViewDataRef.current, rawHistoryViewData);
+    prevHistoryViewDataRef.current = stabilized;
+    return stabilized;
+  }, [rawHistoryViewData]);
+
+  const prevEpochDurationChangeRef = useRef<typeof rawEpochDurationChange>(null);
+  const epochDurationChange = useMemo(() => {
+    if (shallowEqualObject(prevEpochDurationChangeRef.current, rawEpochDurationChange)) {
+      return prevEpochDurationChangeRef.current;
+    }
+    prevEpochDurationChangeRef.current = rawEpochDurationChange;
+    return rawEpochDurationChange;
+  }, [rawEpochDurationChange]);
+
+  const prevEpochBlocksChangeRef = useRef<typeof rawEpochBlocksChange>(null);
+  const epochBlocksChange = useMemo(() => {
+    if (shallowEqualObject(prevEpochBlocksChangeRef.current, rawEpochBlocksChange)) {
+      return prevEpochBlocksChangeRef.current;
+    }
+    prevEpochBlocksChangeRef.current = rawEpochBlocksChange;
+    return rawEpochBlocksChange;
+  }, [rawEpochBlocksChange]);
+
   return useMemo(
     () => ({
       address,
@@ -292,6 +473,7 @@ export function useGameData(options?: UseGameDataOptions) {
       gridDisplayEpoch,
       isRevealing,
       timeLeft,
+      blocksLeft: effectiveBlocksLeft,
       realTotalStaked,
       rolloverAmount,
       jackpotInfo,
@@ -315,6 +497,7 @@ export function useGameData(options?: UseGameDataOptions) {
       historyLoading,
       historyRefreshing,
       epochDurationChange,
+      epochBlocksChange,
       liveStateBootstrapPending,
       liveStateReady,
       timerReady,
@@ -335,6 +518,7 @@ export function useGameData(options?: UseGameDataOptions) {
       gridDisplayEpoch,
       isRevealing,
       timeLeft,
+      effectiveBlocksLeft,
       realTotalStaked,
       rolloverAmount,
       jackpotInfo,
@@ -358,6 +542,7 @@ export function useGameData(options?: UseGameDataOptions) {
       historyLoading,
       historyRefreshing,
       epochDurationChange,
+      epochBlocksChange,
       liveStateBootstrapPending,
       liveStateReady,
       timerReady,

@@ -68,18 +68,23 @@ type RuntimePurposeSecrets = {
   trustProxySecret: string;
   chatAuthSecret: string;
   nextAuthSecret: string;
+  adminAuthSecret?: string;
 };
 
 export function getRuntimePurposeSecretCollisions(
   secrets: RuntimePurposeSecrets,
 ): string[] {
+  const trimmedChatAuthSecret = secrets.chatAuthSecret.trim();
+  const trimmedNextAuthSecret = secrets.nextAuthSecret.trim();
+  const trimmedAdminAuthSecret = (secrets.adminAuthSecret ?? "").trim();
   const entries = [
     ["HEALTH_DIAGNOSTICS_SECRET", secrets.healthDiagnosticsSecret.trim()],
     ["TRUST_PROXY_SECRET", secrets.trustProxySecret.trim()],
     [
       "effective chat authentication secret",
-      secrets.chatAuthSecret.trim() || secrets.nextAuthSecret.trim(),
+      trimmedChatAuthSecret || trimmedNextAuthSecret,
     ],
+    ["ADMIN_AUTH_SECRET", trimmedAdminAuthSecret],
   ] as const;
   const collisions: string[] = [];
 
@@ -93,6 +98,15 @@ export function getRuntimePurposeSecretCollisions(
     }
   }
 
+  if (
+    trimmedAdminAuthSecret &&
+    trimmedChatAuthSecret &&
+    trimmedNextAuthSecret &&
+    trimmedAdminAuthSecret === trimmedNextAuthSecret
+  ) {
+    collisions.push("NEXTAUTH_SECRET and ADMIN_AUTH_SECRET");
+  }
+
   return collisions;
 }
 
@@ -102,6 +116,7 @@ function validateRuntimePurposeSecretSeparation(label: string, issues: string[])
     trustProxySecret: getEnv("TRUST_PROXY_SECRET"),
     chatAuthSecret: getEnv("CHAT_AUTH_SECRET"),
     nextAuthSecret: getEnv("NEXTAUTH_SECRET"),
+    adminAuthSecret: getEnv("ADMIN_AUTH_SECRET"),
   });
   for (const collision of collisions) {
     issues.push(`${collision} must be distinct on ${label}.`);
@@ -631,7 +646,7 @@ function validatePremainnetTestnetProductionEnv(scope: ProductionRuntimeScope) {
   }
   validateRuntimeAddress("NEXT_PUBLIC_LINEA_TOKEN_ADDRESS", lineaTokenAddress, label, issues);
   if (!getContractRequiresEpochBoundBets(getEnv("NEXT_PUBLIC_CONTRACT_REQUIRES_EPOCH_BOUND_BETS"))) {
-    issues.push("NEXT_PUBLIC_CONTRACT_REQUIRES_EPOCH_BOUND_BETS=1 is required for the V10 pre-mainnet testnet runtime.");
+    issues.push("NEXT_PUBLIC_CONTRACT_REQUIRES_EPOCH_BOUND_BETS=1 is required for the V11 pre-mainnet testnet runtime.");
   }
 
   const indexerStartBlock = getEnv("INDEXER_START_BLOCK");

@@ -9,9 +9,18 @@ import { EpochTuple } from "./useGameData.helpers";
 export interface LiveStateApiResponse {
   currentEpoch?: string | null;
   epochEndTime?: string | null;
+  currentBlock?: string | null;
+  epochEndBlock?: string | null;
+  epochBlocks?: string | null;
+  pendingEpochBlocks?: string | null;
+  pendingEpochBlocksEta?: string | null;
   jackpotInfo?: string[] | null;
+  surgeActiveRounds?: string | null;
+  grandActiveRounds?: string | null;
   rolloverPool?: string | null;
   currentEpochData?: [string, string, string, boolean, boolean, boolean] | null;
+  previousEpoch?: string | null;
+  previousEpochData?: [string, string, string, boolean, boolean, boolean] | null;
   tileData?: { pools?: string[] | null; users?: string[] | null } | null;
   tileUserCounts?: number[] | null;
   indexedTilePools?: string[] | null;
@@ -31,7 +40,7 @@ interface UseGameLiveStateSnapshotOptions {
 const LIVE_STATE_FALLBACK_POLL_MS = 20_000;
 const LIVE_STATE_SSE_FRESH_MS = 15_000;
 const LIVE_STATE_FETCH_TIMEOUT_MS = 10_000;
-const LIVE_STATE_SNAPSHOT_MAX_AGE_MS = 12 * 60 * 60 * 1000;
+const LIVE_STATE_SNAPSHOT_MAX_AGE_MS = 2 * 60 * 1000;
 const LIVE_STATE_SNAPSHOT_MAX_FUTURE_SKEW_MS = 5_000;
 const LIVE_STATE_BOOT_TIMEOUT_MS = 2_500;
 const LIVE_READ_DEFER_MS = 1_200;
@@ -139,6 +148,17 @@ function toBigIntOrNull(value?: string | null) {
   }
 }
 
+function toSafeNonNegativeIntOrNull(value?: string | number | null): number | null {
+  if (value == null) return null;
+  if (typeof value === "number") {
+    return Number.isSafeInteger(value) && value >= 0 ? value : null;
+  }
+  const trimmed = value.trim();
+  if (!/^\d+$/.test(trimmed)) return null;
+  const parsed = BigInt(trimmed);
+  return parsed <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(parsed) : null;
+}
+
 function toBigIntArray(values?: string[] | null) {
   if (!values) return null;
   const parsed: bigint[] = [];
@@ -154,6 +174,18 @@ function toBigIntArray(values?: string[] | null) {
 
 export function hasLiveStateGridLength<T>(values: T[] | null | undefined): values is T[] {
   return Array.isArray(values) && values.length === GRID_SIZE;
+}
+
+function shallowEqualArray<T>(
+  left: readonly T[] | null | undefined,
+  right: readonly T[] | null | undefined,
+): boolean {
+  if (left === right) return true;
+  if (!left || !right || left.length !== right.length) return false;
+  for (let index = 0; index < left.length; index += 1) {
+    if (!Object.is(left[index], right[index])) return false;
+  }
+  return true;
 }
 
 export function useGameLiveStateSnapshot(options: UseGameLiveStateSnapshotOptions) {
@@ -177,6 +209,11 @@ export function useGameLiveStateSnapshot(options: UseGameLiveStateSnapshotOption
   const serverLiveState = snapshotState.snapshot;
   const liveContractReadsEnabled = snapshotState.liveContractReadsEnabled;
   const liveStateBootstrapPending = snapshotState.bootstrapPending;
+
+  const bootstrapPendingRef = useRef(snapshotState.bootstrapPending);
+  bootstrapPendingRef.current = snapshotState.bootstrapPending;
+  const forceLiveContractReadsRef = useRef(forceLiveContractReads);
+  forceLiveContractReadsRef.current = forceLiveContractReads;
 
   useEffect(() => {
     snapshotSignatureRef.current = snapshotSignature;
@@ -237,7 +274,7 @@ export function useGameLiveStateSnapshot(options: UseGameLiveStateSnapshotOption
       consecutiveFailures = 0;
       consecutiveSuccesses += 1;
       const disableLiveReads = shouldDisableLiveContractReadsAfterRecovery(
-        forceLiveContractReads,
+        forceLiveContractReadsRef.current,
         consecutiveSuccesses,
       );
       const nextSignature = getSnapshotSignature(payload);
@@ -353,7 +390,7 @@ export function useGameLiveStateSnapshot(options: UseGameLiveStateSnapshotOption
       }
     }
 
-    if (snapshotState.bootstrapPending || typeof EventSource === "undefined") {
+    if (bootstrapPendingRef.current || typeof EventSource === "undefined") {
       void fetchLiveState();
     }
     const intervalId = window.setInterval(() => {
@@ -368,7 +405,7 @@ export function useGameLiveStateSnapshot(options: UseGameLiveStateSnapshotOption
       if (eventSource) eventSource.close();
       window.clearInterval(intervalId);
     };
-  }, [forceLiveContractReads, isPageVisible, snapshotState.bootstrapPending]);
+  }, [isPageVisible]);
 
   const fallbackCurrentEpoch = useMemo(
     () => toBigIntOrNull(serverLiveState?.currentEpoch ?? null),
@@ -378,47 +415,178 @@ export function useGameLiveStateSnapshot(options: UseGameLiveStateSnapshotOption
     () => toBigIntOrNull(serverLiveState?.epochEndTime ?? null),
     [serverLiveState?.epochEndTime],
   );
+  const fallbackCurrentBlock = useMemo(
+    () => toBigIntOrNull(serverLiveState?.currentBlock ?? null),
+    [serverLiveState?.currentBlock],
+  );
+  const fallbackEpochEndBlock = useMemo(
+    () => toBigIntOrNull(serverLiveState?.epochEndBlock ?? null),
+    [serverLiveState?.epochEndBlock],
+  );
+  const fallbackEpochBlocks = useMemo(
+    () => toBigIntOrNull(serverLiveState?.epochBlocks ?? null),
+    [serverLiveState?.epochBlocks],
+  );
+  const fallbackPendingEpochBlocks = useMemo(
+    () => toBigIntOrNull(serverLiveState?.pendingEpochBlocks ?? null),
+    [serverLiveState?.pendingEpochBlocks],
+  );
+  const fallbackPendingEpochBlocksEta = useMemo(
+    () => toBigIntOrNull(serverLiveState?.pendingEpochBlocksEta ?? null),
+    [serverLiveState?.pendingEpochBlocksEta],
+  );
+  const prevJackpotInfoRawRef = useRef<[bigint, bigint, bigint, bigint, bigint, bigint, bigint, bigint] | null>(null);
   const fallbackJackpotInfoRaw = useMemo(() => {
     const tuple = serverLiveState?.jackpotInfo;
-    if (!tuple || tuple.length !== 8) return null;
+    if (!tuple || tuple.length !== 8) {
+      prevJackpotInfoRawRef.current = null;
+      return null;
+    }
     const parsed = toBigIntArray(tuple);
-    if (!parsed || parsed.length !== 8) return null;
-    return parsed as [bigint, bigint, bigint, bigint, bigint, bigint, bigint, bigint];
+    if (!parsed || parsed.length !== 8) {
+      prevJackpotInfoRawRef.current = null;
+      return null;
+    }
+    const next = parsed as [bigint, bigint, bigint, bigint, bigint, bigint, bigint, bigint];
+    if (shallowEqualArray(prevJackpotInfoRawRef.current, next)) {
+      return prevJackpotInfoRawRef.current;
+    }
+    prevJackpotInfoRawRef.current = next;
+    return next;
   }, [serverLiveState?.jackpotInfo]);
+  const fallbackSurgeActiveRounds = useMemo(
+    () => toSafeNonNegativeIntOrNull(serverLiveState?.surgeActiveRounds ?? null),
+    [serverLiveState?.surgeActiveRounds],
+  );
+  const fallbackGrandActiveRounds = useMemo(
+    () => toSafeNonNegativeIntOrNull(serverLiveState?.grandActiveRounds ?? null),
+    [serverLiveState?.grandActiveRounds],
+  );
   const fallbackRolloverPoolRaw = useMemo(
     () => toBigIntOrNull(serverLiveState?.rolloverPool ?? null),
     [serverLiveState?.rolloverPool],
   );
+  const prevCurrentEpochDataRef = useRef<EpochTuple | null>(null);
   const fallbackCurrentEpochData = useMemo(() => {
     const tuple = serverLiveState?.currentEpochData;
-    if (!tuple) return null;
+    if (!tuple) {
+      prevCurrentEpochDataRef.current = null;
+      return null;
+    }
     const totalPool = toBigIntOrNull(tuple[0]);
     const rewardPool = toBigIntOrNull(tuple[1]);
     const winningTile = toBigIntOrNull(tuple[2]);
-    if (totalPool == null || rewardPool == null || winningTile == null) return null;
-    return [totalPool, rewardPool, winningTile, Boolean(tuple[3]), Boolean(tuple[4]), Boolean(tuple[5])] as EpochTuple;
+    if (totalPool == null || rewardPool == null || winningTile == null) {
+      prevCurrentEpochDataRef.current = null;
+      return null;
+    }
+    const next: EpochTuple = [
+      totalPool,
+      rewardPool,
+      winningTile,
+      Boolean(tuple[3]),
+      Boolean(tuple[4]),
+      Boolean(tuple[5]),
+    ];
+    if (shallowEqualArray(prevCurrentEpochDataRef.current, next)) {
+      return prevCurrentEpochDataRef.current;
+    }
+    prevCurrentEpochDataRef.current = next;
+    return next;
   }, [serverLiveState?.currentEpochData]);
+  const fallbackPreviousEpoch = useMemo(
+    () => toBigIntOrNull(serverLiveState?.previousEpoch ?? null),
+    [serverLiveState?.previousEpoch],
+  );
+  const prevPreviousEpochDataRef = useRef<EpochTuple | null>(null);
+  const fallbackPreviousEpochData = useMemo(() => {
+    const tuple = serverLiveState?.previousEpochData;
+    if (!tuple) {
+      prevPreviousEpochDataRef.current = null;
+      return null;
+    }
+    const totalPool = toBigIntOrNull(tuple[0]);
+    const rewardPool = toBigIntOrNull(tuple[1]);
+    const winningTile = toBigIntOrNull(tuple[2]);
+    if (totalPool == null || rewardPool == null || winningTile == null) {
+      prevPreviousEpochDataRef.current = null;
+      return null;
+    }
+    const next: EpochTuple = [
+      totalPool,
+      rewardPool,
+      winningTile,
+      Boolean(tuple[3]),
+      Boolean(tuple[4]),
+      Boolean(tuple[5]),
+    ];
+    if (shallowEqualArray(prevPreviousEpochDataRef.current, next)) {
+      return prevPreviousEpochDataRef.current;
+    }
+    prevPreviousEpochDataRef.current = next;
+    return next;
+  }, [serverLiveState?.previousEpochData]);
+  const prevTileDataRef = useRef<[bigint[], bigint[]] | null>(null);
   const fallbackTileData = useMemo(() => {
     const tileData = serverLiveState?.tileData;
-    if (!tileData) return null;
-    if (!hasLiveStateGridLength(tileData.pools ?? null) || !hasLiveStateGridLength(tileData.users ?? null)) return null;
+    if (!tileData) {
+      prevTileDataRef.current = null;
+      return null;
+    }
+    if (!hasLiveStateGridLength(tileData.pools ?? null) || !hasLiveStateGridLength(tileData.users ?? null)) {
+      prevTileDataRef.current = null;
+      return null;
+    }
     const pools = toBigIntArray(tileData.pools ?? null);
     const users = toBigIntArray(tileData.users ?? null);
-    if (!pools || !users) return null;
-    return [pools, users] as [bigint[], bigint[]];
+    if (!pools || !users) {
+      prevTileDataRef.current = null;
+      return null;
+    }
+    const prev = prevTileDataRef.current;
+    const stablePools = prev && shallowEqualArray(prev[0], pools) ? prev[0] : pools;
+    const stableUsers = prev && shallowEqualArray(prev[1], users) ? prev[1] : users;
+    if (prev && prev[0] === stablePools && prev[1] === stableUsers) {
+      return prev;
+    }
+    const next: [bigint[], bigint[]] = [stablePools, stableUsers];
+    prevTileDataRef.current = next;
+    return next;
   }, [serverLiveState?.tileData]);
+  const prevTileUserCountsRef = useRef<number[] | null>(null);
   const fallbackTileUserCounts = useMemo(() => {
     const counts = serverLiveState?.tileUserCounts ?? null;
-    if (!hasLiveStateGridLength(counts)) return null;
-    return counts.slice(0, 25).map((value) => {
+    if (!hasLiveStateGridLength(counts)) {
+      prevTileUserCountsRef.current = null;
+      return null;
+    }
+    const next = counts.slice(0, 25).map((value) => {
       const count = Number(value);
       return Number.isFinite(count) && count >= 0 ? count : 0;
     });
+    if (shallowEqualArray(prevTileUserCountsRef.current, next)) {
+      return prevTileUserCountsRef.current;
+    }
+    prevTileUserCountsRef.current = next;
+    return next;
   }, [serverLiveState?.tileUserCounts]);
+  const prevIndexedTilePoolsRef = useRef<bigint[] | null>(null);
   const fallbackIndexedTilePools = useMemo(() => {
     const indexedTilePools = serverLiveState?.indexedTilePools ?? null;
-    if (!hasLiveStateGridLength(indexedTilePools)) return null;
-    return toBigIntArray(indexedTilePools);
+    if (!hasLiveStateGridLength(indexedTilePools)) {
+      prevIndexedTilePoolsRef.current = null;
+      return null;
+    }
+    const next = toBigIntArray(indexedTilePools);
+    if (!next) {
+      prevIndexedTilePoolsRef.current = null;
+      return null;
+    }
+    if (shallowEqualArray(prevIndexedTilePoolsRef.current, next)) {
+      return prevIndexedTilePoolsRef.current;
+    }
+    prevIndexedTilePoolsRef.current = next;
+    return next;
   }, [serverLiveState?.indexedTilePools]);
   const fallbackEpochDuration = useMemo(
     () => toBigIntOrNull(serverLiveState?.epochDuration ?? null),
@@ -437,21 +605,58 @@ export function useGameLiveStateSnapshot(options: UseGameLiveStateSnapshotOption
     [serverLiveState?.pendingEpochDurationEffectiveFromEpoch],
   );
 
-  return {
-    serverLiveState,
-    liveContractReadsEnabled,
-    liveStateBootstrapPending,
-    fallbackCurrentEpoch,
-    fallbackEpochEndTime,
-    fallbackJackpotInfoRaw,
-    fallbackRolloverPoolRaw,
-    fallbackCurrentEpochData,
-    fallbackTileData,
-    fallbackTileUserCounts,
-    fallbackIndexedTilePools,
-    fallbackEpochDuration,
-    fallbackPendingEpochDuration,
-    fallbackPendingEpochDurationEta,
-    fallbackPendingEpochDurationEffectiveFromEpoch,
-  };
+  return useMemo(
+    () => ({
+      serverLiveState,
+      liveContractReadsEnabled,
+      liveStateBootstrapPending,
+      fallbackCurrentEpoch,
+      fallbackEpochEndTime,
+      fallbackCurrentBlock,
+      fallbackEpochEndBlock,
+      fallbackEpochBlocks,
+      fallbackPendingEpochBlocks,
+      fallbackPendingEpochBlocksEta,
+      fallbackJackpotInfoRaw,
+      fallbackSurgeActiveRounds,
+      fallbackGrandActiveRounds,
+      fallbackRolloverPoolRaw,
+      fallbackCurrentEpochData,
+      fallbackPreviousEpoch,
+      fallbackPreviousEpochData,
+      fallbackTileData,
+      fallbackTileUserCounts,
+      fallbackIndexedTilePools,
+      fallbackEpochDuration,
+      fallbackPendingEpochDuration,
+      fallbackPendingEpochDurationEta,
+      fallbackPendingEpochDurationEffectiveFromEpoch,
+    }),
+    [
+      serverLiveState,
+      liveContractReadsEnabled,
+      liveStateBootstrapPending,
+      fallbackCurrentEpoch,
+      fallbackEpochEndTime,
+      fallbackCurrentBlock,
+      fallbackEpochEndBlock,
+      fallbackEpochBlocks,
+      fallbackPendingEpochBlocks,
+      fallbackPendingEpochBlocksEta,
+      fallbackJackpotInfoRaw,
+      fallbackSurgeActiveRounds,
+      fallbackGrandActiveRounds,
+      fallbackRolloverPoolRaw,
+      fallbackCurrentEpochData,
+      fallbackPreviousEpoch,
+      fallbackPreviousEpochData,
+      fallbackTileData,
+      fallbackTileUserCounts,
+      fallbackIndexedTilePools,
+      fallbackEpochDuration,
+      fallbackPendingEpochDuration,
+      fallbackPendingEpochDurationEta,
+      fallbackPendingEpochDurationEffectiveFromEpoch,
+    ],
+  );
 }

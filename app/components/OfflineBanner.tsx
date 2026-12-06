@@ -23,8 +23,9 @@ export function OfflineBanner() {
 
   return (
     <div
-      className="sticky top-0 z-50 w-full px-3 py-2 text-center text-xs font-bold uppercase tracking-wider bg-amber-500/20 text-amber-400 border-b border-amber-500/40"
+      className="fixed inset-x-0 top-0 z-[210] w-full border-b border-amber-400/50 bg-[#2a1d0f]/95 px-3 py-2 text-center text-xs font-bold uppercase tracking-wider text-amber-100 shadow-lg shadow-black/50 backdrop-blur-sm"
       role="status"
+      aria-live="polite"
     >
       No internet connection. Data may be outdated.
     </div>

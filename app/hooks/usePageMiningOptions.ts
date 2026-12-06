@@ -23,6 +23,28 @@ interface UsePageMiningOptions {
   refetchTileData: () => void;
   refetchUserBets: () => void;
   sendTransactionSilent?: SilentSendFn;
+  writeContractAsync?: (args: unknown) => Promise<`0x${string}`>;
+}
+
+export function createChainSwitchingWriteForwarder({
+  hasEmbeddedWallet,
+  activeExternalChainId,
+  appChainId,
+  ensureExternalWalletOnAppChain,
+  writeContractAsync,
+}: {
+  hasEmbeddedWallet: boolean;
+  activeExternalChainId: number | null;
+  appChainId: number;
+  ensureExternalWalletOnAppChain: () => Promise<void>;
+  writeContractAsync: (args: unknown) => Promise<`0x${string}`>;
+}) {
+  return async (args: unknown) => {
+    if (!hasEmbeddedWallet && activeExternalChainId !== null && activeExternalChainId !== appChainId) {
+      await ensureExternalWalletOnAppChain();
+    }
+    return writeContractAsync(args);
+  };
 }
 
 export function usePageMiningOptions({
@@ -37,6 +59,7 @@ export function usePageMiningOptions({
   refetchTileData,
   refetchUserBets,
   sendTransactionSilent,
+  writeContractAsync,
 }: UsePageMiningOptions) {
   const refreshSession = useCallback<RefreshSessionFn>(async () => {
     await getAccessToken();
@@ -51,6 +74,7 @@ export function usePageMiningOptions({
     preferredAddress: embeddedWalletAddress || undefined,
     ensurePreferredWallet: embeddedWalletAddress ? ensureEmbeddedWallet : undefined,
     sendTransactionSilent,
+    writeContractAsync,
     refreshSession,
     onAutoMineBetConfirmed: () => playSound("autoBet"),
     onNotify: notify,
@@ -63,6 +87,7 @@ export function usePageMiningOptions({
     embeddedWalletAddress,
     ensureEmbeddedWallet,
     sendTransactionSilent,
+    writeContractAsync,
     refreshSession,
     playSound,
     notify,

@@ -5,6 +5,7 @@ import { getAddress } from "viem";
 import type { DepositEntry } from "./useDepositHistory";
 import { APP_CHAIN_ID, CONTRACT_ADDRESS } from "../lib/constants";
 import {
+  getAchievementIconSrc,
   getHighestAchievementTitle,
   saveWalletChatBadge,
 } from "../components/analytics/analyticsAchievements";
@@ -40,11 +41,13 @@ interface AchievementDefinition {
   title: string;
   description: string;
   icon: string;
+  iconSrc?: string;
   progress: (stats: AchievementStats) => string;
   unlocked: (stats: AchievementStats) => boolean;
 }
 
-export type AchievementCard<TRarity extends string = string> = Omit<AchievementDefinition, "unlocked"> & {
+export type AchievementCard<TRarity extends string = string> = Omit<AchievementDefinition, "unlocked" | "iconSrc"> & {
+  iconSrc: string;
   rarity: TRarity;
   unlocked: boolean;
   unlockedAt: string | null;
@@ -268,7 +271,7 @@ export function useAnalyticsAchievements<TRarity extends string>({
       }
     }
 
-    const earliestDeposit = [...list].sort(compareAchievementDepositOrder)[0];
+    const earliestDeposit = list.toSorted(compareAchievementDepositOrder)[0];
     const firstBetWon = Boolean(
       earliestDeposit
       && earliestDeposit.winningTile !== null
@@ -309,6 +312,7 @@ export function useAnalyticsAchievements<TRarity extends string>({
       const unlocked = unlockedNow || Boolean(persisted.unlockedAt[definition.id]);
       return {
         ...definition,
+        iconSrc: definition.iconSrc ?? getAchievementIconSrc(definition.id),
         rarity,
         unlocked,
         unlockedAt,
@@ -319,7 +323,7 @@ export function useAnalyticsAchievements<TRarity extends string>({
       };
     });
 
-    return [...cards].sort((left, right) => (left.unlocked === right.unlocked ? 0 : left.unlocked ? 1 : -1));
+    return cards.toSorted((left, right) => (left.unlocked === right.unlocked ? 0 : left.unlocked ? 1 : -1));
   }, [defaultRarity, definitions, persisted, rarityById, stats]);
 
   const unlockedCount = useMemo(
@@ -330,12 +334,12 @@ export function useAnalyticsAchievements<TRarity extends string>({
   useEffect(() => {
     const existing = loadPersistedAchievements(walletAddress);
     let changed = false;
-    const newlyUnlocked: Array<{ id: string; title: string; icon: string; rarity: TRarity }> = [];
+    const newlyUnlocked: Array<{ id: string; title: string; icon: string; iconSrc: string; rarity: TRarity }> = [];
     const nextUnlocked = { ...existing.unlockedAt };
     for (const card of achievementCards) {
       if (card.unlocked && !nextUnlocked[card.id]) {
         nextUnlocked[card.id] = card.unlockedAt ?? new Date().toISOString();
-        newlyUnlocked.push({ id: card.id, title: card.title, icon: card.icon, rarity: card.rarity });
+        newlyUnlocked.push({ id: card.id, title: card.title, icon: card.icon, iconSrc: card.iconSrc, rarity: card.rarity });
         changed = true;
       }
     }

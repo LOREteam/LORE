@@ -27,6 +27,7 @@ import {
   type PendingMiningTxState,
 } from "../lib/miningTxPath";
 import { tileIdsToMask } from "../lib/tileMask";
+import { ensureExpiredEpochReadyForBet } from "../lib/mining/dormantEpochWakeup";
 import { isUserRejection } from "../lib/utils";
 import type { GasOverrides, SilentSendFn } from "./useMining.types";
 import type { ReceiptState } from "./useMining.stateTypes";
@@ -45,6 +46,27 @@ export function shouldRecoverSilentSendAsPending(error: unknown): boolean {
 export function shouldClearDefinitelyUnsentMiningReservation(error: unknown): boolean {
   if (shouldRecoverSilentSendAsPending(error)) return false;
   return isUserRejection(error) || isDeterministicBetExecutionError(error);
+}
+
+const RESERVED_BET_NONCE_BY_ACTOR = new Map<string, number>();
+
+export function recordReservedBetNonce(actor: string | null | undefined, nonce: number | undefined): void {
+  if (!actor || typeof nonce !== "number" || !Number.isSafeInteger(nonce) || nonce < 0) return;
+  RESERVED_BET_NONCE_BY_ACTOR.set(actor.toLowerCase(), nonce);
+}
+
+export function consumeReservedBetNonce(actor: string | null | undefined): number | null {
+  if (!actor) return null;
+  const key = actor.toLowerCase();
+  const nonce = RESERVED_BET_NONCE_BY_ACTOR.get(key);
+  if (nonce === undefined) return null;
+  RESERVED_BET_NONCE_BY_ACTOR.delete(key);
+  return nonce;
+}
+
+export function clearReservedBetNonce(actor: string | null | undefined): void {
+  if (!actor) return;
+  RESERVED_BET_NONCE_BY_ACTOR.delete(actor.toLowerCase());
 }
 
 type ReservedMiningWalletSinkResult =
@@ -84,10 +106,13 @@ export async function executeReservedMiningWalletSink<T extends ReservedMiningWa
     const definitelyUnsent = !walletSinkInvoked || (
       !walletSinkReturned && shouldClearDefinitelyUnsentMiningReservation(error)
     );
-    if (definitelyUnsent && !clearVerifiedPendingMiningTxState(pendingState)) {
-      throw new PendingMiningTxSafetyError(
-        "Unsubmitted mining reservation could not be cleared; manual reconciliation is required.",
-      );
+    if (definitelyUnsent) {
+      clearReservedBetNonce(pendingState.actor);
+      if (!clearVerifiedPendingMiningTxState(pendingState)) {
+        throw new PendingMiningTxSafetyError(
+          "Unsubmitted mining reservation could not be cleared; manual reconciliation is required.",
+        );
+      }
     }
     throw error;
   }
@@ -179,6 +204,7 @@ interface UseMiningStandardBetPathOptions {
   readWriteContractAsync: () => (args: unknown) => Promise<`0x${string}`>;
   ensurePreferredWallet: () => Promise<void> | void;
   getActorAddress: () => string | null;
+  onBetStageChange?: (stage: "settling" | "signing" | "confirming", txHash: `0x${string}` | null) => void;
 }
 
 export function useMiningStandardBetPath({
@@ -194,6 +220,7 @@ export function useMiningStandardBetPath({
   readWriteContractAsync,
   ensurePreferredWallet,
   getActorAddress,
+  onBetStageChange,
 }: UseMiningStandardBetPathOptions) {
   const agreementClients = useMemo(() => createPendingMiningAgreementClients(), []);
 
@@ -219,16 +246,43 @@ export function useMiningStandardBetPath({
       if (observedCurrent + 1n !== expected) return false;
       const client = readPublicClient();
       if (!client) return false;
-      const endTime = (await withMiningRpcTimeout(
-        client.readContract({
-          address: CONTRACT_ADDRESS,
-          abi: GAME_ABI,
-          functionName: "epochEndTime",
-        }),
-        "bet.epochEndTimeBeforeSend",
-        8_000,
-      )) as bigint;
-      return BigInt(Math.floor(Date.now() / 1000)) >= endTime;
+      const [endBlockRaw, epochData, headBlock] = await Promise.all([
+        withMiningRpcTimeout(
+          client.readContract({
+            address: CONTRACT_ADDRESS,
+            abi: GAME_ABI,
+            functionName: "epochEndBlock",
+          }),
+          "bet.epochEndBlockBeforeSend",
+          8_000,
+        ) as Promise<bigint | number>,
+        withMiningRpcTimeout(
+          client.readContract({
+            address: CONTRACT_ADDRESS,
+            abi: GAME_ABI,
+            functionName: "epochs",
+            args: [observedCurrent],
+          }),
+          "bet.epochStateBeforeSend",
+          8_000,
+        ) as Promise<readonly unknown[]>,
+        withMiningRpcTimeout(
+          client.getBlockNumber(),
+          "bet.blockNumberBeforeSend",
+          8_000,
+        ),
+      ]);
+      const epochEndBlock = BigInt(endBlockRaw);
+      const totalPool = typeof epochData?.[0] === "bigint" ? epochData[0] : 0n;
+      const revealBlock = BigInt((epochData?.[4] as bigint | number | undefined) ?? 0);
+      const resolveCommitted = Boolean(epochData?.[6]);
+      const resolved = Boolean(epochData?.[7]);
+      if (resolved || headBlock < epochEndBlock) return false;
+      // Empty epochs wake in 1 tx (AFK mode).
+      if (totalPool === 0n) return true;
+      // Block-anchored 1-tx settlement: entropy block is epochEndBlock + 1 (or committed revealBlock in fallback).
+      const targetBlock = resolveCommitted ? revealBlock : epochEndBlock + 1n;
+      return headBlock > targetBlock && headBlock <= targetBlock + 255n;
     },
     [readPublicClient],
   );
@@ -246,6 +300,40 @@ export function useMiningStandardBetPath({
     [agreementClients, getActorAddress],
   );
 
+  const shouldShortCircuitRecoveredBet = useCallback(
+    async (
+      priorState: PendingMiningTxState | null,
+      recoveredPending: ReceiptState | null,
+      normalizedTiles: number[],
+      singleAmountRaw: bigint,
+      expectedEpoch?: bigint,
+    ): Promise<ReceiptState | null> => {
+      if (!recoveredPending) return null;
+      if (recoveredPending === "pending") return "pending";
+      if (!priorState || !Array.isArray(priorState.tileIds) || !priorState.expectedEpoch) return null;
+      const priorTileIds = priorState.tileIds;
+      const priorExpectedEpoch = priorState.expectedEpoch;
+      const sameTiles =
+        priorTileIds.length === normalizedTiles.length &&
+        priorTileIds.every((id, index) => id === normalizedTiles[index]);
+      const sameAmount = priorState.amountRawPerTile === singleAmountRaw.toString();
+      if (!sameTiles || !sameAmount) return null;
+      if (expectedEpoch !== undefined) {
+        return BigInt(priorExpectedEpoch) === expectedEpoch ? "confirmed" : null;
+      }
+      try {
+        const liveEpoch = await readCurrentEpoch();
+        if (typeof liveEpoch === "bigint" && BigInt(priorExpectedEpoch) !== liveEpoch) {
+          return null;
+        }
+      } catch {
+        // Fall through and treat matching tiles/amount on unknown live epoch safely as confirmed
+      }
+      return "confirmed";
+    },
+    [readCurrentEpoch],
+  );
+
   const waitTrackedReceipt = useCallback(
     async (
       hash: `0x${string}`,
@@ -256,6 +344,7 @@ export function useMiningStandardBetPath({
         hash,
         nonce: pendingState?.nonce ?? null,
       });
+      onBetStageChange?.("confirming", hash);
       if (!pendingState) {
         log.warn("Mine", "submitted mining transaction requires manual reconciliation", { hash });
         return "pending";
@@ -277,7 +366,7 @@ export function useMiningStandardBetPath({
       }
       return state;
     },
-    [agreementClients, waitReceipt],
+    [agreementClients, onBetStageChange, waitReceipt],
   );
 
   const reserveSubmission = useCallback(
@@ -320,13 +409,44 @@ export function useMiningStandardBetPath({
       txNonce?: number,
       expectedEpoch?: bigint,
       assertBeforeSend?: () => Promise<void> | void,
+      onSubmissionNonce?: (nonce: number) => void,
     ): Promise<ReceiptState> => {
       const normalizedTiles = normalizeTiles(tiles);
       if (normalizedTiles.length === 0) throw new Error("No valid tiles selected");
       await ensurePreferredWallet();
       await ensureContractPreflight();
+      const actorForPending = getActorAddress();
+      const priorPendingState = actorForPending
+        ? readPendingMiningTxState(APP_CHAIN_ID, CONTRACT_ADDRESS, actorForPending)
+        : null;
       const recoveredPending = await recoverTrackedPending();
-      if (recoveredPending) return recoveredPending;
+      const recoveredResult = await shouldShortCircuitRecoveredBet(
+        priorPendingState,
+        recoveredPending,
+        normalizedTiles,
+        singleAmountRaw,
+        expectedEpoch,
+      );
+      if (recoveredResult) {
+        if (recoveredResult === "pending" && typeof priorPendingState?.nonce === "number") {
+          recordReservedBetNonce(actorForPending, priorPendingState.nonce);
+          onSubmissionNonce?.(priorPendingState.nonce);
+        }
+        return recoveredResult;
+      }
+      await ensureExpiredEpochReadyForBet({
+        mode: "wallet",
+        expectedEpoch,
+        client: readPublicClient(),
+        agreementClients,
+        getActorAddress,
+        gasOverrides,
+        getBumpedFees,
+        assertNativeGasBalance,
+        waitReceipt,
+        writeContractAsync: (args) => readWriteContractAsync()(args),
+        onStageChange: onBetStageChange,
+      });
       const epochWriteGuard = createMiningEpochWriteGuard({
         expectedEpoch,
         readCurrentEpoch,
@@ -337,6 +457,7 @@ export function useMiningStandardBetPath({
       const totalAmountRaw = singleAmountRaw * BigInt(normalizedTiles.length);
       await ensureAllowance(totalAmountRaw, epochWriteGuard.assertBeforeWalletWrite, maxUint256);
       await assertSufficientAllowance(totalAmountRaw);
+      onBetStageChange?.("signing", null);
       const resolvedFees = hasCompleteFeeOverrides(gasOverrides)
         ? undefined
         : await getBumpedFees();
@@ -362,10 +483,16 @@ export function useMiningStandardBetPath({
         const hash = await executeReservedMiningWalletSink(
           pendingState,
           epochWriteGuard.assertBeforeWalletWrite,
-          () => writeContractAsync({
-            ...args,
-            nonce: pendingState.nonce,
-          }),
+          () => {
+            if (typeof pendingState.nonce === "number") {
+              recordReservedBetNonce(actor, pendingState.nonce);
+              onSubmissionNonce?.(pendingState.nonce);
+            }
+            return writeContractAsync({
+              ...args,
+              nonce: pendingState.nonce,
+            });
+          },
         );
         return { hash, pendingState };
       };
@@ -373,7 +500,7 @@ export function useMiningStandardBetPath({
       const gas = await estimateGas(
         "placeBatchBetsBitmapForEpoch",
         [targetEpoch, tileMask, singleAmountRaw],
-        BigInt(80_000),
+        25_000n,
       );
       await assertNativeGasBalance(gas, overrides);
       const calldata = encodeFunctionData({
@@ -394,6 +521,7 @@ export function useMiningStandardBetPath({
       return waitTrackedReceipt(submission.hash, undefined, submission.pendingState);
     },
     [
+      agreementClients,
       assertNativeGasBalance,
       assertSufficientAllowance,
       ensureAllowance,
@@ -403,11 +531,15 @@ export function useMiningStandardBetPath({
       getActorAddress,
       getBumpedFees,
       recoverTrackedPending,
+      readPublicClient,
       readWriteContractAsync,
       readCanSettleExpiredToExpectedEpoch,
       readCurrentEpoch,
       reserveSubmission,
+      shouldShortCircuitRecoveredBet,
+      waitReceipt,
       waitTrackedReceipt,
+      onBetStageChange,
     ],
   );
 
@@ -419,6 +551,7 @@ export function useMiningStandardBetPath({
       txNonce?: number,
       expectedEpoch?: bigint,
       assertBeforeSend?: () => Promise<void> | void,
+      onSubmissionNonce?: (nonce: number) => void,
     ): Promise<ReceiptState> => {
       const normalizedTiles = normalizeTiles(tiles);
       if (normalizedTiles.length === 0) throw new Error("No valid tiles selected");
@@ -428,8 +561,39 @@ export function useMiningStandardBetPath({
       const client = readPublicClient();
       const silentSend = readSilentSend();
       if (!client || !silentSend) throw new Error("Privy wallet not ready");
+      const actorForPending = getActorAddress();
+      const priorPendingState = actorForPending
+        ? readPendingMiningTxState(APP_CHAIN_ID, CONTRACT_ADDRESS, actorForPending)
+        : null;
       const recoveredPending = await recoverTrackedPending();
-      if (recoveredPending) return recoveredPending;
+      const recoveredResult = await shouldShortCircuitRecoveredBet(
+        priorPendingState,
+        recoveredPending,
+        normalizedTiles,
+        singleAmountRaw,
+        expectedEpoch,
+      );
+      if (recoveredResult) {
+        if (recoveredResult === "pending" && typeof priorPendingState?.nonce === "number") {
+          recordReservedBetNonce(actorForPending, priorPendingState.nonce);
+          onSubmissionNonce?.(priorPendingState.nonce);
+        }
+        return recoveredResult;
+      }
+
+      await ensureExpiredEpochReadyForBet({
+        mode: "silent",
+        expectedEpoch,
+        client,
+        agreementClients,
+        getActorAddress,
+        gasOverrides,
+        getBumpedFees,
+        assertNativeGasBalance,
+        waitReceipt,
+        silentSend,
+        onStageChange: onBetStageChange,
+      });
 
       const epochWriteGuard = createMiningEpochWriteGuard({
         expectedEpoch,
@@ -441,12 +605,13 @@ export function useMiningStandardBetPath({
       const totalAmountRaw = singleAmountRaw * BigInt(normalizedTiles.length);
       await ensureAllowance(totalAmountRaw, epochWriteGuard.assertBeforeWalletWrite, maxUint256);
       await assertSufficientAllowance(totalAmountRaw);
+      onBetStageChange?.("signing", null);
 
       const tileMask = tileIdsToMask(normalizedTiles);
       const gas = await estimateGas(
         "placeBatchBetsBitmapForEpoch",
         [targetEpoch, tileMask, singleAmountRaw],
-        BigInt(160_000),
+        35_000n,
       );
       const data = encodeFunctionData({
         abi: GAME_ABI,
@@ -468,7 +633,13 @@ export function useMiningStandardBetPath({
       );
       const submission = await executeReservedMiningWalletSink(
         pendingState,
-        epochWriteGuard.assertBeforeWalletWrite,
+        async () => {
+          await epochWriteGuard.assertBeforeWalletWrite();
+          if (typeof pendingState.nonce === "number") {
+            recordReservedBetNonce(actor, pendingState.nonce);
+            onSubmissionNonce?.(pendingState.nonce);
+          }
+        },
         async () => {
           try {
             return {
@@ -507,6 +678,7 @@ export function useMiningStandardBetPath({
       return waitTrackedReceipt(hash, client, pendingState);
     },
     [
+      agreementClients,
       assertNativeGasBalance,
       assertSufficientAllowance,
       ensureAllowance,
@@ -514,13 +686,17 @@ export function useMiningStandardBetPath({
       ensurePreferredWallet,
       estimateGas,
       getActorAddress,
+      getBumpedFees,
       readPublicClient,
       readCanSettleExpiredToExpectedEpoch,
       readCurrentEpoch,
       readSilentSend,
       recoverTrackedPending,
       reserveSubmission,
+      shouldShortCircuitRecoveredBet,
+      waitReceipt,
       waitTrackedReceipt,
+      onBetStageChange,
     ],
   );
 

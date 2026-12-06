@@ -5,6 +5,7 @@ import { applyNoStoreHeaders } from "../_lib/responseHeaders";
 import { createRouteCache } from "../_lib/routeCache";
 import { logRouteError } from "../_lib/routeError";
 import { enforceSharedRateLimit } from "../_lib/sharedRateLimit";
+import { isSameOriginBrowserRequest } from "../_lib/trustedAuthOrigin";
 import {
   getMiningHourStatus,
   MINING_HOUR_EPOCHS_META_KEY,
@@ -77,6 +78,13 @@ export async function POST(request: NextRequest) {
   if (!(await readAdminSession(request))) {
     return applyNoStoreHeaders(
       NextResponse.json({ error: "Admin auth required" }, { status: 401 }),
+      { varyCookie: true },
+    );
+  }
+
+  if (!isSameOriginBrowserRequest(request)) {
+    return applyNoStoreHeaders(
+      NextResponse.json({ error: "Forbidden cross-origin admin request" }, { status: 403 }),
       { varyCookie: true },
     );
   }

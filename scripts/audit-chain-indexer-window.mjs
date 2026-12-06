@@ -13,7 +13,6 @@ import { compareAccountingSnapshot, replayV9Accounting } from "./lib/chain-accou
 import {
   buildChainAuditBetEventKey,
   buildChainAuditEventId,
-  normalizeChainAuditTransactionHash,
   parseChainAuditBoundedInteger,
   parseChainAuditDbInteger,
   parseChainAuditDbTileId,

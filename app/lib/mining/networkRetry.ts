@@ -75,14 +75,10 @@ export async function readWithNetworkRetry<T>(params: {
     }
   }
 
-  const retryExhaustedError = new Error(`Network retry exhausted while ${actionLabel}`);
+  const retryExhaustedError = new Error(
+    `Network retry exhausted while ${actionLabel}`,
+    lastRetryableError ? { cause: lastRetryableError } : undefined,
+  );
   retryExhaustedError.name = "NetworkRetryExhaustedError";
-  if (lastRetryableError) {
-    (
-      retryExhaustedError as Error & {
-        cause?: unknown;
-      }
-    ).cause = lastRetryableError;
-  }
   throw retryExhaustedError;
 }

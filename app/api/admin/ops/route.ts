@@ -2,7 +2,7 @@ import { closeSync, existsSync, openSync, readSync, statSync } from "node:fs";
 import { basename, resolve } from "node:path";
 import { NextRequest, NextResponse } from "next/server";
 import { readAdminSession } from "../../_lib/adminSession";
-import { getEpochMap, getMetaBigInt, getMetaJson, getMetaNumber, getRecentJackpots, getRecentRewardClaims } from "../../../../server/storage";
+import { getMetaBigInt, getMetaJson, getMetaNumber, getRecentEpochs, getRecentJackpots, getRecentRewardClaims } from "../../../../server/storage";
 import { enforceSharedRateLimit } from "../../_lib/sharedRateLimit";
 import { applyNoStoreHeaders } from "../../_lib/responseHeaders";
 import {
@@ -52,10 +52,23 @@ type LoadedLogSource = {
   lines: string[];
 };
 
+function resolveOpsLogFile(envOverride: string | undefined, pm2FileName: string, localArtifactName: string) {
+  const trimmedOverride = envOverride?.trim();
+  if (trimmedOverride) return resolve(trimmedOverride);
+  const localArtifact = resolve(process.cwd(), "artifacts", localArtifactName);
+  if (existsSync(localArtifact)) return localArtifact;
+  const pm2Dir = process.env.PM2_LOG_DIR?.trim();
+  if (pm2Dir) {
+    const pm2Candidate = resolve(pm2Dir, pm2FileName);
+    if (existsSync(pm2Candidate)) return pm2Candidate;
+  }
+  return localArtifact;
+}
+
 const LOG_SOURCES = [
-  { key: "site", label: "Site", file: resolve(process.cwd(), "artifacts", "start-3000.log") },
-  { key: "indexer", label: "Indexer", file: resolve(process.cwd(), "artifacts", "indexer-watch.log") },
-  { key: "bot", label: "Bot / Keeper", file: resolve(process.cwd(), "artifacts", "bot.log") },
+  { key: "site", label: "Site", file: resolveOpsLogFile(process.env.LORE_SITE_LOG_PATH, "lore-site-out.log", "start-3000.log") },
+  { key: "indexer", label: "Indexer", file: resolveOpsLogFile(process.env.LORE_INDEXER_LOG_PATH, "lore-indexer-out.log", "indexer-watch.log") },
+  { key: "bot", label: "Bot / Keeper", file: resolveOpsLogFile(process.env.LORE_BOT_LOG_PATH, "lore-bot-out.log", "bot.log") },
 ] as const;
 
 const ERROR_PATTERNS = [
@@ -149,37 +162,6 @@ function matchesAny(line: string, patterns: readonly RegExp[]) {
   return patterns.some((pattern) => pattern.test(line));
 }
 
-function summarizeLogSource(file: string, key: string, label: string): LogSourceSummary {
-  if (!pathIsRegularFile(file)) {
-    return {
-      key,
-      label,
-      fileName: basename(file),
-      exists: false,
-      status: "missing",
-      ageMs: null,
-      lineCount: 0,
-      lastLine: null,
-    };
-  }
-
-  const stat = statSync(file);
-  const ageMs = Date.now() - stat.mtimeMs;
-  const raw = readBoundedLogTail(file);
-  const lines = splitLogLines(raw);
-  return {
-    key,
-    label,
-    fileName: basename(file),
-    exists: true,
-    status: key === "site" ? "fresh" : ageMs <= 90_000 ? "fresh" : "stale",
-    ageMs,
-    lineCount: lines.length,
-    lastLine: lines.at(-1) ?? (key === "site" ? "Process is serving requests." : null),
-  };
-}
-void summarizeLogSource;
-
 function loadLogSource(file: string, key: string, label: string): LoadedLogSource {
   if (!pathIsRegularFile(file)) {
     return {
@@ -272,7 +254,7 @@ function collectRecentLogEntries(
 }
 
 function getRecentResolvedEpochs(limit = 8): RecentResolvedEpoch[] {
-  const epochs = getEpochMap();
+  const epochs = getRecentEpochs(limit);
   return Object.entries(epochs)
     .map(([epoch, row]) => {
       const epochNumber = parseStoredEpochNumber(epoch);

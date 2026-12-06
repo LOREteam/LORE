@@ -66,13 +66,14 @@ const publicClient = {
   },
   async getLogs(request) {
     getLogsRequests.push(request);
+    const isOutgoing = Boolean(request.args && request.args.from && !request.args.to);
     let result;
     if (logScenario === "dedupe") {
-      result = request.topics.length === 2 ? [logs[0]] : logs;
+      result = isOutgoing ? [logs[0]] : logs;
     } else if (logScenario === "malformed-outgoing") {
-      result = request.topics.length === 2 ? [malformedLog] : [];
+      result = isOutgoing ? [malformedLog] : [];
     } else if (logScenario === "malformed-incoming") {
-      result = request.topics.length === 2 ? [] : [malformedLog];
+      result = isOutgoing ? [] : [malformedLog];
     } else {
       throw new Error("unexpected wallet-transfer log scenario");
     }
@@ -179,11 +180,14 @@ try {
     totalOutDisplay: persisted.totalOutDisplay,
     scanCoverage: persisted.scanCoverage,
     historyRowsTruncated: persisted.historyRowsTruncated,
-    getLogsTopicLengths: dedupeRequests.map((request) => request.topics.length),
-    addressTopics: [
-      dedupeRequests[0]?.topics[1] ?? null,
-      dedupeRequests[1]?.topics[2] ?? null,
+    getLogsDirections: dedupeRequests.map((request) =>
+      request.args?.from ? "out" : request.args?.to ? "in" : "unfiltered",
+    ),
+    actorArgs: [
+      dedupeRequests[0]?.args?.from ?? null,
+      dedupeRequests[1]?.args?.to ?? null,
     ],
+    eventNames: dedupeRequests.map((request) => request.event?.name ?? null),
     expectedPaddedAddress: paddedEmbedded,
     invalidRpcCalls,
     invalidStorageWrites,
@@ -311,24 +315,21 @@ const publicClient = {
   async getBlockNumber() {
     blockNumberCalls += 1;
     return scenario === "fallback-window"
-      ? constants.CONTRACT_DEPLOY_BLOCK + 250_000n
+      ? constants.CONTRACT_DEPLOY_BLOCK + 300_000n
       : constants.CONTRACT_DEPLOY_BLOCK;
   },
   async getLogs(request) {
+    const direction = request.args?.from ? "out" : request.args?.to ? "in" : "unfiltered";
     requests.push({
       scenario,
-      topicLength: request.topics.length,
+      direction,
       fromBlock: request.fromBlock.toString(),
     });
-    const topicLength = request.topics.length;
-    if (scenario === "outgoing-failure" && topicLength === 2) {
+    if (scenario === "outgoing-failure" && direction === "out") {
       throw new Error("intentional outgoing failure");
     }
-    if (scenario === "fallback-window" && topicLength === 3) {
+    if (scenario === "fallback-chunk-failure" && direction === "in") {
       throw new Error("intentional incoming failure");
-    }
-    if (scenario === "fallback-chunk-failure" && (topicLength === 3 || topicLength === 1)) {
-      throw new Error("intentional fallback failure");
     }
     return [];
   },
@@ -450,7 +451,7 @@ try {
   });
   activeCapture = null;
 
-  const fallbackFromBlock = fallbackWindow.requestRows.find((row) => row.topicLength === 1)?.fromBlock ?? null;
+  const boundedFromBlock = fallbackWindow.requestRows[0]?.fromBlock ?? null;
   probeResult = {
     full: {
       dataStatus: full.dataStatus,
@@ -459,18 +460,18 @@ try {
     outgoingFailure: {
       dataStatus: outgoingFailure.dataStatus,
       scanCoverage: outgoingFailure.scanCoverage,
-      outgoingFailures: outgoingFailure.requestRows.filter((row) => row.topicLength === 2).length,
+      outgoingFailures: outgoingFailure.requestRows.filter((row) => row.direction === "out").length,
     },
     fallbackWindow: {
       dataStatus: fallbackWindow.dataStatus,
       scanCoverage: fallbackWindow.scanCoverage,
-      startedAfterFullRange: fallbackFromBlock !== null
-        && BigInt(fallbackFromBlock) > constants.CONTRACT_DEPLOY_BLOCK,
+      startedAfterFullRange: boundedFromBlock !== null
+        && BigInt(boundedFromBlock) > constants.CONTRACT_DEPLOY_BLOCK,
     },
     fallbackChunkFailure: {
       dataStatus: fallbackChunkFailure.dataStatus,
       scanCoverage: fallbackChunkFailure.scanCoverage,
-      fallbackCalls: fallbackChunkFailure.requestRows.filter((row) => row.topicLength === 1).length,
+      unfilteredCalls: fallbackChunkFailure.requestRows.filter((row) => row.direction === "unfiltered").length,
     },
     pageWalletBalances: {
       token: overview.formattedPrivyBalance,
@@ -938,9 +939,9 @@ export async function runWalletModelTests() {
     };
     miningTxPath.writeMiningTxPathState("wallet-write", "test");
     assert.ok(miningTxPath.readMiningTxPathState());
-    pendingStorage.set("lineaore:mining-tx-path:v1", "{bad json");
+    pendingStorage.set(miningTxPath.MINING_TX_PATH_STORAGE_KEY, "{bad json");
     assert.equal(miningTxPath.readMiningTxPathState(), null);
-    assert.equal(pendingStorage.has("lineaore:mining-tx-path:v1"), false, "corrupt mining tx path state must be cleared");
+    assert.equal(pendingStorage.has(miningTxPath.MINING_TX_PATH_STORAGE_KEY), false, "corrupt mining tx path state must be cleared");
     assert.equal(
       miningTxPath.readPendingMiningTxState(pendingMiningState.chainId, pendingMiningState.contract, "0x1234"),
       null,
@@ -1324,8 +1325,8 @@ export async function runWalletModelTests() {
   );
   assert.deepEqual(
     walletHookRuntimeProbe.fallbackChunkFailure,
-    { dataStatus: "partial", scanCoverage: "partial", fallbackCalls: 1 },
-    "a failed fallback log chunk must make the transfer history partial",
+    { dataStatus: "partial", scanCoverage: "partial", unfilteredCalls: 0 },
+    "a failed incoming query must degrade to partial without issuing an unfiltered global Transfer scan",
   );
   assert.deepEqual(
     {
@@ -1357,7 +1358,7 @@ export async function runWalletModelTests() {
       ],
       fetchCalls: 0,
       blockNumberCalls: 4,
-      loggerWarnings: 1,
+      loggerWarnings: 2,
     },
     "every recorded partial condition must reach both summary status and explicit coverage",
   );
@@ -1413,23 +1414,25 @@ export async function runWalletModelTests() {
   );
   assert.deepEqual(
     {
-      topicLengths: walletTransferExecutableProbe.getLogsTopicLengths,
-      addressTopics: walletTransferExecutableProbe.addressTopics,
+      directions: walletTransferExecutableProbe.getLogsDirections,
+      eventNames: walletTransferExecutableProbe.eventNames,
+      actorArgs: walletTransferExecutableProbe.actorArgs,
       invalidRpcCalls: walletTransferExecutableProbe.invalidRpcCalls,
       invalidStorageWrites: walletTransferExecutableProbe.invalidStorageWrites,
       fetchCalls: walletTransferExecutableProbe.fetchCalls,
     },
     {
-      topicLengths: [2, 3],
-      addressTopics: [
-        "0x000000000000000000000000d8da6bf26964af9d7eed9e03e53415d37aa96045",
-        "0x000000000000000000000000d8da6bf26964af9d7eed9e03e53415d37aa96045",
+      directions: ["out", "in"],
+      eventNames: ["Transfer", "Transfer"],
+      actorArgs: [
+        "0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96045",
+        "0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96045",
       ],
       invalidRpcCalls: 0,
       invalidStorageWrites: 0,
       fetchCalls: 0,
     },
-    "wallet transfer history must validate and pad addresses before mocked log queries",
+    "wallet transfer history must validate and checksum addresses before typed viem log queries",
   );
   assert.doesNotMatch(
     walletTransfersSource,
@@ -1723,7 +1726,8 @@ export async function runWalletModelTests() {
   {
     const previousLocalStorage = globalThis.localStorage;
     try {
-      const storage = new Map([["lore_resolve_epoch", "42"]]);
+      const resolveKey = autoResolveStorage.RESOLVE_STORAGE_KEY;
+      const storage = new Map([[resolveKey, "42"]]);
       Object.defineProperty(globalThis, "localStorage", {
         configurable: true,
         value: {
@@ -1737,19 +1741,19 @@ export async function runWalletModelTests() {
       assert.equal(migrated?.epoch, "42");
       assert.ok((migrated?.ts ?? 0) >= beforeMigration, "legacy auto-resolve guard must gain a fresh timestamp");
       assert.deepEqual(
-        autoResolveStorage.normalizeResolveGuardEntry(JSON.parse(storage.get("lore_resolve_epoch"))),
+        autoResolveStorage.normalizeResolveGuardEntry(JSON.parse(storage.get(resolveKey))),
         migrated,
         "legacy auto-resolve guard must migrate to the current JSON envelope",
       );
       autoResolveStorage.writeResolveGuard("0042");
       assert.equal(
-        autoResolveStorage.normalizeResolveGuardEntry(JSON.parse(storage.get("lore_resolve_epoch")))?.epoch,
+        autoResolveStorage.normalizeResolveGuardEntry(JSON.parse(storage.get(resolveKey)))?.epoch,
         "42",
         "non-canonical auto-resolve guard writes must not overwrite a valid canonical guard",
       );
       autoResolveStorage.writeResolveGuard("43");
       assert.equal(
-        autoResolveStorage.normalizeResolveGuardEntry(JSON.parse(storage.get("lore_resolve_epoch")))?.epoch,
+        autoResolveStorage.normalizeResolveGuardEntry(JSON.parse(storage.get(resolveKey)))?.epoch,
         "43",
         "canonical auto-resolve guard writes must persist the canonical epoch string",
       );
@@ -1767,7 +1771,8 @@ export async function runWalletModelTests() {
   {
     const previousLocalStorage = globalThis.localStorage;
     try {
-      const storage = new Map([["lore_resolve_epoch", JSON.stringify({ epoch: "42", ts: Number.NaN })]]);
+      const resolveKey = autoResolveStorage.RESOLVE_STORAGE_KEY;
+      const storage = new Map([[resolveKey, JSON.stringify({ epoch: "42", ts: Number.NaN })]]);
       Object.defineProperty(globalThis, "localStorage", {
         configurable: true,
         value: {
@@ -1777,7 +1782,7 @@ export async function runWalletModelTests() {
         },
       });
       assert.equal(autoResolveStorage.readResolveGuard(), null);
-      assert.equal(storage.has("lore_resolve_epoch"), false, "invalid timestamp auto-resolve guards must be cleared");
+      assert.equal(storage.has(resolveKey), false, "invalid timestamp auto-resolve guards must be cleared");
     } finally {
       if (previousLocalStorage === undefined) {
         delete globalThis.localStorage;
@@ -1792,7 +1797,8 @@ export async function runWalletModelTests() {
   {
     const previousLocalStorage = globalThis.localStorage;
     try {
-      const storage = new Map([["lore_resolve_epoch", "0042"]]);
+      const resolveKey = autoResolveStorage.RESOLVE_STORAGE_KEY;
+      const storage = new Map([[resolveKey, "0042"]]);
       Object.defineProperty(globalThis, "localStorage", {
         configurable: true,
         value: {
@@ -1802,10 +1808,10 @@ export async function runWalletModelTests() {
         },
       });
       assert.equal(autoResolveStorage.readResolveGuard(), null);
-      assert.equal(storage.has("lore_resolve_epoch"), false, "legacy non-canonical auto-resolve epochs must be cleared");
-      storage.set("lore_resolve_epoch", "{");
+      assert.equal(storage.has(resolveKey), false, "legacy non-canonical auto-resolve epochs must be cleared");
+      storage.set(resolveKey, "{");
       assert.equal(autoResolveStorage.readResolveGuard(), null);
-      assert.equal(storage.has("lore_resolve_epoch"), false, "corrupt auto-resolve guard JSON must be cleared");
+      assert.equal(storage.has(resolveKey), false, "corrupt auto-resolve guard JSON must be cleared");
     } finally {
       if (previousLocalStorage === undefined) {
         delete globalThis.localStorage;

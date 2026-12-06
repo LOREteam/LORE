@@ -2,8 +2,10 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { usePrivy } from "@privy-io/react-auth";
+import { m } from "motion/react";
 import dynamic from "next/dynamic";
 import {
+  COUNTDOWN_ZERO_WINDOW_MS,
   deriveRoundPresentation,
   KEEPER_DELAY_THRESHOLD_MS,
   normalizeRoundEpochEndMs,
@@ -19,11 +21,45 @@ import { HeaderJackpots } from "./header/HeaderJackpots";
 import { HeaderPoolChart } from "./header/HeaderPoolChart";
 import { HeaderWalletCard } from "./header/HeaderWalletCard";
 import type { JackpotDisplayInfo } from "./header/types";
+import type { TabId } from "../lib/types";
+import { UI_ASSETS } from "../../config/uiAssets";
+import { preloadRasterAssets, RasterIcon, RasterLayer } from "./ui/RasterAsset";
 
 const MAX_BROWSER_TIMEOUT_MS = 2_147_483_647;
+const STATUS_MINING_SRC = "/assets/ui/status-mining.webp";
+const STATUS_SEALING_SRC = "/assets/ui/status-sealing.webp";
+const STATUS_KEEPER_SRC = "/assets/ui/status-keeper.webp";
+const BTN_STONE_RED_SRC = "/assets/ui/btn-stone-red.webp";
+// Exact measured inner crystal slanted edges [topPct, botPct] for solid timer-bar-*.webp (640x104)
+const TIMER_BAR_LEFT_EDGE: readonly [number, number] = [15.85, 1.65];
+const TIMER_BAR_RIGHT_EDGE: readonly [number, number] = [98.1, 84.25];
+const DEMO_JACKPOT_INFO: JackpotDisplayInfo = {
+  dailyPool: 1250,
+  weeklyPool: 14800,
+  lastDailyDay: 0,
+  lastWeeklyWeek: 0,
+  lastDailyJackpotEpoch: null,
+  lastWeeklyJackpotEpoch: null,
+  lastDailyJackpotAmount: 0,
+  lastWeeklyJackpotAmount: 0,
+  surgeActiveRounds: 42,
+  grandActiveRounds: 1440,
+};
+
+function interpolateTimerSeam(ratio: number): readonly [number, number] {
+  const clamped = Math.min(1, Math.max(0, ratio));
+  if (clamped <= 0) return [0, 0];
+  if (clamped >= 1) return [100, 100];
+  return [
+    Number((TIMER_BAR_LEFT_EDGE[0] + (TIMER_BAR_RIGHT_EDGE[0] - TIMER_BAR_LEFT_EDGE[0]) * clamped).toFixed(2)),
+    Number((TIMER_BAR_LEFT_EDGE[1] + (TIMER_BAR_RIGHT_EDGE[1] - TIMER_BAR_LEFT_EDGE[1]) * clamped).toFixed(2)),
+  ];
+}
+
 const PrivyModalStatusBridge = dynamic(() => import("./PrivyModalStatusBridge"), { ssr: false });
 
 interface HeaderProps {
+  activeTab?: TabId;
   initialNowMs?: number;
   actualCurrentEpoch?: bigint;
   gridDisplayEpoch?: string | null;
@@ -58,9 +94,22 @@ interface HeaderProps {
     eta: number | null;
     effectiveFromEpoch: string | null;
   } | null;
+  epochBlocksChange?: {
+    current: number | null;
+    next: number;
+    eta: number | null;
+    effectiveFromEpoch: string | null;
+  } | null;
+  demoRound?: {
+    round: number;
+    timeLeft: number;
+    isRevealing: boolean;
+    durationSec?: number;
+  } | null;
 }
 
 export const Header = React.memo(function Header({
+  activeTab,
   initialNowMs = 0,
   actualCurrentEpoch,
   gridDisplayEpoch = null,
@@ -90,10 +139,11 @@ export const Header = React.memo(function Header({
   reducedMotion = false,
   isPageVisible = true,
   epochDurationChange = null,
+  epochBlocksChange = null,
+  demoRound = null,
 }: HeaderProps) {
   const { ready: privyReady, login, logout, authenticated } = usePrivy();
   const [privyModalStatus, setPrivyModalStatus] = useState({ isOpen: false, ready: false });
-  const showColdBootDefaults = coldBootDefaults && !liveStateReady && !isRevealing;
   const [hydrated, setHydrated] = useState(false);
   const [roundNowMs, setRoundNowMs] = useState(() =>
     Number.isSafeInteger(initialNowMs) && initialNowMs > 0 ? initialNowMs : 0,
@@ -115,16 +165,32 @@ export const Header = React.memo(function Header({
   useEffect(() => {
     const handleWalletLoginRequest = () => {
       if (!authenticated) {
-        void login();
+        const trigger = document.activeElement instanceof HTMLButtonElement ? document.activeElement : null;
+        privyLogin.requestLogin(trigger);
       }
     };
     window.addEventListener(WALLET_LOGIN_REQUEST_EVENT, handleWalletLoginRequest);
     return () => window.removeEventListener(WALLET_LOGIN_REQUEST_EVENT, handleWalletLoginRequest);
-  }, [authenticated, login]);
+  }, [authenticated, privyLogin]);
 
   useEffect(() => {
     mountedRef.current = true;
     setHydrated(true);
+    preloadRasterAssets([
+      UI_ASSETS.header.crestForge,
+      UI_ASSETS.header.crestMoon,
+      UI_ASSETS.header.bannerForge,
+      UI_ASSETS.header.bannerMoon,
+      UI_ASSETS.header.timerBarEmpty,
+      UI_ASSETS.header.timerBarLit,
+      UI_ASSETS.header.timerBarUrgent,
+      UI_ASSETS.header.panelStone,
+      UI_ASSETS.header.panelWallet,
+      STATUS_MINING_SRC,
+      STATUS_SEALING_SRC,
+      STATUS_KEEPER_SRC,
+      BTN_STONE_RED_SRC,
+    ]);
     return () => {
       mountedRef.current = false;
     };
@@ -136,13 +202,25 @@ export const Header = React.memo(function Header({
     return () => window.clearTimeout(timeoutId);
   }, [embeddedAddressCopied]);
 
+  const effectiveEpochEndMs = normalizeRoundEpochEndMs(currentRoundEvidence.effectiveEpochEndTime);
+  const hasBlockEvidence =
+    typeof currentRoundEvidence.currentBlock === "bigint" &&
+    currentRoundEvidence.currentBlock > 0n &&
+    typeof currentRoundEvidence.epochEndBlock === "bigint" &&
+    currentRoundEvidence.epochEndBlock > 0n;
+
   useEffect(() => {
+    if (!isPageVisible || isRevealing || hasBlockEvidence || effectiveEpochEndMs === null) return;
+
     const now = Date.now();
     setRoundNowMs(now);
-    const endMs = normalizeRoundEpochEndMs(currentRoundEvidence.effectiveEpochEndTime);
-    if (endMs === null) return;
 
-    const transitionTargets = [endMs, endMs + KEEPER_DELAY_THRESHOLD_MS + 1];
+    const transitionTargets = [
+      effectiveEpochEndMs - COUNTDOWN_ZERO_WINDOW_MS + 1,
+      effectiveEpochEndMs,
+      effectiveEpochEndMs + COUNTDOWN_ZERO_WINDOW_MS + 1,
+      effectiveEpochEndMs + KEEPER_DELAY_THRESHOLD_MS + 1,
+    ];
     const timeoutIds = transitionTargets.flatMap((targetMs) => {
       const delayMs = targetMs - now;
       if (delayMs < 0 || delayMs >= MAX_BROWSER_TIMEOUT_MS) return [];
@@ -156,7 +234,7 @@ export const Header = React.memo(function Header({
     return () => {
       timeoutIds.forEach((timeoutId) => window.clearTimeout(timeoutId));
     };
-  }, [currentRoundEvidence, timeLeft]);
+  }, [effectiveEpochEndMs, hasBlockEvidence, isPageVisible, isRevealing]);
 
   const roundPresentation = useMemo(
     () =>
@@ -183,23 +261,29 @@ export const Header = React.memo(function Header({
       roundNowMs,
     ],
   );
-  const showNumericTimer = roundPresentation.timerDisplay === "countdown" || showColdBootDefaults;
-  const epochBadgeClass =
-    roundPresentation.accent === "amber"
-      ? "bg-amber-500/15 border-amber-500/40 text-amber-400"
+  const isDemoRoundActive = Boolean(demoRound);
+  const demoDurationSec = Math.max(1, demoRound?.durationSec ?? 15);
+  const showNumericTimer = isDemoRoundActive || roundPresentation.timerDisplay === "countdown";
+  const epochHeadingLabel = isDemoRoundActive ? "Demo" : roundPresentation.epochHeading;
+  const displayedEpoch = isDemoRoundActive ? String(demoRound!.round) : roundPresentation.epoch;
+  const epochTextTone = isDemoRoundActive
+    ? "text-amber-200"
+    : roundPresentation.accent === "amber"
+      ? "text-amber-200"
       : roundPresentation.accent === "danger"
-        ? "bg-red-500/10 border-red-500/35 text-red-300"
+        ? "text-rose-200"
         : roundPresentation.accent === "muted"
-          ? "bg-white/5 border-white/10 text-gray-400"
-          : "bg-violet-500/10 border-violet-500/30 text-violet-400";
-  const statusClass =
-    roundPresentation.accent === "danger"
-      ? `text-red-300 ${reducedMotion ? "" : "status-label-pulse-amber"}`
+          ? "text-[#dfd4c3]"
+          : "text-[#fff8ec]";
+  const statusClass = isDemoRoundActive
+    ? "text-amber-300"
+    : roundPresentation.accent === "danger"
+      ? "text-red-300"
       : roundPresentation.accent === "amber"
-        ? `text-amber-300 ${reducedMotion ? "" : "status-label-pulse-amber"}`
+        ? "text-amber-300"
         : roundPresentation.accent === "muted"
-          ? "text-gray-400"
-          : `text-violet-200 ${reducedMotion ? "" : "status-label-pulse-violet"}`;
+          ? "text-[#cbbda9]"
+          : "text-emerald-300";
 
   const epochDurationEta = epochDurationChange?.eta ?? null;
   const epochDurationEtaLabel = useMemo(() => {
@@ -212,6 +296,53 @@ export const Header = React.memo(function Header({
       timeZone: "UTC",
     }).format(new Date(epochDurationEta * 1000))} UTC`;
   }, [epochDurationEta]);
+  const epochBlocksEta = epochBlocksChange?.eta ?? null;
+  const epochBlocksEtaLabel = useMemo(() => {
+    if (!epochBlocksEta) return null;
+    return `${new Intl.DateTimeFormat("en-GB", {
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+      hour12: false,
+      timeZone: "UTC",
+    }).format(new Date(epochBlocksEta * 1000))} UTC`;
+  }, [epochBlocksEta]);
+  const showBlockCountdown =
+    isDemoRoundActive ||
+    (roundPresentation.timerMode === "blocks" &&
+      roundPresentation.timerDisplay === "countdown" &&
+      roundPresentation.blocksLeft !== null);
+  const blocksLeftVal = isDemoRoundActive ? Math.max(0, demoRound!.timeLeft) : (roundPresentation.blocksLeft ?? 0);
+  const totalBlocksVal = isDemoRoundActive ? demoDurationSec : roundPresentation.totalBlocks;
+  const blockRangeTitle = isDemoRoundActive
+    ? `Demo round #${demoRound!.round} (${blocksLeftVal} of ${demoDurationSec} blocks left)`
+    : roundPresentation.currentBlock && roundPresentation.targetBlock
+      ? `Block #${roundPresentation.currentBlock} -> #${roundPresentation.targetBlock}${
+          totalBlocksVal !== null ? ` (${blocksLeftVal} of ${totalBlocksVal} blocks left)` : ""
+        }`
+      : roundPresentation.nextEpoch
+        ? `Next round #${roundPresentation.nextEpoch}`
+        : undefined;
+  const blockToneColor = isDemoRoundActive
+    ? demoRound!.isRevealing
+      ? "text-amber-300"
+      : blocksLeftVal <= 3
+        ? "text-red-400"
+        : blocksLeftVal <= 5
+          ? "text-amber-300"
+          : "text-[#f3f1ee]"
+    : roundPresentation.accent === "danger"
+      ? "text-red-300"
+      : roundPresentation.accent === "amber" || roundPresentation.timerStalled
+        ? "text-amber-300"
+        : blocksLeftVal <= 1
+          ? "text-red-400"
+          : blocksLeftVal <= 3
+            ? "text-amber-300"
+            : "text-[#f3f1ee]";
+  const handleLogout = useCallback(() => {
+    void logout();
+  }, [logout]);
   const handleCopyEmbeddedAddress = useCallback(() => {
     if (!embeddedWalletAddress) return;
     void navigator.clipboard
@@ -223,196 +354,573 @@ export const Header = React.memo(function Header({
       })
       .catch(() => {});
   }, [embeddedWalletAddress]);
+  const isHubTab = !activeTab || activeTab === "hub";
+  const isNonHubTab = Boolean(activeTab && activeTab !== "hub");
+
+  const statusVisualKind: StatusMedallionKind = isDemoRoundActive
+    ? demoRound!.isRevealing
+      ? "sealing"
+      : "mining"
+    : roundPresentation.showSettlementIndicator
+      ? roundPresentation.kind === "keeper-delayed" || roundPresentation.accent === "danger"
+        ? "keeper"
+        : "sealing"
+      : roundPresentation.showMiningIndicator
+        ? "mining"
+        : "keeper";
+
+  const statusVisualTone: StatusMedallionTone = isDemoRoundActive
+    ? "amber"
+    : roundPresentation.accent === "danger"
+      ? "danger"
+      : roundPresentation.accent === "amber"
+        ? "amber"
+        : roundPresentation.accent === "muted"
+          ? "muted"
+          : "emerald";
+
   return (
     <>
-    <PrivyModalStatusBridge onChange={handlePrivyModalStatusChange} />
-    {jackpotInfo && (
-      <HeaderJackpots
-        jackpotInfo={jackpotInfo}
-        historyReady={hydrated}
-        initialNowMs={initialNowMs}
-        isPageVisible={isPageVisible}
-        jackpotHistory={jackpotHistory}
-      />
-    )}
+      <PrivyModalStatusBridge onChange={handlePrivyModalStatusChange} />
 
-    <header className="grid grid-cols-1 min-[900px]:grid-cols-12 gap-2 mb-2">
-      {/* Epoch + WinsTicker */}
-      <div className="min-[900px]:col-span-4 min-[900px]:h-22.5 flex flex-col rounded-xl bg-surface-raised border border-violet-500/20 shadow-[inset_0_1px_0_rgba(255,255,255,0.04),0_0_20px_rgba(139,92,246,0.06)] overflow-hidden">
-        <div className="grid grid-cols-[5.25rem_minmax(0,1fr)_4.25rem] sm:grid-cols-[7rem_minmax(0,1fr)_5.5rem] items-stretch shrink-0">
-        {/* LEFT - Epoch */}
-        <div className="flex flex-col items-center justify-center px-1 py-1">
-          <div className="text-[9px] font-bold text-gray-400 uppercase tracking-widest mb-1">
-            {roundPresentation.epochHeading}
-          </div>
-          <div className="flex w-full justify-center overflow-visible rounded-md">
-            <div
-              className={`flex h-7 w-[7.5rem] max-w-[calc(100%-0.5rem)] items-center justify-center gap-1.5 rounded-md border px-2.5 text-center transition-colors duration-200 ${epochBadgeClass}`}
-            >
-              <span
-                key={`${roundPresentation.kind}:${roundPresentation.epoch ?? ""}`}
-                data-testid="header-epoch-value"
-                className="lore-hud-number max-w-full truncate whitespace-nowrap text-center text-[11px] font-bold uppercase tracking-widest"
-                title={
-                  roundPresentation.epoch
-                    ? `${roundPresentation.epochHeading} #${roundPresentation.epoch}`
-                    : roundPresentation.statusDescription
-                }
-              >
-                {roundPresentation.epoch
-                  ? `#${roundPresentation.epoch}`
-                  : showColdBootDefaults
-                    ? "#0"
-                    : "SYNC"}
-              </span>
-            </div>
-          </div>
-        </div>
-
-        {/* CENTER - Timer (expands to fill, content fixed) */}
-        <div className="flex flex-col items-center justify-center py-1 border-x border-white/6 min-w-0">
-          <div
-            className="max-w-full truncate px-1 text-[9px] font-bold uppercase tracking-widest text-gray-400 mb-1"
-            title={roundPresentation.nextEpoch ? `Next round #${roundPresentation.nextEpoch}` : undefined}
-          >
-            {roundPresentation.timerHeading}
-          </div>
-          <div
-            className={`lore-nums w-[5.8rem] h-[1.6rem] flex items-center justify-center font-black leading-none tracking-tight tabular-nums transition-colors duration-300 ${
-              roundPresentation.accent === "danger"
-                ? "text-red-300 drop-shadow-[0_0_8px_rgba(239,68,68,0.35)]"
-                : roundPresentation.accent === "amber"
-                  ? "text-amber-400 drop-shadow-[0_0_12px_rgba(251,191,36,0.5)]"
-                  : !showNumericTimer
-                  ? "text-gray-500"
-                  : roundPresentation.timerStalled
-                    ? "text-amber-300/90"
-                    : timeLeft <= 10
-                    ? "text-red-400 drop-shadow-[0_0_8px_rgba(239,68,68,0.4)]"
-                    : "text-white"
-            }`}
-          >
-            {showNumericTimer ? (
-            <span className="lore-hud-number text-[1.45rem]">{formatTime(timeLeft)}</span>
+      <header className="grid grid-cols-1 min-[900px]:grid-cols-12 gap-1.5 sm:gap-2.5 min-[900px]:gap-3 mb-2 sm:mb-2.5 items-stretch">
+        {isHubTab && <h1 className="sr-only">LORE Mining Hub</h1>}
+        <div className="min-[900px]:col-span-8 flex flex-col gap-1.5 sm:gap-2 min-w-0">
+          <div className={isNonHubTab ? "max-[899px]:hidden" : undefined}>
+            {(jackpotInfo ?? (isDemoRoundActive ? DEMO_JACKPOT_INFO : null)) ? (
+              <HeaderJackpots
+                jackpotInfo={jackpotInfo ?? DEMO_JACKPOT_INFO}
+                historyReady={hydrated}
+                initialNowMs={initialNowMs}
+                isPageVisible={isPageVisible}
+                jackpotHistory={jackpotHistory}
+              />
             ) : (
-              <span className="lore-hud-number text-[1.45rem]">--:--</span>
+              <div
+                data-testid="header-jackpots-skeleton"
+                aria-hidden="true"
+                className="grid grid-cols-1 gap-2 sm:gap-2.5 sm:grid-cols-2"
+              >
+                {[UI_ASSETS.header.bannerForge, UI_ASSETS.header.bannerMoon].map((bannerSrc, idx) => (
+                  <div
+                    key={idx}
+                    className="jackpot-vault-card relative overflow-visible border-0 bg-transparent drop-shadow-[0_6px_12px_rgba(0,0,0,0.62)]"
+                  >
+                    <div className="pointer-events-none absolute inset-0 overflow-visible">
+                      <RasterLayer src={bannerSrc} fit="fill" />
+                    </div>
+                    <div className="relative z-30 flex min-h-[3.25rem] items-center gap-2 py-1 pl-2 pr-7 sm:min-h-[5.25rem] sm:py-2 sm:pl-2.5 sm:pr-9">
+                      <div className="-my-2 -ml-2 h-[2.85rem] w-[2.85rem] shrink-0 sm:-my-3 sm:-ml-2.5 sm:h-[5rem] sm:w-[5rem]" />
+                      <div className="flex min-w-0 flex-1 flex-col items-center gap-1.5">
+                        <span className="h-3.5 w-24 animate-pulse rounded bg-[#f3ece1]/14" />
+                        <span className="h-5 w-28 animate-pulse rounded bg-[#f3ece1]/18" />
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
             )}
           </div>
-        </div>
 
-        {/* RIGHT - Status */}
-        <div className="flex min-h-14 min-w-0 flex-col items-center justify-center px-1 py-1">
-          {roundPresentation.showSettlementIndicator ? (
-            <>
-              <div
-                className={`mb-0.5 flex h-4 items-end gap-0.75 [&>span]:origin-bottom ${
-                  roundPresentation.accent === "danger" ? "text-red-400" : "text-amber-400"
-                }`}
-              >
-                <span className={`w-0.75 rounded-full bg-current ${reducedMotion ? "" : "mining-eq-bar-1"}`} style={{ height: "40%" }} />
-                <span className={`w-0.75 rounded-full bg-current ${reducedMotion ? "" : "mining-eq-bar-2"}`} style={{ height: "70%" }} />
-                <span className={`w-0.75 rounded-full bg-current ${reducedMotion ? "" : "mining-eq-bar-3"}`} style={{ height: "100%" }} />
-                <span className={`w-0.75 rounded-full bg-current ${reducedMotion ? "" : "mining-eq-bar-2"}`} style={{ height: "55%" }} />
-                <span className={`w-0.75 rounded-full bg-current ${reducedMotion ? "" : "mining-eq-bar-1"}`} style={{ height: "25%" }} />
+          <div className="grid grid-cols-1 min-[900px]:grid-cols-12 gap-1.5 sm:gap-2.5 items-stretch">
+            {/* Unified Solid Carved Dark-Grey Stone Slab: Epoch + Volumetric 3D Crystals + Modern Status Medallion */}
+            <div className="hud-glass relative min-[900px]:col-span-7 min-[900px]:min-h-[5.25rem] flex flex-col justify-between border-0 bg-transparent overflow-visible drop-shadow-[0_8px_14px_rgba(0,0,0,0.68)]">
+              <RasterLayer src={UI_ASSETS.header.panelStone} fit="fill" />
+              <div className={`relative z-10 grid grid-cols-[4.15rem_minmax(0,1fr)_4.35rem] sm:grid-cols-[4.55rem_minmax(0,1fr)_4.65rem] items-center px-2.5 py-1.5 sm:px-3.5 sm:py-2 ${showWinsTicker ? "shrink-0" : "flex-1"}`}>
+                {/* LEFT - Epoch carved directly on stone */}
+                <div className="relative flex min-w-0 flex-col items-center justify-center pr-2 pl-1">
+                  <div className="lore-display text-[11px] font-semibold tracking-[0.04em] text-[#d7c8b2] leading-none mb-1">
+                    {epochHeadingLabel}
+                  </div>
+                  <span
+                    key={isDemoRoundActive ? `demo:${displayedEpoch ?? ""}` : `${roundPresentation.kind}:${roundPresentation.epoch ?? ""}`}
+                    data-testid="header-epoch-value"
+                    className={`lore-hud-number lore-stone-text max-w-full truncate whitespace-nowrap text-center text-[19px] sm:text-[21px] font-bold leading-none ${epochTextTone}`}
+                    title={
+                      displayedEpoch
+                        ? `${epochHeadingLabel} #${displayedEpoch}`
+                        : roundPresentation.statusDescription
+                    }
+                  >
+                    {displayedEpoch ? `#${displayedEpoch}` : "Sync"}
+                  </span>
+                  <span
+                    aria-hidden="true"
+                    className="pointer-events-none absolute right-0 top-1 bottom-1 w-px bg-gradient-to-b from-transparent via-[#9b7c4c]/55 to-transparent"
+                  />
+                </div>
+
+                {/* CENTER - Block / Timer Countdown (gold-framed crystalline energy fuse bar) */}
+                <div className="flex flex-col items-center justify-center px-1.5 min-w-0">
+                  {showBlockCountdown ? (
+                    <div className="flex w-full items-center justify-center gap-2 sm:gap-2.5 px-0.5" data-testid="header-blocks-countdown">
+                      <div
+                        className="flex shrink-0 flex-col items-start justify-center"
+                        title={blockRangeTitle}
+                      >
+                        <span className="lore-display text-[10.5px] sm:text-[11px] font-semibold tracking-[0.03em] text-[#d7c8b2] leading-none mb-1">
+                          {isDemoRoundActive ? "Blocks left" : roundPresentation.timerHeading}
+                        </span>
+                        <span
+                          className={`lore-nums lore-stone-text inline-flex items-baseline gap-0.5 text-[17px] sm:text-[19px] font-bold leading-none tabular-nums ${blockToneColor}`}
+                          title={blockRangeTitle}
+                        >
+                          {isDemoRoundActive ? (
+                            demoRound!.isRevealing ? (
+                              <>
+                                <span>0</span>
+                                <span className="text-[13px] font-semibold text-[#cbbda9]">/ {demoDurationSec}</span>
+                              </>
+                            ) : (
+                              <>
+                                <span>{blocksLeftVal}</span>
+                                <span className="text-[13px] font-semibold text-[#cbbda9]">/ {demoDurationSec}</span>
+                              </>
+                            )
+                          ) : roundPresentation.phase === "countdown-zero" ? (
+                            <>
+                              <span>0</span>
+                              <span className="text-[13px] font-semibold text-[#cbbda9]">
+                                {totalBlocksVal !== null ? `/ ${totalBlocksVal}` : "blk"}
+                              </span>
+                            </>
+                          ) : (
+                            <>
+                              <span>{blocksLeftVal}</span>
+                              <span className="text-[13px] font-semibold text-[#cbbda9]">
+                                {totalBlocksVal !== null ? `/ ${totalBlocksVal}` : blocksLeftVal === 1 ? "blk" : "blks"}
+                              </span>
+                            </>
+                          )}
+                        </span>
+                      </div>
+                      <CrystalFuseTimerBar
+                        remaining={blocksLeftVal}
+                        total={totalBlocksVal}
+                        isSealing={isDemoRoundActive ? demoRound!.isRevealing : roundPresentation.phase === "countdown-zero"}
+                        reducedMotion={reducedMotion}
+                        isPageVisible={isPageVisible}
+                        title={blockRangeTitle}
+                      />
+                    </div>
+                  ) : (
+                    <>
+                      <div
+                        className="max-w-full truncate px-1 text-xs font-medium text-[#d7c8b2] mb-0.5"
+                        title={roundPresentation.nextEpoch ? `Next round #${roundPresentation.nextEpoch}` : undefined}
+                      >
+                        {roundPresentation.timerHeading}
+                      </div>
+                      <div
+                        className={`lore-nums w-[5.75rem] h-[1.5rem] flex items-center justify-center font-black leading-none tabular-nums transition-colors duration-200 ${
+                          roundPresentation.accent === "danger"
+                            ? "text-red-300"
+                            : roundPresentation.accent === "amber"
+                              ? "text-amber-300"
+                              : !showNumericTimer
+                                ? "text-[#cbbda9]"
+                                : roundPresentation.timerStalled
+                                  ? "text-amber-300"
+                                  : timeLeft <= 10
+                                    ? "text-red-400"
+                                    : "text-[#f3f1ee]"
+                        }`}
+                      >
+                        {showNumericTimer ? (
+                          <span className="lore-hud-number text-[1.35rem]">{formatTime(timeLeft)}</span>
+                        ) : (
+                          <span className="lore-hud-number text-[1.35rem]">--:--</span>
+                        )}
+                      </div>
+                    </>
+                  )}
+                </div>
+
+                {/* RIGHT - Modern Animated Medallion + Status */}
+                <div className="relative flex min-h-10 sm:min-h-12 min-w-0 flex-col items-center justify-center gap-0.5 pl-2 pr-1 py-0.5">
+                  <span
+                    aria-hidden="true"
+                    className="pointer-events-none absolute left-0 top-1 bottom-1 w-px bg-gradient-to-b from-transparent via-[#9b7c4c]/55 to-transparent"
+                  />
+                  <RoundStatusMedallion
+                    kind={statusVisualKind}
+                    tone={statusVisualTone}
+                    animate={hydrated && !reducedMotion && isPageVisible}
+                  />
+                  {isDemoRoundActive ? (
+                    <span
+                      aria-live="polite"
+                      aria-atomic="true"
+                      className="max-w-full whitespace-normal px-0.5 text-center text-[11px] font-bold leading-tight text-amber-300"
+                      title="Practice mode with virtual LINEA"
+                    >
+                      {demoRound!.isRevealing ? "Revealing" : "Practice"}
+                    </span>
+                  ) : (
+                    <span
+                      aria-live="polite"
+                      aria-atomic="true"
+                      className={`max-w-full whitespace-normal px-0.5 text-center text-[11px] font-bold leading-tight ${statusClass}`}
+                      title={roundPresentation.statusDescription}
+                    >
+                      {roundPresentation.statusLabel}
+                    </span>
+                  )}
+                </div>
               </div>
-              <span
-                aria-live="polite"
-                aria-atomic="true"
-                className={`max-w-full truncate px-0.5 text-center text-[9px] font-bold uppercase leading-none tracking-[0.08em] ${statusClass}`}
-                title={roundPresentation.statusDescription}
-              >
-                {roundPresentation.statusLabel}
-              </span>
-            </>
-          ) : roundPresentation.showMiningIndicator ? (
-            <div className="flex flex-col items-center">
-              <div className={reducedMotion ? "" : "mining-pickaxe-motion"}>
-                <PickaxeIcon className="h-7 w-7" />
-              </div>
-              <span
-                aria-live="polite"
-                aria-atomic="true"
-                className={`mt-0.5 max-w-full truncate text-center text-[9px] font-bold uppercase leading-none tracking-[0.08em] ${statusClass}`}
-                title={roundPresentation.statusDescription}
-              >
-                {roundPresentation.statusLabel}
-              </span>
+
+              {epochDurationChange && (
+                <div className="border-t border-[#454a54]/45 bg-[#1b1d21]/75 px-2 py-1">
+                  <div className="px-1 text-center text-xs font-medium leading-tight text-amber-200">
+                    Duration scheduled: {epochDurationChange.current ?? "?"}s {"->"} {epochDurationChange.next}s
+                    {epochDurationChange.effectiveFromEpoch ? ` from #${epochDurationChange.effectiveFromEpoch}` : ""}
+                    {epochDurationEtaLabel ? ` (ETA ${epochDurationEtaLabel})` : ""}
+                  </div>
+                </div>
+              )}
+
+              {epochBlocksChange && (
+                <div className="border-t border-[#454a54]/45 bg-[#1b1d21]/75 px-2 py-1">
+                  <div className="px-1 text-center text-xs font-medium leading-tight text-amber-200">
+                    Round length scheduled: {epochBlocksChange.current ?? "?"} {"->"} {epochBlocksChange.next} blocks
+                    {epochBlocksEtaLabel ? ` (ETA ${epochBlocksEtaLabel})` : ""}
+                  </div>
+                </div>
+              )}
+
+              {showWinsTicker && (
+                <div className="flex min-h-[1.9rem] items-center border-t border-[#454a54]/45 pl-3.5 pr-2">
+                  <WinsTicker wins={recentWins} reducedMotion={reducedMotion} />
+                </div>
+              )}
             </div>
-          ) : (
-            <span
-              aria-live="polite"
-              aria-atomic="true"
-              className={`max-w-full truncate px-0.5 text-center text-[9px] font-bold uppercase leading-tight tracking-[0.08em] ${statusClass}`}
-              title={roundPresentation.statusDescription}
-            >
-              {roundPresentation.statusLabel}
-            </span>
-          )}
-        </div>
-        </div>
 
-        {epochDurationChange && (
-          <div className="border-t border-white/6 px-2 py-1 bg-amber-500/4">
-            <div className="px-1 text-center text-[8px] font-bold uppercase leading-tight tracking-wide text-amber-300/90 sm:text-[9px] sm:tracking-wider">
-              Duration scheduled: {epochDurationChange.current ?? "?"}s {"->"} {epochDurationChange.next}s
-              {epochDurationChange.effectiveFromEpoch ? ` from #${epochDurationChange.effectiveFromEpoch}` : ""}
-              {epochDurationEtaLabel ? ` (ETA ${epochDurationEtaLabel})` : ""}
-            </div>
+            <HeaderPoolChart
+              className={isNonHubTab ? "max-[899px]:hidden" : "max-[639px]:hidden"}
+              coldBootDefaults={isDemoRoundActive ? false : coldBootDefaults}
+              hideMuteButton
+              hydrated={hydrated}
+              isPageVisible={isPageVisible}
+              linePath={linePath}
+              liveStateReady={isDemoRoundActive ? true : liveStateReady}
+              muted={muted}
+              onToggleMute={onToggleMute}
+              realTotalStaked={realTotalStaked}
+              reducedMotion={reducedMotion}
+              rolloverAmount={isDemoRoundActive ? 0 : rolloverAmount}
+              visualEpoch={isDemoRoundActive ? `demo-${demoRound!.round}` : visualEpoch}
+            />
           </div>
-        )}
+        </div>
 
-        {showWinsTicker && (
-          <div className="border-t border-white/6 min-h-[1.9rem] flex-1 flex items-center">
-            <WinsTicker wins={recentWins} reducedMotion={reducedMotion} />
-          </div>
-        )}
-      </div>
-
-      <HeaderPoolChart
-        coldBootDefaults={coldBootDefaults}
-        hydrated={hydrated}
-        linePath={linePath}
-        liveStateReady={liveStateReady}
-        muted={muted}
-        onToggleMute={onToggleMute}
-        realTotalStaked={realTotalStaked}
-        rolloverAmount={rolloverAmount}
-      />
-
-      <HeaderWalletCard
-        authenticated={authenticated}
-        loginState={privyLogin.uiState}
-        embeddedWalletAddress={embeddedWalletAddress}
-        embeddedWalletSyncing={embeddedWalletSyncing}
-        embeddedAddressCopied={embeddedAddressCopied}
-        onCopyEmbeddedAddress={handleCopyEmbeddedAddress}
-        onLogin={privyLogin.requestLogin}
-        onLogout={() => { void logout(); }}
-        onOpenWalletSettings={onOpenWalletSettings}
-        privyEthBalance={privyEthBalance}
-        privyEthBalanceStatus={privyEthBalanceStatus}
-        privyTokenBalance={privyTokenBalance}
-        privyTokenBalanceStatus={privyTokenBalanceStatus}
-      />
-    </header>
+        <HeaderWalletCard
+          authenticated={authenticated}
+          loginState={privyLogin.uiState}
+          embeddedWalletAddress={embeddedWalletAddress}
+          embeddedWalletSyncing={embeddedWalletSyncing}
+          embeddedAddressCopied={embeddedAddressCopied}
+          onCopyEmbeddedAddress={handleCopyEmbeddedAddress}
+          onLogin={privyLogin.requestLogin}
+          onLogout={handleLogout}
+          onOpenWalletSettings={onOpenWalletSettings}
+          privyEthBalance={privyEthBalance}
+          privyEthBalanceStatus={privyEthBalanceStatus}
+          privyTokenBalance={privyTokenBalance}
+          privyTokenBalanceStatus={privyTokenBalanceStatus}
+          muted={muted}
+          onToggleMute={onToggleMute}
+        />
+      </header>
     </>
   );
 });
 
-function PickaxeIcon({ className = "" }: { className?: string }) {
+const CrystalFuseTimerBar = React.memo(function CrystalFuseTimerBar({
+  remaining,
+  total,
+  isSealing,
+  reducedMotion,
+  isPageVisible = true,
+  title,
+}: {
+  remaining: number;
+  total: number | null;
+  isSealing: boolean;
+  reducedMotion: boolean;
+  isPageVisible?: boolean;
+  title?: string;
+}) {
+  const safeTotal = total !== null && total > 0 ? total : Math.max(10, remaining);
+  const ratio = isSealing ? 0 : Math.min(1, Math.max(0, remaining / safeTotal));
+  const isUrgent = !isSealing && ratio > 0 && ratio <= 0.28;
+  const isActive = ratio > 0;
+
+  const [seamTop, seamBot] = interpolateTimerSeam(ratio);
+  const clipPath = !isActive
+    ? `polygon(${TIMER_BAR_LEFT_EDGE[0]}% 0%, ${TIMER_BAR_LEFT_EDGE[0]}% 0%, ${TIMER_BAR_LEFT_EDGE[1]}% 100%, ${TIMER_BAR_LEFT_EDGE[1]}% 100%)`
+    : ratio >= 1
+      ? "polygon(0% 0%, 100% 0%, 100% 100%, 0% 100%)"
+      : `polygon(0% 0%, ${seamTop}% 0%, ${seamBot}% 100%, 0% 100%)`;
+
+  const activeSpriteSrc = isUrgent ? UI_ASSETS.header.timerBarUrgent : UI_ASSETS.header.timerBarLit;
+  const edgeXTop = Number((seamTop + (seamBot - seamTop) * 0.18).toFixed(2));
+  const edgeXBot = Number((seamTop + (seamBot - seamTop) * 0.82).toFixed(2));
+  const leftInnerTop = Number(
+    (TIMER_BAR_LEFT_EDGE[0] + (TIMER_BAR_LEFT_EDGE[1] - TIMER_BAR_LEFT_EDGE[0]) * 0.18).toFixed(2),
+  );
+  const leftInnerBot = Number(
+    (TIMER_BAR_LEFT_EDGE[0] + (TIMER_BAR_LEFT_EDGE[1] - TIMER_BAR_LEFT_EDGE[0]) * 0.82).toFixed(2),
+  );
+  const rightInnerTop =
+    ratio >= 1
+      ? Number(
+          (TIMER_BAR_RIGHT_EDGE[0] + (TIMER_BAR_RIGHT_EDGE[1] - TIMER_BAR_RIGHT_EDGE[0]) * 0.18).toFixed(2),
+        )
+      : edgeXTop;
+  const rightInnerBot =
+    ratio >= 1
+      ? Number(
+          (TIMER_BAR_RIGHT_EDGE[0] + (TIMER_BAR_RIGHT_EDGE[1] - TIMER_BAR_RIGHT_EDGE[0]) * 0.82).toFixed(2),
+        )
+      : edgeXBot;
+  const shimmerClipPath = `polygon(${leftInnerTop}% 20%, ${rightInnerTop}% 20%, ${rightInnerBot}% 80%, ${leftInnerBot}% 80%)`;
+  const seamSlantDx = Number((edgeXBot - edgeXTop).toFixed(2));
+
   return (
-    <svg
-      xmlns="http://www.w3.org/2000/svg"
-      viewBox="-56.32 -56.32 624.64 624.64"
-      className={className}
-      transform="scale(-1,1)"
+    <div
+      className="relative flex min-w-0 flex-1 items-center pl-0.5 pr-1"
+      aria-hidden="true"
+      title={title}
     >
-      <path fill="#7E68A8" d="M355.621,157.335c66.788,66.788,112.393,144.29,134.835,220.392 c23.099-96.551-3.012-202.476-78.357-277.82C336.423,24.23,229.894-1.79,133,21.846C209.817,44.05,288.182,89.894,355.621,157.335z" />
-      <path fill="#7E68A8" d="M412.099,99.907c9.605,9.605,18.406,19.709,26.41,30.227l39.877-39.877L421.75,33.62l-39.874,39.876 C392.39,81.5,402.494,90.301,412.099,99.907z" />
-      <path fill="#7E68A8" d="M355.621,157.335c-9.718-9.718-19.667-18.971-29.801-27.785l-36.96,36.96l56.637,56.637 l37.024-37.024C373.973,176.339,365.013,166.727,355.621,157.335z" />
-      <polygon fill="#7E68A8" points="298.194,175.844 13.429,460.608 51.399,498.576 184.762,365.212 241.241,308.734 336.163,213.812" />
-      <path fill="#000000" d="M501.147,227.339c-9.342-34.313-24.652-66.75-45.043-95.814l31.774-31.774c5.242-5.242,5.242-13.742,0-18.985 l-56.635-56.635c-5.243-5.241-13.741-5.241-18.985,0l-31.774,31.774c-29.252-20.524-61.916-35.9-96.479-45.226 C233.736-2.892,180.421-3.541,129.818,8.806c-5.909,1.44-10.111,6.677-10.238,12.758c-0.129,6.082,3.85,11.491,9.693,13.178 c62.217,17.983,122.508,50.694,176.773,95.597l-26.677,26.679c-5.188,5.188-5.234,13.564-0.15,18.819L3.937,451.116 c-2.517,2.518-3.932,5.932-3.932,9.492s1.415,6.974,3.932,9.492l37.97,37.968c2.622,2.62,6.057,3.932,9.492,3.932 s6.872-1.312,9.492-3.932l133.365-133.365c5.242-5.242,5.242-13.742,0-18.985c-5.242-5.241-13.742-5.241-18.985,0L51.399,479.59 l-18.985-18.985l265.78-265.779l18.984,18.984l-85.428,85.43c-5.242,5.242-5.242,13.742,0,18.985c5.242,5.241,13.743,5.241,18.984,0 l85.438-85.438c2.6,2.514,5.96,3.78,9.326,3.78c3.437,0,6.87-1.312,9.492-3.932l26.765-26.765 c44.798,53.886,77.59,113.805,95.827,175.651c1.687,5.721,6.938,9.628,12.872,9.628c0.118,0,0.235-0.001,0.353-0.004 c6.078-0.158,11.292-4.383,12.707-10.296C515.576,330.423,514.758,277.339,501.147,227.339z M401.96,72.394l19.79-19.788 l37.651,37.651l-19.79,19.79c-0.259-0.307-0.526-0.607-0.785-0.913c-0.709-0.836-1.428-1.665-2.146-2.494 c-0.811-0.934-1.623-1.865-2.445-2.791c-0.949-1.069-1.904-2.134-2.867-3.191c-0.47-0.514-0.944-1.026-1.416-1.537 c-0.958-1.036-1.924-2.066-2.897-3.089c-0.424-0.446-0.846-0.893-1.273-1.336c-1.384-1.439-2.777-2.869-4.191-4.282 c-1.42-1.42-2.858-2.822-4.304-4.212c-0.43-0.413-0.863-0.822-1.295-1.232c-1.039-0.987-2.083-1.968-3.136-2.94 c-0.506-0.468-1.011-0.936-1.52-1.4c-1.039-0.948-2.086-1.886-3.137-2.819c-0.953-0.847-1.913-1.686-2.877-2.521 c-0.823-0.713-1.644-1.427-2.475-2.13C402.552,72.906,402.259,72.645,401.96,72.394z M364.058,185.6l-18.561,18.561l-37.651-37.651 l18.518-18.518c3.198,2.905,6.358,5.847,9.479,8.813c0.64,0.609,1.278,1.223,1.917,1.836c1.027,0.984,2.053,1.969,3.069,2.959 c1.775,1.73,3.544,3.469,5.302,5.227c1.724,1.724,3.43,3.461,5.127,5.2c0.871,0.894,1.738,1.795,2.606,2.698 c0.673,0.698,1.342,1.397,2.01,2.098C358.622,179.712,361.355,182.639,364.058,185.6z M484.921,322.688 c-25.42-59.845-63.615-116.792-112.384-167.279c-0.283-0.293-0.565-0.585-0.848-0.877c-2.173-2.242-4.36-4.474-6.575-6.689 c-2.326-2.326-4.672-4.621-7.026-6.901c-0.232-0.224-0.463-0.448-0.697-0.673C306.308,90.956,248.686,52.502,188.135,27.127 c66.634-3.757,131.942,16.168,185.306,56.794c0.103,0.085,0.197,0.177,0.303,0.258c4.866,3.704,9.63,7.598,14.278,11.639 c0.405,0.353,0.811,0.709,1.215,1.065c1.836,1.615,3.647,3.258,5.442,4.92c0.507,0.47,1.019,0.933,1.522,1.407 c2.167,2.035,4.309,4.096,6.406,6.194c2.091,2.091,4.147,4.227,6.178,6.39c0.478,0.509,0.946,1.024,1.42,1.536 c1.655,1.788,3.292,3.592,4.901,5.423c0.36,0.408,0.72,0.818,1.077,1.227c4.042,4.65,7.939,9.418,11.647,14.29 c0.064,0.085,0.14,0.158,0.205,0.242C468.411,191.536,488.37,256.43,484.921,322.688z" />
-      <path fill="#000000" d="M225.395,331.839c-0.336-0.819-0.752-1.596-1.235-2.321c-0.483-0.74-1.047-1.424-1.665-2.042s-1.302-1.181-2.04-1.665 c-0.725-0.482-1.503-0.899-2.322-1.235c-0.805-0.336-1.651-0.589-2.51-0.764c-1.732-0.35-3.517-0.35-5.249,0 c-0.846,0.175-1.691,0.428-2.51,0.764c-0.805,0.336-1.584,0.753-2.309,1.235c-0.738,0.483-1.423,1.047-2.04,1.665 c-0.631,0.618-1.181,1.302-1.678,2.042c-0.483,0.725-0.899,1.502-1.235,2.321c-0.336,0.805-0.591,1.651-0.765,2.51 c-0.175,0.859-0.255,1.745-0.255,2.618c0,0.871,0.081,1.759,0.255,2.631c0.175,0.859,0.43,1.705,0.765,2.51 c0.336,0.805,0.752,1.584,1.235,2.321c0.497,0.725,1.047,1.41,1.678,2.042c0.618,0.617,1.302,1.181,2.04,1.663 c0.725,0.483,1.503,0.901,2.309,1.236c0.819,0.336,1.665,0.589,2.51,0.764c0.873,0.175,1.759,0.268,2.631,0.268 c0.873,0,1.759-0.094,2.618-0.268s1.705-0.428,2.51-0.764c0.819-0.336,1.597-0.753,2.322-1.236c0.738-0.482,1.423-1.046,2.04-1.663 c0.618-0.632,1.181-1.316,1.665-2.042c0.483-0.738,0.899-1.517,1.235-2.321c0.336-0.807,0.591-1.651,0.765-2.51 c0.175-0.873,0.268-1.745,0.268-2.631c0-0.873-0.094-1.76-0.268-2.618C225.986,333.491,225.731,332.644,225.395,331.839z" />
+      <div
+        className={`relative aspect-[640/104] w-full max-w-[23.5rem] max-h-[2.55rem] select-none overflow-visible transition-[filter] duration-500 ${
+          isSealing
+            ? "drop-shadow-[0_0_10px_rgba(251,191,36,0.52)]"
+            : "drop-shadow-[0_4px_7px_rgba(0,0,0,0.82)]"
+        }`}
+      >
+        {/* Base hand-painted antique gold frame + recessed dark obsidian channel */}
+        <RasterLayer
+          src={UI_ASSETS.header.timerBarEmpty}
+          fit="fill"
+          className={isSealing && !reducedMotion ? "animate-pulse" : undefined}
+        />
+
+        {/* Pixel-identical hand-painted lit crystal fill clipped along the exact slanted frontier (drains cleanly to 0) */}
+        <div
+          className={`pointer-events-none absolute inset-0 origin-left overflow-hidden ${
+            !reducedMotion ? "transition-[transform,opacity] duration-700 ease-linear" : ""
+          } ${isActive ? "opacity-100" : "opacity-0"}`}
+          style={{
+            clipPath: isActive
+              ? "polygon(0% 0%, 100% 0%, 100% 100%, 0% 100%)"
+              : clipPath,
+            transform: `scaleX(${isActive ? Math.max(0.03, ratio) : 0})`,
+          }}
+        >
+          <RasterLayer src={activeSpriteSrc} fit="fill" />
+        </div>
+
+        {/* Living diagonal crystal specular sweep strictly masked inside the slanted crystal parallelogram */}
+        {!reducedMotion && isPageVisible && isActive && !isSealing && (
+          <div
+            className="pointer-events-none absolute inset-0 z-10 overflow-hidden"
+            style={{ clipPath: shimmerClipPath }}
+          >
+            <m.div
+              className="pointer-events-none absolute inset-y-[18%] -left-1/3 w-1/3"
+              style={{
+                background: isUrgent
+                  ? "linear-gradient(108deg, transparent 0%, rgba(255,247,196,0.34) 48%, rgba(255,255,255,0.48) 52%, transparent 100%)"
+                  : "linear-gradient(108deg, transparent 0%, rgba(207,250,254,0.28) 48%, rgba(255,255,255,0.44) 52%, transparent 100%)",
+              }}
+              animate={{ x: ["-10%", "420%"] }}
+              transition={{
+                duration: 1.55,
+                repeat: Infinity,
+                repeatDelay: 2.1,
+                ease: [0.22, 1, 0.36, 1],
+              }}
+            />
+          </div>
+        )}
+
+        {/* Exact angle-matched subtle inner energy gleam strictly inside the crystal channel (GPU transform-only) */}
+        {!isSealing && ratio > 0.02 && ratio < 0.99 && (
+          <m.div
+            initial={false}
+            animate={{ x: `${edgeXTop}%` }}
+            transition={reducedMotion ? { duration: 0 } : { duration: 0.7, ease: "linear" }}
+            className="pointer-events-none absolute inset-0 z-20 will-change-transform"
+          >
+            <svg
+              viewBox="0 0 100 100"
+              preserveAspectRatio="none"
+              className="h-full w-full overflow-visible"
+            >
+              <line
+                x1={0}
+                x2={seamSlantDx}
+                y1="18"
+                y2="82"
+                stroke={isUrgent ? "#fbbf24" : "#38e8ff"}
+                strokeWidth="4.5"
+                strokeOpacity="0.34"
+                strokeLinecap="round"
+                vectorEffect="non-scaling-stroke"
+              />
+              <line
+                x1={0}
+                x2={seamSlantDx}
+                y1="18"
+                y2="82"
+                stroke={isUrgent ? "#fef3c7" : "#d6fcff"}
+                strokeWidth="1.25"
+                strokeOpacity="0.72"
+                strokeLinecap="round"
+                vectorEffect="non-scaling-stroke"
+              />
+            </svg>
+          </m.div>
+        )}
+      </div>
+    </div>
+  );
+});
+
+type StatusMedallionKind = "mining" | "sealing" | "keeper";
+type StatusMedallionTone = "emerald" | "amber" | "danger" | "muted";
+
+function RoundStatusMedallion({
+  kind,
+  tone,
+  animate,
+}: {
+  kind: StatusMedallionKind;
+  tone: StatusMedallionTone;
+  animate: boolean;
+}) {
+  const spriteSrc =
+    kind === "mining"
+      ? STATUS_MINING_SRC
+      : kind === "sealing"
+        ? STATUS_SEALING_SRC
+        : STATUS_KEEPER_SRC;
+
+  const ringClass =
+    tone === "danger"
+      ? "border-red-400/55 bg-[#2a1518]/85 shadow-[0_0_10px_rgba(248,113,113,0.38)]"
+      : tone === "amber"
+        ? "border-amber-300/55 bg-[#261e13]/85 shadow-[0_0_10px_rgba(251,191,36,0.36)]"
+        : tone === "muted"
+          ? "border-[#454a54]/60 bg-[#1b1d21]/90"
+          : "border-emerald-400/50 bg-[#14231e]/85 shadow-[0_0_10px_rgba(52,211,153,0.38)]";
+
+  const orbitAccentClass =
+    tone === "danger"
+      ? "border-t-red-300/80 border-r-amber-300/40"
+      : tone === "amber"
+        ? "border-t-amber-200/85 border-r-amber-400/45"
+        : tone === "muted"
+          ? "border-t-[#9ca3af]/45 border-r-transparent"
+          : "border-t-emerald-300/85 border-r-cyan-300/50";
+
+  const iconFallback = (
+    <StatusMedallionVectorFallback kind={kind} tone={tone} />
+  );
+
+  if (!animate) {
+    return (
+      <div
+        aria-hidden="true"
+        className={`relative flex h-7 w-7 sm:h-7.5 sm:w-7.5 shrink-0 items-center justify-center rounded-full border ${ringClass}`}
+      >
+        <RasterIcon
+          src={spriteSrc}
+          alt=""
+          className="h-6 w-6 sm:h-6.5 sm:w-6.5 object-contain drop-shadow-[0_2px_4px_rgba(0,0,0,0.7)]"
+          fallback={iconFallback}
+        />
+      </div>
+    );
+  }
+
+  return (
+    <m.div
+      aria-hidden="true"
+      animate={
+        kind === "sealing"
+          ? { scale: [1, 1.06, 1] }
+          : kind === "mining"
+            ? { scale: [1, 1.04, 1] }
+            : { scale: [1, 1.03, 1] }
+      }
+      transition={{
+        duration: kind === "sealing" ? 1.5 : 2.3,
+        repeat: Infinity,
+        ease: "easeInOut",
+      }}
+      className={`relative flex h-7 w-7 sm:h-7.5 sm:w-7.5 shrink-0 items-center justify-center rounded-full border ${ringClass}`}
+    >
+      <m.span
+        aria-hidden="true"
+        animate={{ rotate: 360 }}
+        transition={{
+          duration: kind === "sealing" ? 3.2 : 6.5,
+          repeat: Infinity,
+          ease: "linear",
+        }}
+        className={`pointer-events-none absolute -inset-0.5 rounded-full border border-transparent ${orbitAccentClass}`}
+      />
+      <RasterIcon
+        src={spriteSrc}
+        alt=""
+        className="relative z-10 h-6 w-6 sm:h-6.5 sm:w-6.5 object-contain drop-shadow-[0_2px_4px_rgba(0,0,0,0.7)]"
+        fallback={iconFallback}
+      />
+    </m.div>
+  );
+}
+
+function StatusMedallionVectorFallback({
+  kind,
+  tone,
+}: {
+  kind: StatusMedallionKind;
+  tone: StatusMedallionTone;
+}) {
+  const colorClass =
+    tone === "danger"
+      ? "text-red-300"
+      : tone === "amber"
+        ? "text-amber-300"
+        : tone === "muted"
+          ? "text-[#cbbda9]"
+          : "text-emerald-300";
+
+  if (kind === "sealing") {
+    return (
+      <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" className={`h-4 w-4 ${colorClass}`}>
+        <path d="M7 4h10M7 20h10M8 4c0 4 4 5.5 4 8s-4 4-4 8M16 4c0 4-4 5.5-4 8s4 4 4 8" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" />
+        <circle cx="12" cy="12" r="1.5" fill="currentColor" className="text-amber-300" />
+      </svg>
+    );
+  }
+
+  if (kind === "keeper") {
+    return (
+      <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" className={`h-4 w-4 ${colorClass}`}>
+        <circle cx="12" cy="12" r="7.5" stroke="currentColor" strokeWidth="1.8" />
+        <path d="M12 8v4.5l3 1.8" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" />
+      </svg>
+    );
+  }
+
+  return (
+    <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" className={`h-4 w-4 ${colorClass}`}>
+      <path d="M5 19L15.5 8.5M9 4.5a10.5 10.5 0 0110.5 10.5" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" />
+      <path d="M12 4.5L19.5 12" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" className="text-amber-300" />
+      <path d="M16.5 17.5L19 15l2.5 2.5L19 20l-2.5-2.5z" fill="currentColor" className="text-cyan-300" />
     </svg>
   );
 }

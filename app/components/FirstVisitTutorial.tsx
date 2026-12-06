@@ -1,24 +1,33 @@
 "use client";
 
 import React, { useCallback, useEffect, useId, useMemo, useState } from "react";
+import { createPortal } from "react-dom";
 import type { TabId } from "../lib/types";
+import { DEMO_REOPEN_TUTORIAL_EVENT, useDemoMode } from "../hooks/useDemoMode";
 import { useDialogFocusTrap } from "../hooks/useDialogFocusTrap";
 import { UiButton } from "./ui/UiButton";
 import { UiPanel } from "./ui/UiPanel";
+import { uiTokens } from "./ui/tokens";
 
 export const FIRST_VISIT_TUTORIAL_KEY = "lore:first-visit-tutorial:v1";
+let tutorialDismissedInMemory = false;
 
 export function readTutorialDismissed(): boolean {
+  if (tutorialDismissedInMemory) return true;
   if (typeof window === "undefined") return false;
-  const dismissed = window.localStorage.getItem(FIRST_VISIT_TUTORIAL_KEY);
-  if (dismissed === null) return false;
-  if (dismissed === "1") return true;
-  if (dismissed === "true") {
-    window.localStorage.setItem(FIRST_VISIT_TUTORIAL_KEY, "1");
-    return true;
+  try {
+    const dismissed = window.localStorage.getItem(FIRST_VISIT_TUTORIAL_KEY);
+    if (dismissed === null) return false;
+    if (dismissed === "1") return true;
+    if (dismissed === "true") {
+      window.localStorage.setItem(FIRST_VISIT_TUTORIAL_KEY, "1");
+      return true;
+    }
+    window.localStorage.removeItem(FIRST_VISIT_TUTORIAL_KEY);
+    return false;
+  } catch {
+    return tutorialDismissedInMemory;
   }
-  window.localStorage.removeItem(FIRST_VISIT_TUTORIAL_KEY);
-  return false;
 }
 
 export type TutorialStep = {
@@ -68,6 +77,7 @@ export const TUTORIAL_STEPS: TutorialStep[] = [
 interface FirstVisitTutorialProps {
   activeTab: TabId;
   onTabChange: (tab: TabId) => void;
+  onTryDemo?: () => void;
   initialVisible?: boolean;
   initialStepIndex?: number;
 }
@@ -75,6 +85,7 @@ interface FirstVisitTutorialProps {
 export function FirstVisitTutorial({
   activeTab,
   onTabChange,
+  onTryDemo,
   initialVisible = false,
   initialStepIndex = 0,
 }: FirstVisitTutorialProps) {
@@ -82,6 +93,7 @@ export function FirstVisitTutorial({
   const [stepIndex, setStepIndex] = useState(() =>
     Math.min(Math.max(0, initialStepIndex), TUTORIAL_STEPS.length - 1),
   );
+  const { demoState, setDemoEnabled } = useDemoMode();
   const titleId = useId();
   const stepTitleId = useId();
   const descriptionId = useId();
@@ -96,33 +108,32 @@ export function FirstVisitTutorial({
         setVisible(false);
         return;
       }
-      if (!readTutorialDismissed()) {
+      if (typeof document !== "undefined" && document.documentElement.dataset.backupGateOpen === "true") {
+        setVisible(false);
+        return;
+      }
+      if (activeTab === "hub" && !readTutorialDismissed()) {
         setVisible(true);
       }
     } catch {
-      setVisible(true);
+      if (activeTab === "hub" && !tutorialDismissedInMemory) {
+        setVisible(true);
+      }
     }
-  }, []);
+  }, [activeTab]);
 
   useEffect(() => {
     const handleReopen = () => {
       setStepIndex(0);
       setVisible(true);
     };
-    window.addEventListener("lore:open-tutorial", handleReopen);
-    return () => window.removeEventListener("lore:open-tutorial", handleReopen);
+    window.addEventListener(DEMO_REOPEN_TUTORIAL_EVENT, handleReopen);
+    return () => window.removeEventListener(DEMO_REOPEN_TUTORIAL_EVENT, handleReopen);
   }, []);
 
   const currentStep = TUTORIAL_STEPS[stepIndex];
   const isFirstStep = stepIndex === 0;
   const isLastStep = stepIndex === TUTORIAL_STEPS.length - 1;
-
-  useEffect(() => {
-    if (!visible) return;
-    if (!currentStep?.tab) return;
-    if (activeTab === currentStep.tab) return;
-    onTabChange(currentStep.tab);
-  }, [activeTab, currentStep, onTabChange, visible]);
 
   useEffect(() => {
     if (!visible) return;
@@ -138,6 +149,7 @@ export function FirstVisitTutorial({
   );
 
   const dismiss = useCallback(() => {
+    tutorialDismissedInMemory = true;
     setVisible(false);
     try {
       window.localStorage.setItem(FIRST_VISIT_TUTORIAL_KEY, "1");
@@ -145,118 +157,151 @@ export function FirstVisitTutorial({
       // ignore private mode / quota errors
     }
   }, []);
+
+  const handleTryDemo = useCallback(() => {
+    if (onTryDemo) {
+      onTryDemo();
+    } else {
+      setDemoEnabled(true);
+    }
+    if (activeTab !== "hub") {
+      onTabChange("hub");
+    }
+    dismiss();
+  }, [activeTab, dismiss, onTabChange, onTryDemo, setDemoEnabled]);
+
   const dialogRef = useDialogFocusTrap<HTMLDivElement>(visible, dismiss);
 
   if (!visible) return null;
 
-  return (
-    <div
-      ref={dialogRef}
-      className="fixed inset-0 z-[260] flex items-end justify-center bg-black/70 px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-[max(0.75rem,env(safe-area-inset-top))] backdrop-blur-sm md:items-center md:p-6"
-    >
-      <UiPanel
-        tone="default"
-        padding="md"
-        className="flex max-h-[calc(100dvh-1.5rem)] w-full max-w-2xl flex-col overflow-hidden border-violet-400/20 bg-[#090914]/96 shadow-[0_24px_80px_rgba(2,6,23,0.6)] md:max-h-[min(42rem,calc(100dvh-3rem))]"
+  const modalNode = (
+    <div className="fixed inset-0 z-[260] flex items-end justify-center px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-[max(0.75rem,env(safe-area-inset-top))] md:items-center md:p-6">
+      <div
+        className="absolute inset-0 bg-[#09070d]/78 backdrop-blur-sm"
+        onClick={dismiss}
+        aria-hidden="true"
+      />
+      <div
+        ref={dialogRef}
         role="dialog"
         tabIndex={-1}
         aria-modal="true"
         aria-labelledby={titleId}
         aria-describedby={`${stepTitleId} ${descriptionId}`}
+        className={`relative z-10 flex max-h-[calc(100dvh-1.5rem)] w-full max-w-3xl flex-col overflow-hidden md:max-h-[min(42rem,calc(100dvh-3rem))] ${uiTokens.radius.md}`}
       >
-        <h2 id={titleId} className="sr-only">First visit tutorial</h2>
-        <div className="mb-4 flex shrink-0 items-start justify-between gap-4">
-          <div className="min-w-0">
-            <div className="mb-1 text-[10px] font-bold uppercase tracking-[0.24em] text-violet-300/80">
-              {currentStep.eyebrow}
-            </div>
-            <h3 id={stepTitleId} className="text-xl font-black text-white md:text-2xl">{currentStep.title}</h3>
-            <p id={descriptionId} className="mt-2 max-w-xl text-sm leading-relaxed text-slate-300 md:text-[15px]">
-              {currentStep.body}
-            </p>
-          </div>
-
-          <UiButton variant="ghost" size="xs" uppercase onClick={dismiss} className="min-h-11 shrink-0">
-            Skip
-          </UiButton>
-        </div>
-
-        <div className="mb-4 shrink-0">
-          <div className="mb-2 flex items-center justify-between text-[10px] font-bold uppercase tracking-[0.22em] text-slate-400">
-            <span>Step {stepIndex + 1} / {TUTORIAL_STEPS.length}</span>
-            <span>{activeTab}</span>
-          </div>
-          <div
-            role="progressbar"
-            aria-label="Tutorial progress"
-            aria-valuemin={1}
-            aria-valuemax={TUTORIAL_STEPS.length}
-            aria-valuenow={stepIndex + 1}
-            className="h-2 overflow-hidden rounded-full bg-white/6"
-          >
-            <div
-              className="h-full rounded-full bg-linear-to-r from-violet-500 via-fuchsia-500 to-sky-400 transition-[width] duration-300"
-              style={{ width: `${progressPct}%` }}
-            />
-          </div>
-        </div>
-
-        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain pr-1">
-          <div className="grid gap-3 md:grid-cols-2">
-            {currentStep.bullets.map((bullet) => (
-              <div
-                key={bullet}
-                className="rounded-2xl border border-white/6 bg-white/2 px-3 py-3 text-sm leading-relaxed text-slate-300"
-              >
-                {bullet}
+        <UiPanel
+          tone="default"
+          padding="md"
+          className="flex min-h-0 flex-1 flex-col overflow-hidden border-[#8c6b4d]/45 bg-linear-to-b from-[#221b24] to-[#17131c] shadow-[inset_0_1px_0_rgba(255,232,198,0.12),0_24px_80px_rgba(4,2,6,0.82)]"
+        >
+          <h2 id={titleId} className="sr-only">First visit tutorial</h2>
+          <div className="mb-4 flex shrink-0 items-start justify-between gap-4">
+            <div className="min-w-0">
+              <div className="mb-1.5 inline-flex items-center rounded-md border border-[#8c6b4d]/42 bg-[#2a2026] px-2.5 py-0.5 text-xs font-semibold text-amber-200">
+                {currentStep.eyebrow}
               </div>
-            ))}
-          </div>
-        </div>
+              <h3 id={stepTitleId} className="lore-display text-xl font-bold tracking-[-0.01em] text-[#f3ece1] md:text-2xl">
+                {currentStep.title}
+              </h3>
+              <p id={descriptionId} className="mt-2 max-w-[65ch] text-sm leading-relaxed text-[#dfd4c3] md:text-[15px]">
+                {currentStep.body}
+              </p>
+            </div>
 
-        <div className="mt-5 flex shrink-0 items-center justify-between gap-3">
-          <UiButton
-            variant="ghost"
-            size="sm"
-            uppercase
-            onClick={() => setStepIndex((current) => Math.max(0, current - 1))}
-            disabled={isFirstStep}
-            className="min-h-11"
-          >
-            Back
-          </UiButton>
-
-          <div className="flex items-center gap-2">
-            {currentStep.tab && activeTab !== currentStep.tab && (
-              <UiButton
-                variant="secondary"
-                size="sm"
-                uppercase
-                onClick={() => onTabChange(currentStep.tab as TabId)}
-                className="min-h-11"
-              >
-                Open {currentStep.tab}
-              </UiButton>
-            )}
-
-            <UiButton
-              variant={isLastStep ? "success" : "primary"}
-              size="sm"
-              uppercase
-              className="min-h-11"
-              onClick={() => {
-                if (isLastStep) {
-                  dismiss();
-                  return;
-                }
-                setStepIndex((current) => Math.min(TUTORIAL_STEPS.length - 1, current + 1));
-              }}
-            >
-              {isLastStep ? "Finish" : "Next"}
+            <UiButton variant="ghost" size="sm" onClick={dismiss} className="min-h-11 min-w-11 shrink-0 px-3.5">
+              Skip
             </UiButton>
           </div>
-        </div>
-      </UiPanel>
+
+          <div className="mb-4 shrink-0">
+            <div className="lore-nums mb-2 flex items-center justify-between text-xs font-semibold text-[#cbbda9]">
+              <span>Step {stepIndex + 1} / {TUTORIAL_STEPS.length}</span>
+            </div>
+            <div
+              role="progressbar"
+              aria-label="Tutorial progress"
+              aria-valuemin={1}
+              aria-valuemax={TUTORIAL_STEPS.length}
+              aria-valuenow={stepIndex + 1}
+              className="h-2 overflow-hidden rounded-full border border-[#8c6b4d]/32 bg-[#141018]"
+            >
+              <div
+                className="h-full w-full origin-left rounded-full bg-linear-to-r from-[#9c7348] via-amber-400 to-amber-200 transition-transform duration-300 ease-out"
+                style={{ transform: `scaleX(${Math.max(0, Math.min(1, progressPct / 100))})` }}
+              />
+            </div>
+          </div>
+
+          <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain pr-1">
+            <div className="grid gap-3 md:grid-cols-3">
+              {currentStep.bullets.map((bullet) => (
+                <div
+                  key={bullet}
+                  className="rounded-xl border border-[#8c6b4d]/38 bg-[#18141d]/95 px-3.5 py-3 text-sm leading-relaxed text-[#dfd4c3] shadow-[inset_0_1px_0_rgba(255,232,198,0.06)]"
+                >
+                  {bullet}
+                </div>
+              ))}
+            </div>
+          </div>
+
+          <div className="mt-5 flex shrink-0 flex-wrap items-center justify-between gap-2.5 border-t border-[#8c6b4d]/24 pt-4">
+            <UiButton
+              variant="ghost"
+              size="sm"
+              onClick={() => setStepIndex((current) => Math.max(0, current - 1))}
+              disabled={isFirstStep}
+              className="min-h-11 min-w-11 px-3.5"
+            >
+              Back
+            </UiButton>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <UiButton
+                variant="warning"
+                size="sm"
+                data-testid="tutorial-try-demo"
+                onClick={handleTryDemo}
+                className="min-h-11 min-w-11 px-3.5"
+              >
+                {demoState.enabled && !onTryDemo ? "Play Demo" : "Try Demo"}
+              </UiButton>
+
+              {currentStep.tab && activeTab !== currentStep.tab && (
+                <UiButton
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => onTabChange(currentStep.tab as TabId)}
+                  className="min-h-11 min-w-11 px-3.5"
+                >
+                  Open {currentStep.tab}
+                </UiButton>
+              )}
+
+              <UiButton
+                variant={isLastStep ? "success" : "primary"}
+                size="sm"
+                className="min-h-11 min-w-11 px-5"
+                onClick={() => {
+                  if (isLastStep) {
+                    dismiss();
+                    return;
+                  }
+                  setStepIndex((current) => Math.min(TUTORIAL_STEPS.length - 1, current + 1));
+                }}
+              >
+                {isLastStep ? "Finish" : "Next"}
+              </UiButton>
+            </div>
+          </div>
+        </UiPanel>
+      </div>
     </div>
   );
+
+  if (typeof document !== "undefined" && typeof HTMLElement !== "undefined" && document.body instanceof HTMLElement) {
+    return createPortal(modalNode, document.body);
+  }
+  return modalNode;
 }

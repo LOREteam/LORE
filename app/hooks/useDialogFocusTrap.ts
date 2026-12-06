@@ -13,6 +13,7 @@ export const DIALOG_FOCUSABLE_SELECTOR = [
 
 let activeDialogScrollLocks = 0;
 let previousBodyOverflow: string | null = null;
+const activeTrapStackByDocument = new WeakMap<object, symbol[]>();
 
 function lockBodyScroll(documentRef: Document) {
   if (activeDialogScrollLocks === 0) {
@@ -72,6 +73,10 @@ export function activateDialogFocusTrap({
   getComputedStyleForElement = (element) => window.getComputedStyle(element),
 }: DialogFocusTrapRuntimeOptions) {
   lockBodyScroll(documentRef);
+  const trapToken = Symbol("dialog-focus-trap");
+  const trapStack = activeTrapStackByDocument.get(documentRef) ?? [];
+  trapStack.push(trapToken);
+  activeTrapStackByDocument.set(documentRef, trapStack);
   const focusable = () =>
     Array.from(container?.querySelectorAll<HTMLElement>(DIALOG_FOCUSABLE_SELECTOR) ?? [])
       .filter((element) => isDialogFocusableCandidate(element, getComputedStyleForElement));
@@ -90,9 +95,11 @@ export function activateDialogFocusTrap({
   )?.focus();
 
   const handleKeyDown = (event: KeyboardEvent) => {
+    if (trapStack.at(-1) !== trapToken) return;
     const escapeHandler = getEscapeHandler();
     if (event.key === "Escape" && escapeHandler) {
       event.preventDefault();
+      event.stopPropagation?.();
       escapeHandler();
       return;
     }
@@ -118,6 +125,9 @@ export function activateDialogFocusTrap({
   documentRef.addEventListener("keydown", handleKeyDown);
   return () => {
     documentRef.removeEventListener("keydown", handleKeyDown);
+    const tokenIndex = trapStack.lastIndexOf(trapToken);
+    if (tokenIndex !== -1) trapStack.splice(tokenIndex, 1);
+    if (trapStack.length === 0) activeTrapStackByDocument.delete(documentRef);
     if (
       previousFocus?.isConnected &&
       isRenderedEnabledDialogElement(previousFocus, getComputedStyleForElement)

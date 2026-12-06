@@ -6,8 +6,8 @@ Last updated: 2026-11-28.
 
 - branch: `codex/repo-cleanup`
 - source_artifact_git_sha: `d289dd6ab0535b6edb0539a16cf68b5be1e68cab`
-- target_release: `LineaOreV11` (`V11.1` upgrade + Mainnet deploy/manifest prep + dependency/advisory closure)
-- sepolia_contract: `0x04ea2a646699ca02dfc87bf3aece1900687b0ee0` (block `33890447`, `15623` B runtime)
+- target_release: `LineaOreV11` (`V11.2` configurable block-anchored `epochBlocks` upgrade + Mainnet deploy/manifest prep + dependency/advisory closure)
+- sepolia_contract: `0x5447fbc8db5f9a0ad749acb1562b7458769b40c6` (block `33913826`, `epochBlocks: 10`, `16564` B runtime)
 - mainnet_manifest: `config/lineaV11MainnetDeploymentManifest.json` (`pending-deployment`, chain `59144`, token `0x1789e0043623282d5dcc7f213d703c6d8bafbb04`)
 - excluded_artifacts_count: `31` (retained on disk and ignored via `.gitignore` / `.codexignore`)
 

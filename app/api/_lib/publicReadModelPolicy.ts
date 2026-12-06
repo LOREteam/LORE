@@ -20,7 +20,7 @@ export const PUBLIC_LEADERBOARD_NAME_MAX_LENGTH = 20;
 
 export const RECENT_WINS_RECOVERY_POLICY = Object.freeze({
   logScanChunk: 10_000n,
-  logScanMinChunk: 2_000n,
+  logScanMinChunk: 50n,
   maxBlocks: 100_000n,
   maxRpcCalls: 12,
   maxLogs: 250,
@@ -176,7 +176,7 @@ export function buildPublicRewardClaimStorageIdentity(
 }
 
 export function sortPublicRewardClaimsDesc<T extends PublicRewardClaimIdentityRow>(rows: T[]): T[] {
-  return [...rows].sort((left, right) => {
+  return rows.toSorted((left, right) => {
     const leftBlock = parseStoredBlockNumberOrZero(left.blockNumber);
     const rightBlock = parseStoredBlockNumberOrZero(right.blockNumber);
     if (leftBlock !== rightBlock) return leftBlock > rightBlock ? -1 : 1;

@@ -80,6 +80,7 @@ export async function readEpochHasPool(publicClient: PublicClient | undefined, e
 
 interface UseAutoResolveOptions {
   actualCurrentEpoch: bigint | number | null | undefined;
+  blocksLeft?: number | null;
   currentEpochResolved: boolean | undefined;
   publicClient?: PublicClient;
   refetchEpoch: RefetchFn;
@@ -91,6 +92,7 @@ interface UseAutoResolveOptions {
 
 export function useAutoResolve({
   actualCurrentEpoch,
+  blocksLeft,
   currentEpochResolved,
   publicClient,
   refetchEpoch,
@@ -133,9 +135,12 @@ export function useAutoResolve({
     writeResolveGuard(epochKey);
   }, []);
 
+  const isRoundExpired =
+    blocksLeft !== null && blocksLeft !== undefined ? blocksLeft <= 0 : timeLeft === 0;
+
   useEffect(() => {
     if (!ENABLE_CLIENT_BOOTSTRAP_RESOLVE) return;
-    if (timeLeft !== 0 || !actualCurrentEpoch) return;
+    if (!isRoundExpired || !actualCurrentEpoch) return;
 
     let cancelled = false;
     const epochKey = actualCurrentEpoch.toString();
@@ -163,11 +168,11 @@ export function useAutoResolve({
           autoResolveAttemptedRef.current === epochKey &&
           runNow - autoResolveAttemptTsRef.current < AUTO_RESOLVE_RETRY_AFTER_MS
         ) {
-          await new Promise<void>((resolve) => setTimeout(resolve, BOOTSTRAP_RESOLVE_RETRY_MS));
+          if (!(await waitUnlessCancelled(() => cancelled, BOOTSTRAP_RESOLVE_RETRY_MS))) return;
           continue;
         }
         if (runGuard?.epoch === epochKey && runNow - runGuard.ts < AUTO_RESOLVE_RETRY_AFTER_MS) {
-          await new Promise<void>((resolve) => setTimeout(resolve, BOOTSTRAP_RESOLVE_RETRY_MS));
+          if (!(await waitUnlessCancelled(() => cancelled, BOOTSTRAP_RESOLVE_RETRY_MS))) return;
           continue;
         }
         writeResolveGuard(epochKey);
@@ -326,5 +331,5 @@ export function useAutoResolve({
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [actualCurrentEpoch, markRetryScheduled, publicClient, timeLeft]);
+  }, [actualCurrentEpoch, isRoundExpired, markRetryScheduled, publicClient]);
 }

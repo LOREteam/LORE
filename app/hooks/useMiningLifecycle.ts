@@ -109,8 +109,6 @@ export function useMiningLifecycle({
 
   const handleAutoMineToggle = useCallback(
     async (betStr: string, blocks: number, rounds: number) => {
-      if (!publicClientReady) return;
-
       if (isAutoMining) {
         autoMineRef.current = false;
         autoResumeRequestedRef.current = false;
@@ -119,6 +117,8 @@ export function useMiningLifecycle({
         runtimeController.stopByUser();
         return;
       }
+
+      if (!publicClientReady) return;
 
       const actor = getPreferredActorAddress();
       if (!actor) {
@@ -182,11 +182,33 @@ export function useMiningLifecycle({
     if (!hasPreferredActor || !publicClientReady) return;
 
     const timeoutId = setTimeout(() => {
-      void restoreSavedSession();
+      if (shouldSkipAutoMineRestore(explicitStartsInFlightRef.current, autoMineRef.current)) {
+        return;
+      }
+      const continuation = runtimeController.consumeRetryContinuation(getPreferredActorAddress());
+      if (!continuation) {
+        void restoreSavedSession();
+        return;
+      }
+      autoResumeRequestedRef.current = false;
+      explicitStartsInFlightRef.current += 1;
+      void runAutoMiningRef.current(continuation).finally(() => {
+        explicitStartsInFlightRef.current = Math.max(0, explicitStartsInFlightRef.current - 1);
+      });
     }, 5000);
 
     return () => clearTimeout(timeoutId);
-  }, [autoMinePhase, autoResumeRequestedRef, hasPreferredActor, isAutoMining, publicClientReady, restoreSavedSession]);
+  }, [
+    autoMinePhase,
+    autoMineRef,
+    autoResumeRequestedRef,
+    getPreferredActorAddress,
+    hasPreferredActor,
+    isAutoMining,
+    publicClientReady,
+    restoreSavedSession,
+    runtimeController,
+  ]);
 
   useEffect(() => {
     const onBeforeUnload = () => {

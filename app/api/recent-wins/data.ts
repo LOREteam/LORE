@@ -1,4 +1,4 @@
-import { decodeEventLog, encodeEventTopics, formatUnits } from "viem";
+import { decodeEventLog, formatUnits, getAbiItem } from "viem";
 import { GAME_EVENTS_ABI as EVENTS_ABI } from "../../../config/generated/lineaOreV11Abi";
 import { parseOptionalNonNegativeBigIntEnv } from "../../../config/envParsing";
 import {
@@ -10,7 +10,8 @@ import {
   getMetaBigInt,
   getMetaJson,
   getBetRowsByEpochs,
-  getEpochMap,
+  getEpochMapByIds,
+  getRecentEpochs,
   getRecentRewardClaims,
   setMetaJson,
 } from "../../../server/storage";
@@ -42,6 +43,10 @@ import {
   loadFinalizedRecoveryContext,
   type FinalizedRecoveryContext,
 } from "../_lib/jackpotsService";
+import {
+  isRpcLogRangeLimitError,
+  resolveReducedRpcLogChunk,
+} from "../_lib/rpcLogRange";
 
 const RECENT_WINS_LIMIT = 100;
 const RECENT_WINS_SNAPSHOT_MAX_AGE_MS = 60 * 60 * 1000;
@@ -54,7 +59,10 @@ const RECENT_WINS_RECOVERY_MAX_LOGS = RECENT_WINS_RECOVERY_POLICY.maxLogs;
 const RECENT_WINS_RECOVERY_MAX_TIME_MS = RECENT_WINS_RECOVERY_POLICY.maxTimeMs;
 const RECENT_WINS_RECOVERY_BLOCK_LAG = parseOptionalNonNegativeBigIntEnv(process.env.RECENT_WINS_RECOVERY_BLOCK_LAG, 256n);
 
-const [rewardClaimedSig] = encodeEventTopics({ abi: EVENTS_ABI, eventName: "RewardClaimed" });
+const REWARD_CLAIMED_EVENT = getAbiItem({
+  abi: EVENTS_ABI,
+  name: "RewardClaimed",
+});
 
 export type RecentWinJackpotKind = "daily" | "weekly" | "daily-weekly";
 
@@ -163,10 +171,35 @@ function formatRecentClaimAmount(value: string | undefined): string {
   return formatPublicRecentClaimAmount(value);
 }
 
-function buildRecentResolvedWins(limit = RECENT_WINS_LIMIT): RecentWinRow[] {
-  const epochs = getEpochMap();
+function getOrthogonalAdjacentTiles(winTile: number): number[] {
+  if (!Number.isInteger(winTile) || winTile < 1 || winTile > 25) return [];
+  const idx = winTile - 1;
+  const row = Math.floor(idx / 5);
+  const col = idx % 5;
+  const neighbors: number[] = [];
+  if (row > 0) neighbors.push(winTile - 5);
+  if (row + 1 < 5) neighbors.push(winTile + 5);
+  if (col > 0) neighbors.push(winTile - 1);
+  if (col + 1 < 5) neighbors.push(winTile + 1);
+  return neighbors;
+}
+
+function getAdjacentStakeWeiForBet(row: StoredBetRow, adjacentTiles: number[]): bigint {
+  let sum = 0n;
+  for (const tileId of adjacentTiles) {
+    sum += computeWinningAmountWei(row.tileIds, row.amounts, tileId, row.totalAmount);
+  }
+  return sum;
+}
+
+function buildRecentResolvedWins(limit = RECENT_WINS_LIMIT, storedClaims: StoredClaimRow[] = []): RecentWinRow[] {
+  const epochs = getRecentEpochs(64);
   const recentResolvedEpochs = Object.entries(epochs)
-    .filter(([, row]) => parseRecentWinTileId(row.winningTile) !== null && parseAmountWei(row.rewardPool) > 0n)
+    .filter(
+      ([, row]) =>
+        parseRecentWinTileId(row.winningTile) !== null &&
+        (parseAmountWei(row.rewardPool) > 0n || parseAmountWei(row.nearMissPool) > 0n),
+    )
     .sort((a, b) => {
       const aBlock = parseStoredBlockNumber(a[1].resolvedBlock);
       const bBlock = parseStoredBlockNumber(b[1].resolvedBlock);
@@ -181,11 +214,24 @@ function buildRecentResolvedWins(limit = RECENT_WINS_LIMIT): RecentWinRow[] {
     return [];
   }
 
+  const claimTxHashByEpochUser = new Map<string, string>();
+  for (const claim of storedClaims) {
+    const txHash = normalizeClaimTxIdentity(claim.txHash);
+    const user = normalizeStoredUserAddress(claim.user);
+    if (!txHash || !user) continue;
+    const key = `${claim.epoch}:${user}`;
+    if (!claimTxHashByEpochUser.has(key)) {
+      claimTxHashByEpochUser.set(key, txHash);
+    }
+  }
+
   const epochRows = new Map<
     string,
     {
       winningTile: number;
       rewardPoolWei: bigint;
+      nearMissPoolWei: bigint;
+      nearMissTotalStakeWei: bigint;
       resolvedBlock: string;
       jackpotKind?: RecentWinJackpotKind;
     }
@@ -195,14 +241,17 @@ function buildRecentResolvedWins(limit = RECENT_WINS_LIMIT): RecentWinRow[] {
       {
         winningTile: parseRecentWinTileId(row.winningTile) ?? 0,
         rewardPoolWei: parseAmountWei(row.rewardPool),
+        nearMissPoolWei: parseAmountWei(row.nearMissPool),
+        nearMissTotalStakeWei: parseAmountWei(row.nearMissTotalStake),
         resolvedBlock: row.resolvedBlock ?? "0",
         jackpotKind: getJackpotKind(row),
       },
     ]),
   );
 
-  const byEpochUser = new Map<string, Map<string, bigint>>();
+  const byEpochUser = new Map<string, Map<string, { winWei: bigint; adjWei: bigint; txHash?: string }>>();
   const totalWinningByEpoch = new Map<string, bigint>();
+  const totalAdjByEpoch = new Map<string, bigint>();
   const recentResolvedEpochIds = recentResolvedEpochs
     .map(([epoch]) => parseStoredEpochNumber(epoch))
     .filter(isSafePositiveInteger);
@@ -210,13 +259,26 @@ function buildRecentResolvedWins(limit = RECENT_WINS_LIMIT): RecentWinRow[] {
     const epochInfo = epochRows.get(bet.epoch);
     if (!epochInfo) continue;
     const winningAmountWei = getWinningAmountWeiForBet(bet, epochInfo.winningTile);
-    if (winningAmountWei <= 0n) continue;
+    const adjacentTiles = epochInfo.nearMissPoolWei > 0n ? getOrthogonalAdjacentTiles(epochInfo.winningTile) : [];
+    const adjAmountWei = adjacentTiles.length > 0 ? getAdjacentStakeWeiForBet(bet, adjacentTiles) : 0n;
+    if (winningAmountWei <= 0n && adjAmountWei <= 0n) continue;
     const user = normalizeStoredUserAddress(bet.user);
     if (!user) continue;
-    const perUser = byEpochUser.get(bet.epoch) ?? new Map<string, bigint>();
-    perUser.set(user, (perUser.get(user) ?? 0n) + winningAmountWei);
+    const perUser = byEpochUser.get(bet.epoch) ?? new Map<string, { winWei: bigint; adjWei: bigint; txHash?: string }>();
+    const prev = perUser.get(user) ?? { winWei: 0n, adjWei: 0n };
+    const betTxHash = normalizeClaimTxIdentity(bet.txHash) ?? undefined;
+    perUser.set(user, {
+      winWei: prev.winWei + winningAmountWei,
+      adjWei: prev.adjWei + adjAmountWei,
+      txHash: prev.txHash ?? betTxHash,
+    });
     byEpochUser.set(bet.epoch, perUser);
-    totalWinningByEpoch.set(bet.epoch, (totalWinningByEpoch.get(bet.epoch) ?? 0n) + winningAmountWei);
+    if (winningAmountWei > 0n) {
+      totalWinningByEpoch.set(bet.epoch, (totalWinningByEpoch.get(bet.epoch) ?? 0n) + winningAmountWei);
+    }
+    if (adjAmountWei > 0n) {
+      totalAdjByEpoch.set(bet.epoch, (totalAdjByEpoch.get(bet.epoch) ?? 0n) + adjAmountWei);
+    }
   }
 
   const rows: RecentWinRow[] = [];
@@ -224,12 +286,25 @@ function buildRecentResolvedWins(limit = RECENT_WINS_LIMIT): RecentWinRow[] {
     const epochInfo = epochRows.get(epoch);
     const perUser = byEpochUser.get(epoch);
     const totalWinningWei = totalWinningByEpoch.get(epoch) ?? 0n;
-    if (!epochInfo || !perUser || totalWinningWei <= 0n || epochInfo.rewardPoolWei <= 0n) continue;
+    const totalAdjWei =
+      epochInfo && epochInfo.nearMissTotalStakeWei > 0n
+        ? epochInfo.nearMissTotalStakeWei
+        : totalAdjByEpoch.get(epoch) ?? 0n;
+    if (!epochInfo || !perUser) continue;
 
     const winners = [...perUser.entries()]
-      .map(([user, winningAmountWei]) => {
-        const rewardWei = (epochInfo.rewardPoolWei * winningAmountWei) / totalWinningWei;
+      .map(([user, stakes]) => {
+        const winRewardWei =
+          stakes.winWei > 0n && totalWinningWei > 0n && epochInfo.rewardPoolWei > 0n
+            ? (epochInfo.rewardPoolWei * stakes.winWei) / totalWinningWei
+            : 0n;
+        const nearMissRewardWei =
+          stakes.adjWei > 0n && totalAdjWei > 0n && epochInfo.nearMissPoolWei > 0n
+            ? (epochInfo.nearMissPoolWei * stakes.adjWei) / totalAdjWei
+            : 0n;
+        const rewardWei = winRewardWei + nearMissRewardWei;
         const reward = formatUnits(rewardWei, 18);
+        const claimTxHash = claimTxHashByEpochUser.get(`${epoch}:${user}`) ?? stakes.txHash;
         return {
           row: {
             epoch,
@@ -238,11 +313,13 @@ function buildRecentResolvedWins(limit = RECENT_WINS_LIMIT): RecentWinRow[] {
             amountRaw: reward,
             tileId: epochInfo.winningTile,
             ...(epochInfo.jackpotKind ? { jackpotKind: epochInfo.jackpotKind } : {}),
+            ...(claimTxHash ? { txHash: claimTxHash } : {}),
             blockNumber: epochInfo.resolvedBlock,
           } satisfies RecentWinRow,
           rewardWei,
         };
       })
+      .filter(({ rewardWei }) => rewardWei > 0n)
       .sort((a, b) => {
         const amountDelta = compareBigIntDesc(a.rewardWei, b.rewardWei);
         if (amountDelta !== 0) return amountDelta;
@@ -258,13 +335,7 @@ function buildRecentResolvedWins(limit = RECENT_WINS_LIMIT): RecentWinRow[] {
 }
 
 function isTooManyResultsError(err: unknown): boolean {
-  const message = err instanceof Error ? err.message.toLowerCase() : String(err).toLowerCase();
-  return (
-    message.includes("more than 10000 results") ||
-    message.includes("query returned more than 10000 results") ||
-    (message.includes("range") && message.includes("exceeds limit")) ||
-    message.includes("request exceeds defined limit")
-  );
+  return isRpcLogRangeLimitError(err);
 }
 
 function sortClaimsDesc<T extends { blockNumber: string; txHash?: string; user: string; epoch: string }>(rows: T[]) {
@@ -346,7 +417,8 @@ async function scanRewardClaimLogsForward(fromBlock: bigint, toBlock: bigint): P
   const logs: RewardClaimLog[] = [];
   const deadlineAt = recoveryDeadlineAt();
   let cursor = fromBlock;
-  let chunkSize: bigint = RECENT_WINS_LOG_SCAN_CHUNK;
+  let maxChunkSize: bigint = RECENT_WINS_LOG_SCAN_CHUNK;
+  let chunkSize: bigint = maxChunkSize;
   let queriedBlocks = 0n;
   let rpcCalls = 0;
 
@@ -363,24 +435,32 @@ async function scanRewardClaimLogsForward(fromBlock: bigint, toBlock: bigint): P
     if (requestedBlocks <= 0n) break;
     const chunkTo = cursor + requestedBlocks - 1n;
     rpcCalls += 1;
-    queriedBlocks += requestedBlocks;
 
     try {
       const chunkLogs = await publicClient.getLogs({
         address: CONTRACT_ADDRESS,
-        topics: [rewardClaimedSig],
+        event: REWARD_CLAIMED_EVENT,
         fromBlock: cursor,
         toBlock: chunkTo,
-      } as Parameters<typeof publicClient.getLogs>[0]);
+      });
+      queriedBlocks += requestedBlocks;
       const remainingLogBudget = RECENT_WINS_RECOVERY_MAX_LOGS - logs.length;
       logs.push(...chunkLogs.slice(-remainingLogBudget));
       cursor = chunkTo + 1n;
-      if (chunkSize < RECENT_WINS_LOG_SCAN_CHUNK) {
-        chunkSize = chunkSize * 2n > RECENT_WINS_LOG_SCAN_CHUNK ? RECENT_WINS_LOG_SCAN_CHUNK : chunkSize * 2n;
+      if (chunkSize < maxChunkSize) {
+        chunkSize = chunkSize * 2n > maxChunkSize ? maxChunkSize : chunkSize * 2n;
       }
     } catch (err) {
-      if (!isTooManyResultsError(err) || chunkSize <= RECENT_WINS_LOG_SCAN_MIN_CHUNK) throw err;
-      chunkSize = chunkSize / 2n;
+      if (!isTooManyResultsError(err)) throw err;
+      const reduced = resolveReducedRpcLogChunk({
+        currentChunk: chunkSize,
+        maxChunk: maxChunkSize,
+        minChunk: RECENT_WINS_LOG_SCAN_MIN_CHUNK,
+        error: err,
+      });
+      if (!reduced) throw err;
+      chunkSize = reduced.nextChunk;
+      maxChunkSize = reduced.nextMaxChunk;
     }
   }
 
@@ -404,7 +484,8 @@ async function scanRewardClaimLogsBackward(
   const logs: RewardClaimLog[] = [];
   const deadlineAt = recoveryDeadlineAt();
   let toBlock = startToBlock;
-  let chunkSize: bigint = RECENT_WINS_LOG_SCAN_CHUNK;
+  let maxChunkSize: bigint = RECENT_WINS_LOG_SCAN_CHUNK;
+  let chunkSize: bigint = maxChunkSize;
   let queriedBlocks = 0n;
   let rpcCalls = 0;
 
@@ -421,21 +502,32 @@ async function scanRewardClaimLogsBackward(
     if (requestedBlocks <= 0n) break;
     const fromBlock = toBlock - requestedBlocks + 1n;
     rpcCalls += 1;
-    queriedBlocks += requestedBlocks;
 
     try {
       const chunkLogs = await publicClient.getLogs({
         address: CONTRACT_ADDRESS,
-        topics: [rewardClaimedSig],
+        event: REWARD_CLAIMED_EVENT,
         fromBlock,
         toBlock,
-      } as Parameters<typeof publicClient.getLogs>[0]);
+      });
+      queriedBlocks += requestedBlocks;
       const remainingLogBudget = RECENT_WINS_RECOVERY_MAX_LOGS - logs.length;
       logs.push(...chunkLogs.slice(-remainingLogBudget));
       toBlock = fromBlock - 1n;
+      if (chunkSize < maxChunkSize) {
+        chunkSize = chunkSize * 2n > maxChunkSize ? maxChunkSize : chunkSize * 2n;
+      }
     } catch (err) {
-      if (!isTooManyResultsError(err) || chunkSize <= RECENT_WINS_LOG_SCAN_MIN_CHUNK) throw err;
-      chunkSize = chunkSize / 2n;
+      if (!isTooManyResultsError(err)) throw err;
+      const reduced = resolveReducedRpcLogChunk({
+        currentChunk: chunkSize,
+        maxChunk: maxChunkSize,
+        minChunk: RECENT_WINS_LOG_SCAN_MIN_CHUNK,
+        error: err,
+      });
+      if (!reduced) throw err;
+      chunkSize = reduced.nextChunk;
+      maxChunkSize = reduced.nextMaxChunk;
     }
   }
 
@@ -550,7 +642,10 @@ async function fetchOnchainClaims(
 }
 
 function buildPayloadFromClaims(claims: StoredClaimRow[]): RecentWinsPayload {
-  const epochs = getEpochMap();
+  const epochIds = claims
+    .map((row) => parseStoredEpochNumber(row.epoch))
+    .filter((id) => id > 0);
+  const epochs = getEpochMapByIds(epochIds);
   return {
     wins: claims.map((row) => {
       const epoch = epochs[row.epoch];
@@ -577,17 +672,35 @@ export async function buildRecentWinsPayload(
   recoveryNeeded: boolean;
   durableSnapshotEligible: boolean;
 }> {
-  const recentResolvedWins = buildRecentResolvedWins(RECENT_WINS_LIMIT);
+  const storedClaims = sortClaimsDesc(getRecentRewardClaims(RECENT_WINS_LIMIT));
+  const recentResolvedWins = buildRecentResolvedWins(RECENT_WINS_LIMIT, storedClaims);
   if (recentResolvedWins.length > 0) {
+    const seenEpochUsers = new Set(
+      recentResolvedWins.map((row) => `${row.epoch}:${row.user.toLowerCase()}`),
+    );
+    const extraClaims = storedClaims.filter(
+      (claim) => !seenEpochUsers.has(`${claim.epoch}:${claim.user.toLowerCase()}`),
+    );
+    const extraRows = extraClaims.length > 0 ? buildPayloadFromClaims(extraClaims).wins : [];
+    const mergedWins = [...recentResolvedWins, ...extraRows]
+      .sort((a, b) => {
+        const blockCmp = compareBigIntDesc(
+          parseStoredBlockNumber(a.blockNumber),
+          parseStoredBlockNumber(b.blockNumber),
+        );
+        if (blockCmp !== 0) return blockCmp;
+        const epDelta = parseStoredEpochNumber(b.epoch) - parseStoredEpochNumber(a.epoch);
+        if (epDelta !== 0) return epDelta;
+        return compareBigIntDesc(parseAmountWei(a.amountRaw), parseAmountWei(b.amountRaw));
+      })
+      .slice(0, RECENT_WINS_LIMIT);
     recentWinsRecoveryCursor = null;
     return {
-      payload: { wins: recentResolvedWins },
+      payload: { wins: mergedWins },
       recoveryNeeded: false,
       durableSnapshotEligible: true,
     };
   }
-
-  const storedClaims = sortClaimsDesc(getRecentRewardClaims(RECENT_WINS_LIMIT));
   const recoveryContext = await loadRecentWinsRecoveryContext();
   const recoveryNeeded = recoveryContext !== null
     ? shouldRecoverRecentWins(storedClaims, recoveryContext)

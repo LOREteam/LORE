@@ -20,21 +20,28 @@ export default async function Image() {
           fontFamily: 'system-ui, sans-serif',
         }}
       >
-        {/* Crystal accent */}
-        <div
+        {/* Crystal accent (Satori-safe SVG polygon) */}
+        <svg
+          width="120"
+          height="160"
+          viewBox="0 0 120 160"
           style={{
             position: 'absolute',
             top: 80,
             left: '50%',
             transform: 'translateX(-50%)',
-            width: 120,
-            height: 160,
-            background: 'linear-gradient(180deg, #c4b5fd 0%, #8b5cf6 50%, #5b21b6 100%)',
-            clipPath: 'polygon(50% 0%, 100% 100%, 0% 100%)',
             opacity: 0.9,
-            boxShadow: '0 0 80px rgba(139, 92, 246, 0.4)',
           }}
-        />
+        >
+          <defs>
+            <linearGradient id="loreCrystalGrad" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stopColor="#c4b5fd" />
+              <stop offset="50%" stopColor="#8b5cf6" />
+              <stop offset="100%" stopColor="#5b21b6" />
+            </linearGradient>
+          </defs>
+          <polygon points="60,0 120,160 0,160" fill="url(#loreCrystalGrad)" />
+        </svg>
         <div
           style={{
             display: 'flex',

@@ -22,6 +22,8 @@ interface UsePageAncillaryDataOptions {
   initialRecentWins?: RecentWin[];
   notify: NotifyFn;
   sendTransactionSilent?: SilentSendFn;
+  writeContractAsync?: (args: unknown) => Promise<`0x${string}`>;
+  onRewardClaimed?: () => void;
 }
 
 export function shouldEnableLeaderboards(activeTab: string, isPageVisible: boolean) {
@@ -36,6 +38,8 @@ export function usePageAncillaryData({
   initialRecentWins = [],
   notify,
   sendTransactionSilent,
+  writeContractAsync,
+  onRewardClaimed,
 }: UsePageAncillaryDataOptions) {
   const analyticsData = useAnalyticsAncillaryData({
     activeTab,
@@ -48,6 +52,8 @@ export function usePageAncillaryData({
     externalWalletAddress,
     notify,
     sendTransactionSilent,
+    writeContractAsync,
+    onRewardClaimed,
   });
 
   const {

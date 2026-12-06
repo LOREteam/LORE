@@ -128,6 +128,9 @@ const ALLOW_EMPTY_RESOLVE = process.env.LIVE_TEST_ALLOW_EMPTY_RESOLVE === "1";
 const VERBOSE_TARGETS = process.env.LIVE_TEST_VERBOSE_TARGETS === "1";
 const VERBOSE_WALLET_PREFLIGHT = process.env.LIVE_TEST_VERBOSE_WALLETS === "1";
 const BET_AMOUNT = parseTokenAmountEnv("LIVE_TEST_BET_AMOUNT", "0.01");
+const MIN_BET_PER_TILE_FLOOR = process.env.LIVE_TEST_MIN_BET_PER_TILE?.trim()
+  ? parseTokenAmountEnv("LIVE_TEST_MIN_BET_PER_TILE", "1")
+  : 0n;
 const MIN_TOKEN_PER_WALLET = parseTokenAmountEnv("LIVE_TEST_MIN_TOKEN_PER_WALLET", "5");
 const MIN_ETH_PER_WALLET = parseTokenAmountEnv("LIVE_TEST_MIN_ETH_PER_WALLET", "0.005");
 const RANDOMIZE_ROUNDS = process.env.LIVE_TEST_RANDOMIZE_ROUNDS === "1";
@@ -1339,10 +1342,15 @@ function pickRoundPlan(round: number, walletIndex: number, mode: BetMode): Round
         ? MIN_TILES_PER_ROUND + (seededBasisPoints(round, walletIndex, 1) % tileRange)
         : TILES_PER_ROUND);
   const amountRange = MAX_TOTAL_BET_AMOUNT - MIN_TOTAL_BET_AMOUNT;
-  const targetTotalAmount = RANDOMIZE_ROUNDS
+  const rawTargetTotalAmount = RANDOMIZE_ROUNDS
     ? MIN_TOTAL_BET_AMOUNT + (amountRange * BigInt(seededBasisPoints(round, walletIndex, 2))) / 10_000n
     : BET_AMOUNT * BigInt(tileCount);
-  const amount = targetTotalAmount / BigInt(tileCount);
+  let amount = rawTargetTotalAmount / BigInt(tileCount);
+  let targetTotalAmount = rawTargetTotalAmount;
+  if (MIN_BET_PER_TILE_FLOOR > 0n && amount < MIN_BET_PER_TILE_FLOOR) {
+    amount = MIN_BET_PER_TILE_FLOOR;
+    targetTotalAmount = amount * BigInt(tileCount);
+  }
   if (amount <= 0n) {
     throw new Error(`Round ${round} amount is too small for ${tileCount} tiles`);
   }
@@ -1403,11 +1411,15 @@ function bigintDeltaToBoundedSeconds(upper: bigint, lower: bigint): number {
 
 async function readEpochWindow(publicClient: PublicClient) {
   const epoch = await publicClient.readContract({ address: CONTRACT_ADDRESS, abi: GAME_ABI, functionName: "currentEpoch" });
-  const [endTime, block] = await Promise.all([
-    publicClient.readContract({ address: CONTRACT_ADDRESS, abi: GAME_ABI, functionName: "epochEndTime", }),
+  const [endBlock, block] = await Promise.all([
+    publicClient.readContract({ address: CONTRACT_ADDRESS, abi: GAME_ABI, functionName: "epochEndBlock" }),
     publicClient.getBlock(),
   ]);
-  const secondsLeft = bigintDeltaToBoundedSeconds(endTime, block.timestamp);
+  const currentBlock = block.number ?? 0n;
+  const blocksLeft = BigInt(endBlock as bigint | number) - currentBlock;
+  // V11.2 epochs are block-anchored (`epochEndBlock`, ~2s/block on Linea).
+  // Derive secondsLeft strictly from remaining blocks so an expired epoch never appears open.
+  const secondsLeft = bigintDeltaToBoundedSeconds(blocksLeft * 2n, 0n);
   return { epoch, secondsLeft };
 }
 
@@ -1442,8 +1454,8 @@ async function resolveIfNeeded(params: {
     if (currentBlock <= revealBlock) return;
     resolveAction = currentBlock > revealBlock + 255n ? "recommitResolve" : "revealResolve";
   } else if (!emptyEpoch) {
-    const lastBetBlock = BigInt((epochData as readonly unknown[])[11] as bigint | number ?? 0);
-    const fastTarget = lastBetBlock + 1n;
+    const epochEndBlock = BigInt(await publicClient.readContract({ address: CONTRACT_ADDRESS, abi: GAME_ABI, functionName: "epochEndBlock" }) as bigint | number);
+    const fastTarget = epochEndBlock + 1n;
     if (currentBlock <= fastTarget) return;
     resolveAction = currentBlock > fastTarget + 255n ? "commitResolve" : "resolveEpoch";
   }
@@ -1655,7 +1667,9 @@ async function waitForSafeWindow(params: {
         `safe window wait timeout after ${now - startedAt}ms; lastEpoch=${lastWindow.epoch} lastSecondsLeft=${lastWindow.secondsLeft}`,
       );
     }
-    const waitMs = Math.max(5_000, (Math.max(0, window.secondsLeft) + 3) * 1000);
+    const waitMs = window.secondsLeft <= 0
+      ? 2_500
+      : Math.max(2_500, Math.min((window.secondsLeft + 2) * 1000, 10_000));
     await delay(Math.min(waitMs, SAFE_WINDOW_HEARTBEAT_MS));
   }
 }

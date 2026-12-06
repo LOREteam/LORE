@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { decodeEventLog, encodeEventTopics, formatUnits, getAddress } from "viem";
+import { decodeEventLog, encodeEventTopics, formatUnits, getAbiItem, getAddress } from "viem";
 import {
   GAME_ABI as CURRENT_EPOCH_ABI,
   GAME_EVENTS_ABI as EVENTS_ABI,
@@ -40,21 +40,16 @@ import {
   buildRecoveredDepositIdentity,
   dedupeDepositRowsByIdentity,
 } from "./recoveryIdentity";
+import {
+  isRpcLogRangeLimitError,
+  resolveReducedRpcLogChunk,
+} from "../_lib/rpcLogRange";
 
 const LOG_CHUNK_BLOCKS = 10_000n;
 const MIN_LOG_CHUNK_BLOCKS = 50n;
 
 function isDepositLogRangeError(error: unknown): boolean {
-  const message = error instanceof Error ? error.message.toLowerCase() : String(error ?? "").toLowerCase();
-  return (
-    message.includes("too many results") ||
-    message.includes("exceeds limit") ||
-    message.includes("block range") ||
-    message.includes("max block") ||
-    message.includes("too large") ||
-    message.includes("more than 10000") ||
-    message.includes("exceeds the max")
-  );
+  return isRpcLogRangeLimitError(error);
 }
 const ENABLE_CHAIN_RECOVERY = process.env.API_DEPOSITS_CHAIN_RECOVERY === "1";
 const INDEXER_FINALITY_BLOCKS = parseIndexerFinalityBlocks(process.env.INDEXER_FINALITY_BLOCKS);
@@ -70,6 +65,7 @@ const RECENT_RECOVERY_BLOCK_WINDOW = 100_000n;
 const DEPOSITS_BACKGROUND_RECOVERY_COOLDOWN_MS = 15_000;
 const CURRENT_EPOCH_CACHE_MS = 60_000;
 const INLINE_REWARD_EPOCH_LIMIT = 64;
+const INLINE_REWARD_ENRICH_TIMEOUT_MS = 2_500;
 const MAX_TILE_ID = 25;
 const MAX_SAFE_INTEGER_BIGINT = BigInt(Number.MAX_SAFE_INTEGER);
 const depositsBuildInflight = new Map<string, Promise<DepositsBuildResult>>();
@@ -126,13 +122,17 @@ type DepositsBuildResult = {
   recoveryNeeded: boolean;
 };
 
+const DEPOSITS_LOG_SCAN_TIMEOUT_MS = 6_000;
+const DEPOSITS_LOG_SCAN_MAX_RPC_CALLS = 16;
+const DEPOSITS_USER_COOLDOWN_MAX_ENTRIES = 256;
+
 const depositsRouteCache = createRouteCache<DepositsPayload>(DEPOSITS_ROUTE_CACHE_MAX_KEYS);
 const depositsCacheWatermarks = createRouteCache<string>(DEPOSITS_ROUTE_CACHE_MAX_KEYS);
 let currentEpochCache: { value: number | null; expiresAt: number; source: "indexed" | "chain" } | null = null;
 let currentEpochInflight: Promise<number | null> | null = null;
 let currentEpochBackgroundRefresh: Promise<void> | null = null;
 let depositsRecoveryInflight: Promise<DepositRow[]> | null = null;
-let depositsRecoveryStartedAt = 0;
+const depositsRecoveryStartedByUser = new Map<string, number>();
 
 function getDepositsDataWatermark() {
   const currentEpoch = getMetaNumber("currentEpoch");
@@ -189,10 +189,6 @@ function dedupeDeposits(rows: DepositRow[]): DepositRow[] {
   });
 }
 
-function addressToTopic(address: string): `0x${string}` {
-  return `0x${getAddress(address).toLowerCase().slice(2).padStart(64, "0")}` as `0x${string}`;
-}
-
 function normalizeDepositRow(row: DepositRow): DepositRow {
   const tileIds = Array.isArray(row.tileIds) ? row.tileIds : [];
   const txHash = normalizeDepositTxHash(row.txHash);
@@ -223,7 +219,7 @@ function hasDepositTiles(row: DepositRow): boolean {
 }
 
 function sortDepositsDesc<T extends { epoch: string; blockNumber: string; txHash: string }>(rows: T[]) {
-  return [...rows].sort((a, b) => {
+  return rows.toSorted((a, b) => {
     const aBlock = parseStoredBlockNumber(a.blockNumber);
     const bBlock = parseStoredBlockNumber(b.blockNumber);
     if (aBlock === bBlock) {
@@ -235,38 +231,58 @@ function sortDepositsDesc<T extends { epoch: string; blockNumber: string; txHash
   });
 }
 
+const BATCH_BET_PLACED_EVENT = getAbiItem({
+  abi: EVENTS_ABI,
+  name: "BatchBetPlaced",
+});
+
 async function getLogsByTopicAndUser(
-  topic0: `0x${string}`,
-  userTopic: `0x${string}`,
+  userAddress: `0x${string}`,
   fromBlock: bigint,
   toBlock: bigint,
 ) {
   const all: Awaited<ReturnType<typeof publicClient.getLogs>> = [];
   const startBlock = fromBlock > CONTRACT_DEPLOY_BLOCK ? fromBlock : CONTRACT_DEPLOY_BLOCK;
   if (startBlock > toBlock) return all;
+  const deadlineAt = Date.now() + DEPOSITS_LOG_SCAN_TIMEOUT_MS;
+  let rpcCalls = 0;
   let from = startBlock;
-  let chunkBlocks = LOG_CHUNK_BLOCKS;
+  let maxChunkBlocks = LOG_CHUNK_BLOCKS;
+  let chunkBlocks = maxChunkBlocks;
   while (from <= toBlock) {
+    if (rpcCalls >= DEPOSITS_LOG_SCAN_MAX_RPC_CALLS || Date.now() >= deadlineAt) {
+      break;
+    }
     const to = from + chunkBlocks - 1n > toBlock ? toBlock : from + chunkBlocks - 1n;
-    const logsRequest = {
-      address: CONTRACT_ADDRESS,
-      topics: [topic0, userTopic],
-      fromBlock: from,
-      toBlock: to,
-    } as unknown as Parameters<typeof publicClient.getLogs>[0];
+    rpcCalls += 1;
     try {
-      const logs = await publicClient.getLogs(logsRequest);
+      const logs = await publicClient.getLogs({
+        address: CONTRACT_ADDRESS,
+        event: BATCH_BET_PLACED_EVENT,
+        args: { user: userAddress },
+        fromBlock: from,
+        toBlock: to,
+      });
       all.push(...logs);
       from = to + 1n;
-      if (chunkBlocks < LOG_CHUNK_BLOCKS) {
-        chunkBlocks = chunkBlocks * 2n > LOG_CHUNK_BLOCKS ? LOG_CHUNK_BLOCKS : chunkBlocks * 2n;
+      if (chunkBlocks < maxChunkBlocks) {
+        chunkBlocks = chunkBlocks * 2n > maxChunkBlocks ? maxChunkBlocks : chunkBlocks * 2n;
       }
     } catch (err) {
-      if (!isDepositLogRangeError(err) || chunkBlocks <= MIN_LOG_CHUNK_BLOCKS) {
+      if (!isDepositLogRangeError(err)) {
         throw err;
       }
-      const nextChunk = chunkBlocks / 2n;
-      chunkBlocks = nextChunk < MIN_LOG_CHUNK_BLOCKS ? MIN_LOG_CHUNK_BLOCKS : nextChunk;
+      const reduced = resolveReducedRpcLogChunk({
+        currentChunk: chunkBlocks,
+        maxChunk: maxChunkBlocks,
+        minChunk: MIN_LOG_CHUNK_BLOCKS,
+        error: err,
+      });
+      if (!reduced) {
+        throw err;
+      }
+      chunkBlocks = reduced.nextChunk;
+      maxChunkBlocks = reduced.nextMaxChunk;
     }
   }
   return all;
@@ -278,8 +294,9 @@ async function fetchDepositsFromChain(
   fromBlock: bigint,
   toBlock: bigint,
 ) {
-  const userTopic = addressToTopic(user);
-  const betLogs = betSig ? await getLogsByTopicAndUser(betSig, userTopic, fromBlock, toBlock) : [];
+  const checksumUser = getAddress(user);
+  const normalizedUser = checksumUser.toLowerCase();
+  const betLogs = betSig ? await getLogsByTopicAndUser(checksumUser, fromBlock, toBlock) : [];
   const byKey = new Map<string, DepositRow>();
   const all = [...betLogs];
   all.sort((a, b) => {
@@ -296,11 +313,13 @@ async function fetchDepositsFromChain(
         const decoded = decodeEventLog({ abi: EVENTS_ABI, data: log.data, topics: log.topics });
         if (decoded.eventName !== "BatchBetPlaced") continue;
         const args = decoded.args as {
+          user: string;
           epoch: bigint;
           tileMask: number | bigint;
           amountPerTile: bigint;
           totalAmount: bigint;
         };
+        if (typeof args.user !== "string" || args.user.toLowerCase() !== normalizedUser) continue;
         const ep = parseChainEpochNumber(args.epoch);
         if (ep === null || (currentEpoch && ep > currentEpoch)) continue;
         const tileIds = expandDepositTileMask(args.tileMask);
@@ -487,14 +506,24 @@ async function recoverDepositsFromChain(user: string, currentEpochNum: number | 
 
 async function recoverDepositsWithGlobalBound(user: string, currentEpochNum: number | null) {
   const now = Date.now();
+  const normalizedUser = user.toLowerCase();
+  const userLastStartedAt = depositsRecoveryStartedByUser.get(normalizedUser) ?? 0;
   if (
     depositsRecoveryInflight ||
-    now - depositsRecoveryStartedAt < DEPOSITS_BACKGROUND_RECOVERY_COOLDOWN_MS
+    now - userLastStartedAt < DEPOSITS_BACKGROUND_RECOVERY_COOLDOWN_MS
   ) {
     return null;
   }
 
-  depositsRecoveryStartedAt = now;
+  if (depositsRecoveryStartedByUser.has(normalizedUser)) {
+    depositsRecoveryStartedByUser.delete(normalizedUser);
+  } else if (depositsRecoveryStartedByUser.size >= DEPOSITS_USER_COOLDOWN_MAX_ENTRIES) {
+    const oldestKey = depositsRecoveryStartedByUser.keys().next().value;
+    if (oldestKey !== undefined) {
+      depositsRecoveryStartedByUser.delete(oldestKey);
+    }
+  }
+  depositsRecoveryStartedByUser.set(normalizedUser, now);
   const task = recoverDepositsFromChain(user, currentEpochNum);
   depositsRecoveryInflight = task;
   try {
@@ -553,7 +582,30 @@ async function buildDepositsPayload(
       .filter(isSafePositiveInteger),
   )].slice(0, INLINE_REWARD_EPOCH_LIMIT);
   try {
-    const rewardSummary = await loadRewardMapsForUserEpochs(user, epochs);
+    const rewardSummaryPromise = loadRewardMapsForUserEpochs(user, epochs);
+    // Avoid unhandled rejection if the timeout wins while reward enrichment finishes warming cache in the background.
+    void rewardSummaryPromise.catch(() => {});
+    let timeoutHandle: ReturnType<typeof setTimeout> | null = null;
+    const rewardSummary = await Promise.race([
+      rewardSummaryPromise,
+      new Promise<null>((resolve) => {
+        timeoutHandle = setTimeout(() => resolve(null), INLINE_REWARD_ENRICH_TIMEOUT_MS);
+      }),
+    ]).finally(() => {
+      if (timeoutHandle !== null) clearTimeout(timeoutHandle);
+    });
+    if (rewardSummary === null) {
+      return {
+        payload: {
+          deposits,
+          ...provenance,
+          epochs: {},
+          rewards: {},
+          rewardsStatus: "unavailable",
+        },
+        recoveryNeeded: shouldAttemptRecovery,
+      };
+    }
     return {
       payload: {
         deposits,
@@ -597,7 +649,9 @@ function startDepositsRefresh(cacheKey: string, user: string, includeRewards: bo
     build: () => buildDepositsPayload(user, includeRewards, { allowSlowRecovery: true }),
     toPayload: (result) => result.payload,
     onCommit: (result) => {
-      if (result.recoveryNeeded) {
+      const rewardsUnavailable =
+        "rewardsStatus" in result.payload && result.payload.rewardsStatus === "unavailable";
+      if (result.recoveryNeeded || rewardsUnavailable) {
         depositsCacheWatermarks.delete(cacheKey);
         return;
       }
@@ -666,7 +720,9 @@ export async function GET(request: NextRequest) {
               }),
             toPayload: (result) => result.payload,
             onCommit: (result) => {
-              if (result.recoveryNeeded) {
+              const rewardsUnavailable =
+                "rewardsStatus" in result.payload && result.payload.rewardsStatus === "unavailable";
+              if (result.recoveryNeeded || rewardsUnavailable) {
                 depositsCacheWatermarks.delete(cacheKey);
                 return;
               }
@@ -685,12 +741,10 @@ export async function GET(request: NextRequest) {
     return jsonNoStore(result.payload);
   } catch (err) {
     logRouteError(ROUTE_METRIC_KEY, err, { user, includeRewards });
-    const message = err instanceof Error ? err.message : "fetch failed";
-    const status = message.startsWith("Firebase ") ? 502 : 500;
-    failRouteMetric(metric, status);
+    failRouteMetric(metric, 500);
     return jsonNoStore(
-      { deposits: [], error: status === 502 ? "Deposit data service unavailable" : "Unable to load deposits" },
-      status,
+      { deposits: [], error: "Unable to load deposits" },
+      500,
     );
   }
 }

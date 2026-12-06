@@ -11,7 +11,7 @@ export const normalizeDecimalInput = (value: string): string => value.replace(/,
  * Returns null if valid (caller proceeds), or an error message string.
  * Guards against: NaN, Infinity, exponential notation (e.g. 1e300), negative, zero, and token precision overflow.
  */
-export function validateBetAmount(raw: string): string | null {
+export function validateBetAmount(raw: string, minAmount?: number): string | null {
   const normalized = normalizeDecimalInput(raw.trim());
   if (!normalized) return "Enter an amount";
   // Reject exponential notation — parseUnits doesn't support it and Number("1e300") = Infinity
@@ -23,6 +23,9 @@ export function validateBetAmount(raw: string): string | null {
   if (!Number.isFinite(n)) return "Invalid amount";
   if (Number.isNaN(n)) return "Invalid amount";
   if (n <= 0) return "Amount must be greater than 0";
+  if (minAmount !== undefined && n < minAmount) {
+    return `Minimum bet is ${minAmount} LINEA per tile`;
+  }
   return null;
 }
 

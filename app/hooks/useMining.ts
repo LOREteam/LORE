@@ -7,6 +7,13 @@ import { useMiningRuntimeState } from "./useMiningRuntimeState";
 import { useMiningOrchestration } from "./useMiningOrchestration";
 import type { UseMiningOptions } from "./useMining.types";
 
+export function resolveEffectiveMiningWriteContract(
+  injectedWriteContractAsync: ((args: unknown) => Promise<`0x${string}`>) | undefined,
+  wagmiWriteContractAsync: (args: unknown) => Promise<`0x${string}`>,
+): (args: unknown) => Promise<`0x${string}`> {
+  return injectedWriteContractAsync ?? wagmiWriteContractAsync;
+}
+
 export function useMining({
   refetchAllowance,
   refetchTileData,
@@ -19,10 +26,15 @@ export function useMining({
   refreshSession,
   onAutoMineBetConfirmed,
   onNotify,
+  writeContractAsync,
 }: UseMiningOptions) {
   const { address } = useAccount();
   const publicClient = usePublicClient({ chainId: APP_CHAIN_ID });
-  const { writeContractAsync } = useWriteContract();
+  const { writeContractAsync: wagmiWriteContractAsync } = useWriteContract();
+  const effectiveWriteContractAsync = resolveEffectiveMiningWriteContract(
+    writeContractAsync,
+    (args: unknown) => wagmiWriteContractAsync(args as never),
+  );
 
   const {
     isPending,
@@ -62,7 +74,7 @@ export function useMining({
   } = useMiningRuntimeState({
     address,
     publicClient,
-    writeContractAsync: (args: unknown) => writeContractAsync(args as never),
+    writeContractAsync: effectiveWriteContractAsync,
     preferredAddress,
     ensurePreferredWallet,
     sendTransactionSilent,
@@ -79,11 +91,13 @@ export function useMining({
   const {
     selectedTiles,
     selectedTilesEpoch,
+    manualBetStage,
     handleManualMine,
     handleDirectMine,
     handleAutoMineToggle,
     handleTileClick,
     setTiles,
+    ensureAllowance,
   } = useMiningOrchestration({
     publicClient,
     getActorAddress,
@@ -122,6 +136,7 @@ export function useMining({
   return useMemo(
     () => ({
       isPending,
+      manualBetStage,
       selectedTiles,
       selectedTilesEpoch,
       autoMinePhase,
@@ -133,9 +148,11 @@ export function useMining({
       handleAutoMineToggle,
       handleTileClick,
       setTiles,
+      ensureAllowance,
     }),
     [
       isPending,
+      manualBetStage,
       selectedTiles,
       selectedTilesEpoch,
       autoMinePhase,
@@ -147,6 +164,7 @@ export function useMining({
       handleAutoMineToggle,
       handleTileClick,
       setTiles,
+      ensureAllowance,
     ],
   );
 }

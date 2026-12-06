@@ -3,6 +3,7 @@
 import React from "react";
 import { UiButton } from "../ui/UiButton";
 import { UiInput } from "../ui/UiInput";
+import { uiTokens } from "../ui/tokens";
 import type { TransferRowProps } from "./types";
 
 const transferBadgeVariantClasses: Record<NonNullable<TransferRowProps["assetVariant"]>, string> = {
@@ -64,12 +65,15 @@ export const WalletTransferRow = React.memo(function WalletTransferRow({
   disabled,
   loading,
   buttonVariant,
+  onFillMax,
+  maxDisabled = false,
+  maxTitle,
 }: TransferRowProps) {
   const presentation = getWalletTransferRowPresentation(buttonLabel, disabled, loading);
 
   return (
     <div
-      className="grid grid-cols-[4rem_minmax(0,1fr)_7.5rem] items-center gap-1.5"
+      className="flex flex-col gap-2 sm:grid sm:grid-cols-[4.5rem_minmax(0,1fr)_8rem] sm:items-center sm:gap-2"
       data-transfer-action-state={presentation.state}
     >
       {presentation.announce && (
@@ -78,20 +82,35 @@ export const WalletTransferRow = React.memo(function WalletTransferRow({
         </span>
       )}
       <div
-        className={`flex min-h-11 items-center justify-center rounded-lg border px-2 text-[11px] font-semibold uppercase tracking-widest shadow-[inset_0_1px_0_rgba(255,255,255,0.03)] ${transferBadgeVariantClasses[assetVariant]}`}
+        className={`flex min-h-8 w-fit items-center justify-center rounded-lg border px-2.5 text-[11px] font-semibold uppercase tracking-widest shadow-[inset_0_1px_0_rgba(255,255,255,0.03)] sm:min-h-11 sm:w-full sm:px-2 ${transferBadgeVariantClasses[assetVariant]}`}
       >
         <span className="block w-full text-center leading-none">{assetLabel}</span>
       </div>
-      <UiInput
-        type="text"
-        inputMode="decimal"
-        value={value}
-        onChange={(e) => onChange(e.target.value.slice(0, 20))}
-        maxLength={20}
-        className="lore-nums h-11 min-w-0 px-4 py-1.5 text-sm"
-        placeholder={placeholder}
-        aria-label={`${assetLabel} transfer amount`}
-      />
+      <div className="flex min-w-0 items-center gap-1.5">
+        <UiInput
+          type="text"
+          inputMode="decimal"
+          value={value}
+          onChange={(e) => onChange(e.target.value.slice(0, 20))}
+          maxLength={20}
+          wrapperClassName="min-w-0 flex-1"
+          className="lore-nums tabular-nums h-11 min-w-0 px-3.5 py-1.5 text-sm placeholder:text-slate-400"
+          placeholder={placeholder}
+          aria-label={`${assetLabel} transfer amount`}
+        />
+        {onFillMax && (
+          <button
+            type="button"
+            onClick={onFillMax}
+            disabled={maxDisabled}
+            aria-label={`Fill max ${assetLabel} balance`}
+            title={maxTitle}
+            className={`inline-flex h-11 shrink-0 items-center rounded-xl border border-violet-500/25 bg-violet-500/10 px-3 text-[11px] font-bold uppercase tracking-wider text-violet-200 transition-colors hover:bg-violet-500/20 disabled:cursor-not-allowed disabled:opacity-45 ${uiTokens.focusRing}`}
+          >
+            Max
+          </button>
+        )}
+      </div>
       <UiButton
         onClick={onSubmit}
         disabled={disabled}

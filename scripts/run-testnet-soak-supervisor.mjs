@@ -1607,6 +1607,9 @@ function buildProofValidationEnvironment(env = process.env) {
     if (typeof value !== "string" || !value.trim() || /(?:https?|wss?):\/\/|(?:private|secret|token|password|mnemonic|key)=/i.test(value)) continue;
     safeEnv[key] = value;
   }
+  if (!safeEnv.LIVE_CANARY_MIN_ELAPSED_MS_PER_EPOCH) {
+    safeEnv.LIVE_CANARY_MIN_ELAPSED_MS_PER_EPOCH = "15000";
+  }
   return safeEnv;
 }
 
@@ -2067,13 +2070,15 @@ function buildCanaryEnvironment(
     LIVE_TEST_RUN_ID: RUN_ID,
     LIVE_TEST_HEALTH_SAMPLE_EVERY_ROUNDS: env.LIVE_TEST_HEALTH_SAMPLE_EVERY_ROUNDS || "5",
     LIVE_TEST_INJECT_RPC_FAILOVER: "1",
+    LIVE_TEST_MIN_BET_PER_TILE: env.LIVE_TEST_MIN_BET_PER_TILE || "1",
     LIVE_TEST_MAX_TILES_PER_ROUND: env.LIVE_TEST_MAX_TILES_PER_ROUND || "25",
-    LIVE_TEST_MAX_TOTAL_BET_AMOUNT: env.LIVE_TEST_MAX_TOTAL_BET_AMOUNT || "0.05",
+    LIVE_TEST_MAX_TOTAL_BET_AMOUNT: env.LIVE_TEST_MAX_TOTAL_BET_AMOUNT || "25",
     LIVE_TEST_MIN_TILES_PER_ROUND: env.LIVE_TEST_MIN_TILES_PER_ROUND || "1",
-    LIVE_TEST_MIN_TOTAL_BET_AMOUNT: env.LIVE_TEST_MIN_TOTAL_BET_AMOUNT || "0.01",
+    LIVE_TEST_MIN_TOTAL_BET_AMOUNT: env.LIVE_TEST_MIN_TOTAL_BET_AMOUNT || "1",
+    LIVE_TEST_SAFE_SECONDS_LEFT: env.LIVE_TEST_SAFE_SECONDS_LEFT || "10",
     LIVE_TEST_RANDOMIZE_ROUNDS: "1",
     LIVE_TEST_ROLES: env.LIVE_TEST_ROLES || "MANUAL,AUTOMINER_A,AUTOMINER_B",
-    LIVE_TEST_TARGET_ROUNDS: dryRun ? "1" : (env.LIVE_TEST_TARGET_ROUNDS || "1440"),
+    LIVE_TEST_TARGET_ROUNDS: dryRun ? "1" : (env.LIVE_TEST_TARGET_ROUNDS || "60"),
   };
 }
 

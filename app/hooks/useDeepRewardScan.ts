@@ -3,7 +3,7 @@
 import { log } from "../lib/logger";
 import { useState, useCallback, useEffect, useMemo, useRef } from "react";
 import { usePublicClient, useAccount } from "wagmi";
-import { encodeFunctionData, getAddress } from "viem";
+import { decodeFunctionData, encodeFunctionData, getAddress } from "viem";
 import { APP_CHAIN_ID, CONTRACT_ADDRESS, GAME_ABI, TX_RECEIPT_TIMEOUT_MS } from "../lib/constants";
 import type { UnclaimedWin } from "../lib/types";
 import {
@@ -86,10 +86,30 @@ function getPostSendClaimVerificationHash(error: unknown): `0x${string}` | null 
   return candidate.claimTxSubmitted === true && candidate.claimTxHash ? candidate.claimTxHash : null;
 }
 
+export function validateNextClaimCandidateCursor(nextCursor: unknown, currentCursor: number | null): number {
+  if (
+    typeof nextCursor !== "number" ||
+    !Number.isSafeInteger(nextCursor) ||
+    nextCursor < 0 ||
+    (currentCursor !== null && nextCursor >= currentCursor)
+  ) {
+    throw new Error("Claim candidate pagination did not advance");
+  }
+  return nextCursor;
+}
+
+export function buildDeepClaimSkippedNotice(skippedEpochs: number, claimedCount: number): string | null {
+  if (skippedEpochs <= 0) return null;
+  if (claimedCount === 0) return "Some rewards are no longer claimable.";
+  return `${skippedEpochs} reward${skippedEpochs === 1 ? "" : "s"} could not be claimed and ${skippedEpochs === 1 ? "was" : "were"} skipped.`;
+}
+
 export function useDeepRewardScan(
-  sendTransactionSilent?: (tx: { to: `0x${string}`; data?: `0x${string}`; value?: bigint; gas?: bigint }) => Promise<`0x${string}`>,
+  rawSendTransactionSilent?: (tx: { to: `0x${string}`; data?: `0x${string}`; value?: bigint; gas?: bigint }) => Promise<`0x${string}`>,
   onNotify?: (message: string, tone?: "info" | "success" | "warning" | "danger") => void,
   preferredAddress?: string | null,
+  writeContractAsync?: (args: unknown) => Promise<`0x${string}`>,
+  onRewardClaimed?: () => void,
 ) {
   const { address: connectedAddress } = useAccount();
   const publicClient = usePublicClient({ chainId: APP_CHAIN_ID });
@@ -233,17 +253,27 @@ export function useDeepRewardScan(
       if (!publicClient || !address || epochIds.length === 0) {
         return new Set(epochIds);
       }
-      const results = await publicClient.multicall({
-        contracts: epochIds.map((epochId) => ({
-          address: CONTRACT_ADDRESS,
-          abi: GAME_ABI,
-          functionName: "rewardClaimed" as const,
-          args: [BigInt(epochId), address],
-        })),
-      });
+      const [rewardResults, nearMissResults] = await Promise.all([
+        publicClient.multicall({
+          contracts: epochIds.map((epochId) => ({
+            address: CONTRACT_ADDRESS,
+            abi: GAME_ABI,
+            functionName: "rewardClaimed" as const,
+            args: [BigInt(epochId), address],
+          })),
+        }),
+        publicClient.multicall({
+          contracts: epochIds.map((epochId) => ({
+            address: CONTRACT_ADDRESS,
+            abi: GAME_ABI,
+            functionName: "nearMissClaimed" as const,
+            args: [BigInt(epochId), address],
+          })),
+        }),
+      ]);
       const claimed = new Set<string>();
       epochIds.forEach((epochId, index) => {
-        if (results[index]?.result === true) {
+        if (rewardResults[index]?.result === true || nearMissResults[index]?.result === true) {
           claimed.add(epochId);
         }
       });
@@ -266,7 +296,7 @@ export function useDeepRewardScan(
     }
 
     try {
-      const chainTimestamp = (await publicClient.getBlock({ blockTag: "latest" })).timestamp;
+      const chainTimestamp = BigInt(Math.floor(Date.now() / 1000));
       const found: UnclaimedWin[] = [];
       let scanned = 0;
       let cursor: number | null = null;
@@ -316,15 +346,22 @@ export function useDeepRewardScan(
         if (scanAddressRef.current !== normalizedAddress) return;
 
         const potentialWins: { id: bigint; winTile: bigint; rewardPool: bigint }[] = [];
+        const nearMissEpochIds: bigint[] = [];
         epochIds.forEach((id, index) => {
           const epRes = epochResults[index]?.result as unknown as EpochTuple | undefined;
           const claimed = claimResults[index]?.result as unknown as boolean | undefined;
           const nearMissAlreadyClaimed = nearMissResults[index]?.result === true;
-          if (epRes && claimed === false && !nearMissAlreadyClaimed && epRes[7] === true) {
-            potentialWins.push({ id, rewardPool: epRes[1], winTile: BigInt(epRes[5]) });
+          if (epRes && epRes[7] === true) {
+            if (claimed === false) {
+              potentialWins.push({ id, rewardPool: epRes[1], winTile: BigInt(epRes[5]) });
+            }
+            if (!nearMissAlreadyClaimed) {
+              nearMissEpochIds.push(id);
+            }
           }
         });
 
+        const pageStartIndex = found.length;
         if (potentialWins.length > 0) {
           const [betResults, tilePoolResults] = await Promise.all([
             publicClient.multicall({
@@ -340,7 +377,8 @@ export function useDeepRewardScan(
           ]);
           if (scanAddressRef.current !== normalizedAddress) return;
 
-          const resolvedAtResults = potentialWins.map(() => ({ result: 0n }));
+          // V11 contract has no epochResolvedAt view function or claim expiry window; 0n is the open-window sentinel.
+          const resolvedAtResults = potentialWins.map(() => ({ status: "success" as const, result: 0n }));
           found.push(...collectOpenRewardScanWins({
             potentialWins,
             betResults,
@@ -350,12 +388,44 @@ export function useDeepRewardScan(
           }));
         }
 
+        if (nearMissEpochIds.length > 0) {
+          try {
+            const claimableResults = await publicClient.multicall({
+              contracts: nearMissEpochIds.map((id) => ({
+                address: CONTRACT_ADDRESS,
+                abi: GAME_ABI,
+                functionName: "getClaimableSummary" as const,
+                args: [address, [id]],
+              })),
+            });
+            if (scanAddressRef.current !== normalizedAddress) return;
+            const foundByEpoch = new Map<string, number>();
+            for (let idx = pageStartIndex; idx < found.length; idx += 1) {
+              foundByEpoch.set(found[idx].epoch, idx);
+            }
+            nearMissEpochIds.forEach((id, index) => {
+              const row = claimableResults[index];
+              if (row?.status !== "success" || !Array.isArray(row.result)) return;
+              const [, nearMissWei] = row.result as [bigint, bigint];
+              if (typeof nearMissWei !== "bigint" || nearMissWei <= 0n) return;
+              const epochKey = id.toString();
+              const existingIdx = foundByEpoch.get(epochKey);
+              if (existingIdx !== undefined) {
+                const nextWei = BigInt(found[existingIdx].amountWei) + nearMissWei;
+                found[existingIdx] = { epoch: epochKey, amountWei: nextWei.toString() };
+              } else {
+                foundByEpoch.set(epochKey, found.length);
+                found.push({ epoch: epochKey, amountWei: nearMissWei.toString() });
+              }
+            });
+          } catch {
+            // Keep jackpot/exact-tile scan results if provider does not support getClaimableSummary.
+          }
+        }
+
         scanned += epochIds.length;
         if (!page.hasMore) break;
-        if (!page.nextCursor || page.nextCursor === cursor) {
-          throw new Error("Claim candidate pagination did not advance");
-        }
-        cursor = page.nextCursor;
+        cursor = validateNextClaimCandidateCursor(page.nextCursor, cursor);
       }
 
       if (scanAddressRef.current === normalizedAddress && mountedRef.current) {
@@ -393,19 +463,58 @@ export function useDeepRewardScan(
 
   const stop = useCallback(() => { abortRef.current = true; }, []);
 
-  const claimOne = useCallback(async (epochId: string) => {
-    if (!sendTransactionSilent || !address || claimInFlightRef.current) return;
+  const sendTransactionSilent = useMemo(() => {
+    if (rawSendTransactionSilent) return rawSendTransactionSilent;
+    if (!writeContractAsync) return undefined;
+    return async (tx: { to: `0x${string}`; data?: `0x${string}`; value?: bigint; gas?: bigint }) => {
+      if (!tx.data) {
+        throw new Error("Missing encoded claim calldata.");
+      }
+      const decoded = decodeFunctionData({
+        abi: GAME_ABI,
+        data: tx.data,
+      });
+      if (decoded.functionName !== "claimAll") {
+        throw new Error(`Unsupported claim function: ${String(decoded.functionName)}`);
+      }
+      return writeContractAsync({
+        address: tx.to,
+        abi: GAME_ABI,
+        functionName: "claimAll",
+        args: decoded.args,
+        chainId: APP_CHAIN_ID,
+        ...(tx.gas !== undefined ? { gas: tx.gas } : {}),
+      });
+    };
+  }, [rawSendTransactionSilent, writeContractAsync]);
+
+  const claimOne = useCallback(async (epochId: string): Promise<void> => {
+    if (claimInFlightRef.current) return;
+    if (!sendTransactionSilent || !address) {
+      onNotify?.("Wallet is not ready to claim yet. Please try again in a moment.", "warning");
+      return;
+    }
     claimInFlightRef.current = true;
     const claimActor = address.toLowerCase();
     if (mountedRef.current) {
       setClaiming(true);
     }
-    let claimLease: { release: () => void } | null = null;
     try {
-      claimLease = await acquireEoaNonceLockLease({ chainId: APP_CHAIN_ID, actor: claimActor });
-      const { data, gas } = await prepareClaimTx(epochId);
-      if (activeClaimAddressRef.current !== claimActor) return;
-      const hash = await sendTransactionSilent({ to: CONTRACT_ADDRESS, data, gas });
+      let submittedHash: `0x${string}` | undefined;
+      let data: `0x${string}`;
+      let claimLease: { release: () => void } | null = null;
+      try {
+        claimLease = await acquireEoaNonceLockLease({ chainId: APP_CHAIN_ID, actor: claimActor });
+        const prepared = await prepareClaimTx(epochId);
+        data = prepared.data;
+        const gas = prepared.gas;
+        if (activeClaimAddressRef.current !== claimActor) return;
+        const hash = await sendTransactionSilent({ to: CONTRACT_ADDRESS, data, gas });
+        submittedHash = hash;
+      } finally {
+        claimLease?.release();
+      }
+      const hash = submittedHash!;
       let receiptState: ReceiptState;
       try {
         receiptState = await waitReceipt(hash, {
@@ -431,6 +540,7 @@ export function useDeepRewardScan(
           ? prev.filter((w) => w.epoch !== epochId)
           : prev);
       }
+      onRewardClaimed?.();
       onNotify?.(formatClaimTxMessage("Reward claimed successfully.", hash), "success");
     } catch (err) {
       if (activeClaimAddressRef.current !== claimActor) return;
@@ -448,24 +558,25 @@ export function useDeepRewardScan(
         onNotify?.("Reward claim rejected in wallet.", "info");
       }
     } finally {
-      claimLease?.release();
       claimInFlightRef.current = false;
       if (mountedRef.current) {
         setClaiming(false);
       }
     }
-  }, [address, onNotify, prepareClaimTx, sendTransactionSilent, waitReceipt]);
+  }, [address, onNotify, onRewardClaimed, prepareClaimTx, sendTransactionSilent, waitReceipt]);
 
-  const claimAllDeep = useCallback(async () => {
-    if (!wins || wins.length === 0 || !sendTransactionSilent || !address || claimInFlightRef.current) return;
+  const claimAllDeep = useCallback(async (): Promise<void> => {
+    if (!wins || wins.length === 0 || claimInFlightRef.current) return;
+    if (!sendTransactionSilent || !address) {
+      onNotify?.("Wallet is not ready to claim yet. Please try again in a moment.", "warning");
+      return;
+    }
     claimInFlightRef.current = true;
     const claimActor = address.toLowerCase();
     if (mountedRef.current) {
       setClaiming(true);
     }
-    let claimLease: { release: () => void } | null = null;
     try {
-      claimLease = await acquireEoaNonceLockLease({ chainId: APP_CHAIN_ID, actor: claimActor });
       const all = [...wins];
       const claimedEpochs = new Set<string>();
       let skippedEpochs = 0;
@@ -475,16 +586,29 @@ export function useDeepRewardScan(
       let lastRewardClaimTxHash: `0x${string}` | null = null;
 
       const submitSingleClaim = async (epochId: string) => {
-        if (activeClaimAddressRef.current !== claimActor) {
-          claimActorChanged = true;
-          return null;
+        let singleLease: { release: () => void } | null = null;
+        let submittedSingleHash: `0x${string}` | undefined;
+        let data: `0x${string}`;
+        try {
+          singleLease = await acquireEoaNonceLockLease({ chainId: APP_CHAIN_ID, actor: claimActor });
+          if (activeClaimAddressRef.current !== claimActor) {
+            claimActorChanged = true;
+            return null;
+          }
+          const prepared = await prepareClaimTx(epochId);
+          data = prepared.data;
+          const gas = prepared.gas;
+          if (activeClaimAddressRef.current !== claimActor) {
+            claimActorChanged = true;
+            return null;
+          }
+          const hash = await sendTransactionSilent({ to: CONTRACT_ADDRESS, data, gas });
+          submittedSingleHash = hash;
+        } finally {
+          singleLease?.release();
+          singleLease = null;
         }
-        const { data, gas } = await prepareClaimTx(epochId);
-        if (activeClaimAddressRef.current !== claimActor) {
-          claimActorChanged = true;
-          return null;
-        }
-        const hash = await sendTransactionSilent({ to: CONTRACT_ADDRESS, data, gas });
+        const hash = submittedSingleHash!;
         lastRewardClaimTxHash = hash;
         claimTxCount += 1;
         let receiptState: ReceiptState;
@@ -509,16 +633,29 @@ export function useDeepRewardScan(
       };
 
       const submitBatchClaim = async (epochIds: string[]) => {
-        if (activeClaimAddressRef.current !== claimActor) {
-          claimActorChanged = true;
-          return null;
+        let batchLease: { release: () => void } | null = null;
+        let submittedBatchHash: `0x${string}` | undefined;
+        let data: `0x${string}`;
+        try {
+          batchLease = await acquireEoaNonceLockLease({ chainId: APP_CHAIN_ID, actor: claimActor });
+          if (activeClaimAddressRef.current !== claimActor) {
+            claimActorChanged = true;
+            return null;
+          }
+          const prepared = await prepareBatchClaimTx(epochIds);
+          data = prepared.data;
+          const gas = prepared.gas;
+          if (activeClaimAddressRef.current !== claimActor) {
+            claimActorChanged = true;
+            return null;
+          }
+          const hash = await sendTransactionSilent({ to: CONTRACT_ADDRESS, data, gas });
+          submittedBatchHash = hash;
+        } finally {
+          batchLease?.release();
+          batchLease = null;
         }
-        const { data, gas } = await prepareBatchClaimTx(epochIds);
-        if (activeClaimAddressRef.current !== claimActor) {
-          claimActorChanged = true;
-          return null;
-        }
-        const hash = await sendTransactionSilent({ to: CONTRACT_ADDRESS, data, gas });
+        const hash = submittedBatchHash!;
         lastRewardClaimTxHash = hash;
         claimTxCount += 1;
         let receiptState: ReceiptState;
@@ -604,6 +741,7 @@ export function useDeepRewardScan(
             ? prev.filter((w) => !claimedEpochs.has(w.epoch))
             : prev);
         }
+        onRewardClaimed?.();
         onNotify?.(
           lastRewardClaimTxHash
             ? formatClaimTxMessage(
@@ -626,8 +764,9 @@ export function useDeepRewardScan(
           "success",
         );
       }
-      if (skippedEpochs > 0 && claimedEpochs.size === 0) {
-        onNotify?.("Some rewards are no longer claimable.", "info");
+      const skippedNotice = buildDeepClaimSkippedNotice(skippedEpochs, claimedEpochs.size);
+      if (skippedNotice) {
+        onNotify?.(skippedNotice, "info");
       }
       if (pendingClaimTx) {
         onNotify?.(
@@ -641,7 +780,6 @@ export function useDeepRewardScan(
         onNotify?.("Reward claim rejected in wallet.", "info");
       }
     } finally {
-      claimLease?.release();
       claimInFlightRef.current = false;
       if (mountedRef.current) {
         setClaiming(false);
@@ -651,6 +789,7 @@ export function useDeepRewardScan(
     address,
     confirmClaimedEpochs,
     onNotify,
+    onRewardClaimed,
     prepareBatchClaimTx,
     prepareClaimTx,
     wins,

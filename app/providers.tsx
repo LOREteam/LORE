@@ -6,7 +6,12 @@ import { WagmiProvider as PrivyWagmiProvider, createConfig } from '@privy-io/wag
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { http, fallback, defineChain, type Transport } from 'viem';
 import { APP_CHAIN } from './lib/constants';
-import { getStableLineaReadRpcs, isDeprecatedLineaRpc, isUnstableLineaReadRpc } from '../config/publicConfig';
+import {
+  getPreferredLineaRpcs,
+  getStableLineaReadRpcs,
+  isDeprecatedLineaRpc,
+  isUnstableLineaReadRpc,
+} from '../config/publicConfig';
 
 const DEV_PRIVY_APP_ID = 'cmlqkgtmg00og0cjueu4mxmn9';
 
@@ -33,14 +38,19 @@ const ENV_RPCS =
 
 const APP_NETWORK = APP_CHAIN.id === 59144 ? "mainnet" : "sepolia";
 
-const FILTERED_ENV_RPCS = ENV_RPCS
-  .filter((url) => !isDeprecatedLineaRpc(url))
-  .filter((url) => !isUnstableLineaReadRpc(url, APP_NETWORK));
+const BROADCAST_ENV_RPCS = ENV_RPCS.filter((url) => !isDeprecatedLineaRpc(url));
+const READ_ENV_RPCS = BROADCAST_ENV_RPCS.filter((url) => !isUnstableLineaReadRpc(url, APP_NETWORK));
 
-// If env list is provided, use only it. This allows hard-excluding flaky providers in production.
-const RPC_URLS = [...new Set(
-  FILTERED_ENV_RPCS.length > 0
-    ? FILTERED_ENV_RPCS
+// Keep broadcast-capable RPCs (such as Sepolia publicnode) first for Privy raw tx broadcast,
+// while filtering read-unstable endpoints out of wagmi eth_call / multicall transports.
+const BROADCAST_RPC_URLS = [...new Set(
+  BROADCAST_ENV_RPCS.length > 0
+    ? BROADCAST_ENV_RPCS
+    : getPreferredLineaRpcs(undefined, APP_NETWORK),
+)];
+const READ_RPC_URLS = [...new Set(
+  READ_ENV_RPCS.length > 0
+    ? READ_ENV_RPCS
     : getStableLineaReadRpcs(undefined, APP_NETWORK),
 )];
 export const appChain = defineChain({
@@ -48,7 +58,7 @@ export const appChain = defineChain({
   rpcUrls: {
     default: {
       // Privy mostly uses the first RPC here for raw tx broadcast.
-      http: RPC_URLS,
+      http: BROADCAST_RPC_URLS,
     },
   },
 });
@@ -57,11 +67,13 @@ export const wagmiConfig = createConfig({
   chains: [appChain],
   transports: {
     [appChain.id]: fallback([
-      ...RPC_URLS.map((url) => http(url, { timeout: 12_000, retryCount: 1 })),
+      ...READ_RPC_URLS.map((url) => http(url, { timeout: 12_000, retryCount: 1 })),
     ], { rank: false }),
   } as Record<(typeof appChain)["id"], Transport>,
   batch: {
-    multicall: true,
+    multicall: {
+      wait: 16,
+    },
   },
 });
 

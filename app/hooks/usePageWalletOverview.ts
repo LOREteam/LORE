@@ -171,8 +171,8 @@ export function usePageWalletOverview({
     chainId: APP_CHAIN_ID,
     query: {
       enabled: Boolean(normalizedEmbeddedAddress),
-      refetchInterval: isPageVisible ? 12_000 : 45_000,
-      staleTime: isPageVisible ? 30_000 : 90_000,
+      refetchInterval: isPageVisible ? 20_000 : 60_000,
+      staleTime: isPageVisible ? 30_000 : 120_000,
     },
   });
   const embeddedEthBalance = embeddedEthBalanceRaw as WagmiBalanceLike;

@@ -43,11 +43,11 @@ assert.equal(
 assert.equal(
   lineaFees.assertNormalFeeBudget(
     lineaFees.getFallbackFeeOverrides(59144, "normal"),
-    25_600_000n,
+    2_000_000n,
     59144,
   ),
-  1_536_000_000_000_000n,
-  "the largest existing reward-batch fallback must remain within the normal mainnet budget",
+  500_000_000_000_000n,
+  "normal mainnet fallback (0.25 gwei maxFeePerGas) must remain safely within the normal mainnet budget",
 );
 assert.deepEqual(
   lineaFees.mergeFeeOverrides(
@@ -281,8 +281,8 @@ assert.equal(
 const miningAllowanceSource = readFileSync("app/hooks/useMiningAllowance.ts", "utf8");
 assert.match(
   miningAllowanceSource,
-  /buildDirectApprovalWriteRequest[\s\S]*assertKeeperFeeBudget\(approveOverrides, MIN_GAS_APPROVE, APP_CHAIN_ID, "approval"\)[\s\S]*\.\.\.approveOverrides[\s\S]*gas: MIN_GAS_APPROVE/,
-  "the direct approval wallet sink must enforce the bounded gas and fee policy without dropping legacy gasPrice",
+  /buildDirectApprovalWriteRequest[\s\S]*assertNormalFeeBudget\(approveOverrides, MIN_GAS_APPROVE, APP_CHAIN_ID\)[\s\S]*\.\.\.approveOverrides[\s\S]*gas: MIN_GAS_APPROVE/,
+  "the direct approval wallet sink must enforce the bounded normal gas and fee policy without dropping legacy gasPrice",
 );
   assert.match(
     miningAllowanceSource,
@@ -317,7 +317,7 @@ assert.throws(
   /positive bigint/,
   "approval builders must reject a zero-value wallet prompt",
 );
-assert.equal(directLegacyApproval.gas, 90_000n, "direct approval must carry the fixed gas limit");
+assert.equal(directLegacyApproval.gas, 65_000n, "direct approval must carry the fixed gas limit");
 assert.equal(directLegacyApproval.gasPrice, 100_000_000n, "direct approval must preserve bounded legacy gasPrice");
 assert.equal(
   "maxFeePerGas" in directLegacyApproval,
@@ -331,7 +331,7 @@ const attemptedGasOverride = miningAllowance.buildDirectApprovalWriteRequest(
 );
 assert.equal(
   attemptedGasOverride.gas,
-  90_000n,
+  65_000n,
   "runtime-only extra fields must not override the fixed direct approval gas limit",
 );
 
@@ -341,7 +341,7 @@ const directEip1559Approval = miningAllowance.buildDirectApprovalWriteRequest(
   { maxFeePerGas: 1_000_000_000n, maxPriorityFeePerGas: 20_000_000n },
 );
 assert.equal(directEip1559Approval.args[1], 900n, "exact approval must be preserved with EIP-1559 fees");
-assert.equal(directEip1559Approval.gas, 90_000n, "EIP-1559 approval must carry the same fixed gas limit");
+assert.equal(directEip1559Approval.gas, 65_000n, "EIP-1559 approval must carry the same fixed gas limit");
 assert.equal(directEip1559Approval.maxFeePerGas, 1_000_000_000n);
 assert.equal(directEip1559Approval.maxPriorityFeePerGas, 20_000_000n);
 assert.throws(

@@ -26,11 +26,23 @@ interface BuildLineaOreClientRuntimeViewPropsOptions {
   walletRuntime: ReturnType<typeof useLineaOreWalletRuntime>;
   hubRuntime: ReturnType<typeof useLineaOreHubRuntime>;
   onCreateEmbeddedWallet: () => Promise<void>;
+  onExportEmbeddedWallet?: () => void;
+  onLogout?: () => void;
   walletSetupCreating: boolean;
   walletSetupError: string | null;
   readOnlyReason?: string | null;
   alreadyBetInCurrentRound?: boolean;
   onClaimSeasonReward?: Parameters<typeof createLineaOreClientViewProps>[0]["onClaimSeasonReward"];
+  wrongNetwork?: boolean;
+  externalWalletWrongNetwork?: boolean;
+  targetChainName?: string;
+  isSwitchingNetwork?: boolean;
+  onSwitchNetwork?: () => void;
+  exportKeyError?: string | null;
+  minEthWithdrawReserveWei?: bigint;
+  minEthForGas?: number;
+  demoSimulation?: Parameters<typeof createLineaOreClientViewProps>[0]["demoSimulation"];
+  demoRound?: Parameters<typeof createLineaOreClientViewProps>[0]["demoRound"];
 }
 
 export function buildLineaOreClientRuntimeViewProps({
@@ -39,11 +51,23 @@ export function buildLineaOreClientRuntimeViewProps({
   walletRuntime,
   hubRuntime,
   onCreateEmbeddedWallet,
+  onExportEmbeddedWallet,
+  onLogout,
   walletSetupCreating,
   walletSetupError,
   readOnlyReason = null,
   alreadyBetInCurrentRound = false,
   onClaimSeasonReward,
+  wrongNetwork = false,
+  externalWalletWrongNetwork = false,
+  targetChainName,
+  isSwitchingNetwork = false,
+  onSwitchNetwork,
+  exportKeyError = null,
+  minEthWithdrawReserveWei,
+  minEthForGas,
+  demoSimulation,
+  demoRound = null,
 }: BuildLineaOreClientRuntimeViewPropsOptions) {
   const { shell, gameData, wallet, motion, sound, normalizedEmbeddedAddress, chatWalletAddress, coldBootDefaults } =
     baseState;
@@ -125,11 +149,27 @@ export function buildLineaOreClientRuntimeViewProps({
     walletSetupCreating,
     walletSetupError,
     epochDurationChange: gameData.epochDurationChange,
-    exportEmbeddedWallet: wallet.exportEmbeddedWallet,
+    epochBlocksChange: gameData.epochBlocksChange,
+    exportEmbeddedWallet:
+      onExportEmbeddedWallet ??
+      (() => {
+        void wallet.exportEmbeddedWallet().catch((error: unknown) => {
+          const message = error instanceof Error && error.message.trim()
+            ? error.message.trim()
+            : "Unable to open key export modal right now.";
+          if (!/cancel|closed|dismiss/i.test(message)) {
+            shell.notify(`Export key failed: ${message}`, "danger");
+          }
+        });
+      }),
     externalWalletAddress: wallet.externalWalletAddress,
     fetchDeposits,
     fetchWalletTransfers,
     formattedLineaBalance: gameData.formattedLineaBalance,
+    tokenBalanceWei: typeof gameData.tokenBalance?.value === "bigint" ? gameData.tokenBalance.value : null,
+    currentAllowance: typeof gameData.currentAllowance === "bigint" ? gameData.currentAllowance : null,
+    manualBetStage: hubRuntime.manualBetStage ?? null,
+    onLogout,
     walletAuthenticated: wallet.authenticated,
     walletConnected: resolveManualPlayableWalletConnected({
       walletAuthenticated: wallet.authenticated,
@@ -231,6 +271,23 @@ export function buildLineaOreClientRuntimeViewProps({
     withdrawAmount: walletRuntime.withdrawAmount,
     withdrawEthAmount: walletRuntime.withdrawEthAmount,
     cancelPendingTransaction: walletRuntime.cancelPendingTransaction,
+    isReconcilingPendingTx: walletRuntime.isReconcilingPendingTx,
+    reconcilePendingMiningTx: walletRuntime.reconcilePendingMiningTx,
     onClaimSeasonReward,
+    wrongNetwork,
+    externalWalletWrongNetwork,
+    targetChainName,
+    isSwitchingNetwork,
+    onSwitchNetwork,
+    withdrawFeedback: walletRuntime.withdrawFeedback,
+    depositFeedback: walletRuntime.depositFeedback,
+    exportKeyError,
+    lineaBalanceWei: walletRuntime.embeddedTokenBalance?.value ?? null,
+    ethBalanceWei: walletRuntime.embeddedEthBalance?.value ?? null,
+    minEthWithdrawReserveWei,
+    minEthForGas,
+    demoSimulation,
+    demoRound,
+    vaultProps: hubRuntime.vaultProps,
   });
 }

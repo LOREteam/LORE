@@ -1,7 +1,11 @@
 "use client";
 
+import React, { useEffect, useRef, useState } from "react";
 import { getExplorerAddressUrl } from "../../lib/explorerLinks";
+import { formatCompactNumberString } from "../../lib/compactNumber";
 import { shortenAddress } from "../../lib/utils";
+import { useDemoMode } from "../../hooks/useDemoMode";
+import { useReducedMotion } from "../../hooks/useReducedMotion";
 import {
   PRIVY_LOGIN_ACCESSIBLE_NAME,
   type PrivyLoginUiState,
@@ -11,6 +15,11 @@ import {
   type WalletBalanceDataStatus,
 } from "../../lib/walletBalanceDataStatus";
 import { UiButton } from "../ui/UiButton";
+import { UI_ASSETS } from "../../../config/uiAssets";
+import { RasterLayer } from "../ui/RasterAsset";
+
+const BTN_STONE_RED_SRC = "/assets/ui/btn-stone-red.webp";
+const LOW_ETH_GAS_THRESHOLD = 0.0005;
 
 interface HeaderWalletCardProps {
   authenticated: boolean;
@@ -26,36 +35,236 @@ interface HeaderWalletCardProps {
   privyEthBalanceStatus?: WalletBalanceDataStatus;
   privyTokenBalance: string;
   privyTokenBalanceStatus?: WalletBalanceDataStatus;
+  muted?: boolean;
+  onToggleMute?: () => void;
 }
 
-function HeaderWalletActions({
-  onLogout,
-  onOpenWalletSettings,
-}: Pick<HeaderWalletCardProps, "onLogout" | "onOpenWalletSettings">) {
+function HeaderWalletUtilityBar({
+  demoEnabled,
+  onToggleDemo,
+  muted,
+  onToggleMute,
+  reducedMotion,
+  onToggleMotion,
+}: {
+  demoEnabled: boolean;
+  onToggleDemo: () => void;
+  muted: boolean;
+  onToggleMute?: () => void;
+  reducedMotion: boolean;
+  onToggleMotion: () => void;
+}) {
   return (
-    <div className="flex gap-1 p-1 border-b border-violet-500/15 bg-surface-raised">
-      <UiButton
-        onClick={onOpenWalletSettings}
-        variant="secondary"
-        size="sm"
-        uppercase
-        className="flex-2 min-h-11 min-w-0 rounded-md px-2 text-[11px] tracking-[0.08em] focus-visible:ring-2 focus-visible:ring-violet-300/70"
+    <div
+      role="group"
+      aria-label="Miner vault quick switches"
+      className="grid w-full grid-cols-[minmax(0,1.32fr)_minmax(0,1.02fr)_minmax(0,0.72fr)] gap-1.5"
+    >
+      <button
+        type="button"
+        data-testid="wallet-demo-toggle"
+        onClick={onToggleDemo}
+        aria-pressed={demoEnabled}
+        aria-label={demoEnabled ? "Disable Demo Mode" : "Enable Demo Mode"}
+        title={demoEnabled ? "Demo Mode ON — click for live chain" : "Practice in Demo Mode (1,000 virtual LINEA)"}
+        className={`lore-pressable inline-flex min-h-11 min-w-11 min-[900px]:min-h-6.5 min-[900px]:min-w-0 min-[900px]:h-6.5 items-center justify-center gap-1 rounded-md border px-1.5 text-[10.5px] font-bold tracking-[0.02em] whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300/80 ${
+          demoEnabled
+            ? "border-amber-400/55 bg-[#2b2216] text-amber-100 shadow-[inset_0_1px_0_rgba(253,230,138,0.2)] hover:bg-[#35291a]"
+            : "border-[#454a54]/50 bg-[#1b1d21]/95 text-[#cbbda9] shadow-[inset_0_1px_2px_rgba(0,0,0,0.45)] hover:border-[#5b6270]/65 hover:bg-[#23262c] hover:text-[#f3ece1]"
+        }`}
       >
-        Settings
-      </UiButton>
-      <UiButton
-        onClick={onLogout}
-        variant="ghost"
-        size="sm"
-        uppercase
-        className="flex-1 min-h-11 min-w-0 rounded-md px-2 text-[11px] tracking-[0.08em] text-gray-300 hover:border-red-500/30 hover:bg-red-500/10 hover:text-red-300 focus-visible:ring-2 focus-visible:ring-red-300/70"
-        title="Log out (use carefully)"
+        <span
+          aria-hidden="true"
+          className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+            demoEnabled
+              ? "bg-amber-400 shadow-[0_0_6px_rgba(251,191,36,0.9)]"
+              : "bg-[#585e6a]"
+          }`}
+        />
+        <span>{demoEnabled ? "Exit Demo" : "Demo"}</span>
+      </button>
+
+      <button
+        type="button"
+        data-testid="wallet-sound-toggle"
+        onClick={() => onToggleMute?.()}
+        aria-pressed={!muted}
+        aria-label={muted ? "Unmute sounds" : "Mute sounds"}
+        title={muted ? "Unmute sounds" : "Mute sounds"}
+        className={`lore-pressable inline-flex min-h-11 min-w-11 min-[900px]:min-h-6.5 min-[900px]:min-w-0 min-[900px]:h-6.5 items-center justify-center gap-1 rounded-md border px-2 text-[10.5px] font-bold tracking-[0.03em] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300/80 ${
+          !muted
+            ? "border-[#454a54]/65 bg-[#23262c] text-[#f3ece1] shadow-[inset_0_1px_0_rgba(255,255,255,0.08)] hover:border-[#636b7a]/75 hover:bg-[#2a2e36]"
+            : "border-[#454a54]/45 bg-[#1b1d21]/95 text-[#a9b0bc] shadow-[inset_0_1px_2px_rgba(0,0,0,0.45)] hover:border-[#5b6270]/65 hover:bg-[#23262c] hover:text-[#f3ece1]"
+        }`}
       >
-        Out
-      </UiButton>
+        {muted ? (
+          <svg aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-[#8b93a1]" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+            <path strokeLinecap="round" strokeLinejoin="round" d="M5.586 15H4a1 1 0 01-1-1v-4a1 1 0 011-1h1.586l4.707-4.707C10.923 3.663 12 4.109 12 5v14c0 .891-1.077 1.337-1.707.707L5.586 15z" />
+            <path strokeLinecap="round" strokeLinejoin="round" d="M17 14l2-2m0 0l2-2m-2 2l-2-2m2 2l2 2" />
+          </svg>
+        ) : (
+          <svg aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-amber-300" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+            <path strokeLinecap="round" strokeLinejoin="round" d="M15.536 8.464a5 5 0 010 7.072M5.586 15H4a1 1 0 01-1-1v-4a1 1 0 011-1h1.586l4.707-4.707C10.923 3.663 12 4.109 12 5v14c0 .891-1.077 1.337-1.707.707L5.586 15z" />
+          </svg>
+        )}
+        <span className="truncate">Sound</span>
+      </button>
+
+      <button
+        type="button"
+        data-testid="wallet-fx-toggle"
+        onClick={onToggleMotion}
+        aria-pressed={!reducedMotion}
+        aria-label={reducedMotion ? "Enable motion effects" : "Reduce motion effects"}
+        title={reducedMotion ? "Motion effects OFF — click to enable" : "Motion effects ON — click to reduce"}
+        className={`lore-pressable inline-flex min-h-11 min-w-11 min-[900px]:min-h-6.5 min-[900px]:min-w-0 min-[900px]:h-6.5 items-center justify-center gap-1.5 rounded-md border px-2 text-[10.5px] font-bold tracking-[0.03em] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300/80 ${
+          !reducedMotion
+            ? "border-[#454a54]/65 bg-[#23262c] text-[#f3ece1] shadow-[inset_0_1px_0_rgba(255,255,255,0.08)] hover:border-[#636b7a]/75 hover:bg-[#2a2e36]"
+            : "border-[#454a54]/45 bg-[#1b1d21]/95 text-[#a9b0bc] shadow-[inset_0_1px_2px_rgba(0,0,0,0.45)] hover:border-[#5b6270]/65 hover:bg-[#23262c] hover:text-[#f3ece1]"
+        }`}
+      >
+        <span
+          aria-hidden="true"
+          className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+            !reducedMotion
+              ? "bg-cyan-300 shadow-[0_0_5px_rgba(103,232,249,0.85)]"
+              : "bg-[#585e6a]"
+          }`}
+        />
+        <span className="truncate">FX</span>
+      </button>
     </div>
   );
 }
+
+function HeaderWalletActionPills({
+  onLogout,
+  onOpenWalletSettings,
+}: Pick<HeaderWalletCardProps, "onLogout" | "onOpenWalletSettings">) {
+  const [confirmLogout, setConfirmLogout] = useState(false);
+
+  useEffect(() => {
+    if (!confirmLogout) return;
+    const timeoutId = window.setTimeout(() => setConfirmLogout(false), 3500);
+    return () => window.clearTimeout(timeoutId);
+  }, [confirmLogout]);
+
+  return (
+    <div className="flex w-full items-center gap-1.5">
+      <button
+        type="button"
+        onClick={() => {
+          setConfirmLogout(false);
+          onOpenWalletSettings();
+        }}
+        aria-label="Settings"
+        title="Wallet settings"
+        className="lore-display lore-stone-text lore-pressable relative inline-flex h-11 min-w-11 flex-1 min-[900px]:h-7.5 items-center justify-center gap-1.5 overflow-hidden rounded-md border border-[#454a54]/55 bg-[#23262c] px-3 text-[11px] font-bold uppercase tracking-[0.05em] text-[#f3ece1] shadow-[inset_0_1px_0_rgba(255,255,255,0.1)] hover:brightness-115 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300/80"
+      >
+        <RasterLayer src={UI_ASSETS.betPanel.btnChip} fallbackSrc={UI_ASSETS.sidebar.navStone} fit="fill" />
+        <svg
+          aria-hidden="true"
+          className="relative z-10 h-3.5 w-3.5 shrink-0 text-[#dfd4c3]"
+          fill="none"
+          viewBox="0 0 24 24"
+          stroke="currentColor"
+          strokeWidth={2}
+        >
+          <path strokeLinecap="round" strokeLinejoin="round" d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z" />
+          <circle cx="12" cy="12" r="3" />
+        </svg>
+        <span className="relative z-10">Settings</span>
+      </button>
+      <button
+        type="button"
+        data-testid="wallet-logout-button"
+        onClick={() => {
+          if (!confirmLogout) {
+            setConfirmLogout(true);
+            return;
+          }
+          setConfirmLogout(false);
+          onLogout();
+        }}
+        aria-label={confirmLogout ? "Confirm log out" : "Log out"}
+        title={confirmLogout ? "Tap again to confirm log out" : "Log out (tap twice to confirm)"}
+        className={`lore-display lore-pressable relative inline-flex h-11 min-w-11 min-[900px]:h-7.5 min-[900px]:min-w-[4.4rem] items-center justify-center overflow-hidden rounded-md border px-3 text-[11px] font-bold uppercase tracking-[0.05em] transition-[transform,filter,border-color,background-color] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-400 ${
+          confirmLogout
+            ? "border-red-300/85 bg-[#5c1d22] text-red-50 ring-1 ring-red-400/45 shadow-[inset_0_1px_0_rgba(254,226,226,0.34)] hover:brightness-115"
+            : "border-red-400/55 bg-[#3d171b] text-red-100 shadow-[inset_0_1px_0_rgba(254,202,202,0.22)] hover:border-red-300/75 hover:brightness-112"
+        }`}
+      >
+        <RasterLayer
+          src={BTN_STONE_RED_SRC}
+          fallbackSrc={UI_ASSETS.betPanel.btnChip}
+          fit="fill"
+          className={confirmLogout ? "opacity-92 brightness-110" : "opacity-88"}
+        />
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 z-[1] bg-gradient-to-b from-red-500/20 via-red-950/32 to-black/38"
+        />
+        <span className="lore-stone-text relative z-10 text-red-50">
+          {confirmLogout ? "Sure?" : "Out"}
+        </span>
+      </button>
+    </div>
+  );
+}
+
+interface BalanceDeltaIndicator {
+  key: number;
+  direction: "up" | "down";
+  label: string;
+}
+
+function parseNumericBalanceValue(raw: string): number | null {
+  const cleaned = raw.replace(/,/g, "").trim();
+  if (!cleaned || cleaned === "—" || cleaned === "Unavailable" || cleaned === "Error") return null;
+  const parsed = Number.parseFloat(cleaned);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+function formatBalanceDeltaLabel(diff: number, decimals: number): string {
+  const sign = diff > 0 ? "+" : "-";
+  const abs = Math.abs(diff);
+  if (abs < Math.pow(10, -decimals)) {
+    return `${sign}<${Math.pow(10, -decimals).toFixed(decimals)}`;
+  }
+  return `${sign}${abs.toFixed(decimals).replace(/\.?0+$/, (m) => (m.startsWith(".") ? "" : m))}`;
+}
+
+function useBalanceDeltaIndicator(rawValue: string, decimals: number): BalanceDeltaIndicator | null {
+  const prevValueRef = useRef<number | null>(null);
+  const seqRef = useRef(0);
+  const [delta, setDelta] = useState<BalanceDeltaIndicator | null>(null);
+
+  useEffect(() => {
+    const parsed = parseNumericBalanceValue(rawValue);
+    if (parsed === null) return;
+    const prev = prevValueRef.current;
+    prevValueRef.current = parsed;
+    if (prev === null) return;
+
+    const diff = parsed - prev;
+    if (Math.abs(diff) < 1e-8) return;
+
+    seqRef.current += 1;
+    setDelta({
+      key: seqRef.current,
+      direction: diff > 0 ? "up" : "down",
+      label: formatBalanceDeltaLabel(diff, decimals),
+    });
+
+    const timer = window.setTimeout(() => {
+      setDelta(null);
+    }, 1500);
+    return () => window.clearTimeout(timer);
+  }, [rawValue, decimals]);
+
+  return delta;
+}
+
 type HeaderWalletBalanceState = "error" | "loading" | "refreshing" | "ready" | "stale" | "unavailable";
 
 export function formatHeaderWalletBalanceUpdatedAt(updatedAt: number | null): string | null {
@@ -110,7 +319,8 @@ export function getHeaderWalletBalancePresentation(
   }
   return { state: "ready", text: value, suffix: asset, label: `${asset} balance ${value}` };
 }
-export function HeaderWalletCard({
+
+export const HeaderWalletCard = React.memo(function HeaderWalletCard({
   authenticated,
   loginState,
   embeddedWalletAddress,
@@ -124,24 +334,51 @@ export function HeaderWalletCard({
   privyEthBalanceStatus = UNKNOWN_WALLET_BALANCE_DATA_STATUS,
   privyTokenBalance,
   privyTokenBalanceStatus = UNKNOWN_WALLET_BALANCE_DATA_STATUS,
+  muted = false,
+  onToggleMute,
 }: HeaderWalletCardProps) {
+  const { demoState, setDemoEnabled } = useDemoMode();
+  const { reducedMotion, setReducedMotion } = useReducedMotion();
+
   const explorerAddressUrl = getExplorerAddressUrl(embeddedWalletAddress);
   const ethBalancePresentation = getHeaderWalletBalancePresentation("ETH", privyEthBalance, privyEthBalanceStatus);
   const tokenBalancePresentation = getHeaderWalletBalancePresentation("LINEA", privyTokenBalance, privyTokenBalanceStatus);
+  const tokenCompact = formatCompactNumberString(tokenBalancePresentation.text);
+  const ethCompact = formatCompactNumberString(ethBalancePresentation.text);
+
+  const tokenTitle = tokenCompact.isCompact
+    ? `${tokenCompact.full} LINEA — ${tokenBalancePresentation.label}`
+    : tokenBalancePresentation.label;
+  const ethTitle = ethCompact.isCompact
+    ? `${ethCompact.full} ETH — ${ethBalancePresentation.label}`
+    : ethBalancePresentation.label;
+
+  const parsedEth = parseNumericBalanceValue(privyEthBalance);
+  const hasKnownEthReading =
+    parsedEth !== null &&
+    (ethBalancePresentation.state === "ready" ||
+      ethBalancePresentation.state === "refreshing" ||
+      ethBalancePresentation.state === "stale");
+  const isLowEth = hasKnownEthReading && parsedEth < LOW_ETH_GAS_THRESHOLD;
+
+  const tokenDelta = useBalanceDeltaIndicator(privyTokenBalance, 2);
+  const ethDelta = useBalanceDeltaIndicator(privyEthBalance, 4);
+  const hasDownPulse = tokenDelta?.direction === "down" || ethDelta?.direction === "down";
+  const hasUpPulse = !hasDownPulse && (tokenDelta?.direction === "up" || ethDelta?.direction === "up");
   const ethBalanceClass = ethBalancePresentation.state === "error"
-    ? "font-semibold text-red-100"
+    ? "font-semibold text-red-200"
     : ethBalancePresentation.state === "unavailable"
-      ? "font-semibold text-amber-100"
-      : ethBalancePresentation.state === "refreshing" || ethBalancePresentation.state === "stale"
+      ? "font-semibold text-amber-200"
+      : ethBalancePresentation.state === "stale"
         ? "text-amber-200/90"
-        : "text-gray-400";
+        : "text-sky-200";
   const tokenBalanceClass = tokenBalancePresentation.state === "error"
-    ? "text-red-100"
+    ? "text-red-200"
     : tokenBalancePresentation.state === "unavailable"
-      ? "text-amber-200/85"
-      : tokenBalancePresentation.state === "refreshing" || tokenBalancePresentation.state === "stale"
+      ? "text-amber-200/90"
+      : tokenBalancePresentation.state === "stale"
         ? "text-amber-100"
-        : "text-white";
+        : "text-[#f3f1ee]";
   const showLoginReload = Boolean(
     loginState.error && (loginState.error.includes("still loading") || loginState.error.includes("timed out")),
   );
@@ -153,167 +390,339 @@ export function HeaderWalletCard({
       role="group"
       aria-label={authenticated ? "Wallet account" : "Wallet login"}
       tabIndex={-1}
-      className="min-[900px]:col-span-3 min-[900px]:min-h-22.5 min-w-0 flex flex-col rounded-xl border border-violet-500/10 bg-surface-raised shadow-[0_0_16px_rgba(139,92,246,0.05)] overflow-hidden"
+      className={`hud-glass relative min-[900px]:col-span-4 min-[900px]:h-full min-w-0 flex flex-col justify-between border-0 bg-transparent transition-colors duration-200 overflow-visible ${
+        hasDownPulse
+          ? "ring-1 ring-red-400/70 rounded-xl"
+          : hasUpPulse
+            ? "ring-1 ring-emerald-400/70 rounded-xl"
+            : ""
+      }`}
     >
-      {!authenticated ? (
-        <div className="flex h-full min-h-14 flex-col justify-center gap-1 p-1">
-          <span id="header-privy-login-status" className="sr-only" role="status" aria-live="polite" aria-atomic="true">
-            {loginState.statusAnnouncement}
-          </span>
-          <UiButton
-            id="header-privy-login-trigger"
-            onClick={(event) => onLogin(event.currentTarget, event.currentTarget.closest<HTMLElement>("[data-privy-login-focus-root]"))}
-            aria-label={PRIVY_LOGIN_ACCESSIBLE_NAME}
-            aria-describedby="header-privy-login-status"
-            aria-haspopup="dialog"
-            aria-expanded={loginState.modalOpen}
-            aria-busy={loginState.busy}
-            disabled={loginState.disabled}
-            title={
-              !loginState.error && loginState.modalOpen
-                ? "Wallet login dialog is open"
-                : loginState.error
-                  ? loginState.error
-                  : loginState.busy
-                ? "Wallet login is still loading"
-                : "Open wallet login"
-            }
-            variant={!loginState.disabled ? "secondary" : "pending"}
-            size="md"
-            fullWidth
-            uppercase
-            className="h-12 min-h-12 rounded-xl border-violet-300/14 bg-linear-to-r from-violet-700/38 via-violet-600/32 to-indigo-600/38 px-4 py-2 text-[11px] font-black tracking-[0.1em] text-violet-100 shadow-[inset_0_1px_0_rgba(255,255,255,0.055)] hover:border-violet-300/24 hover:from-violet-600/46 hover:via-violet-500/38 hover:to-indigo-500/46 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.08),0_0_18px_rgba(124,58,237,0.12)]"
-          >
-            {loginState.buttonText}
-          </UiButton>
-          {loginState.error && (
-            <div
-              role="status"
-              aria-live="polite"
-              className="flex min-h-11 items-center justify-center gap-2 px-1"
-            >
-              <p className="min-w-0 truncate text-center text-[11px] font-semibold leading-tight text-red-300/90">
-                {loginState.error}
-              </p>
-              {showLoginReload && (
-                <button
-                  type="button"
-                  onClick={() => window.location.reload()}
-                  aria-label="Reload page to retry wallet login"
-                  title="Reload page to retry wallet login"
-                  className="inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded border border-red-300/20 px-3 py-1 text-[9px] font-black uppercase tracking-[0.08em] text-red-100 outline-none transition-colors hover:border-red-300/35 hover:bg-red-400/10 focus-visible:ring-2 focus-visible:ring-red-300/70 focus-visible:ring-offset-2 focus-visible:ring-offset-[#090914]"
-                >
-                  Reload
-                </button>
-              )}
-            </div>
-          )}
-        </div>
-      ) : embeddedWalletAddress ? (
-        <>
-          <HeaderWalletActions onLogout={onLogout} onOpenWalletSettings={onOpenWalletSettings} />
-          <div className="flex-1 min-h-0 px-3 py-1 bg-violet-500/6 flex flex-col gap-0.5">
-            <div className="flex items-center justify-between">
-              <span className="text-[11px] text-gray-400 font-bold uppercase tracking-[0.08em]">Privy</span>
-              <span className="text-[11px] font-bold uppercase tracking-[0.08em] flex items-center gap-1 text-emerald-400">
-                <span className="w-1 h-1 rounded-full bg-emerald-400" />
-                Active
+      <RasterLayer
+        src={UI_ASSETS.header.panelWallet}
+        fallbackSrc={UI_ASSETS.header.panelStone}
+        fit="fill"
+        className="drop-shadow-[0_8px_14px_rgba(0,0,0,0.72)]"
+      />
+      <div className="relative z-10 flex flex-1 flex-col justify-between gap-1.5 px-[1.125rem] pt-[1.05rem] pb-3 min-[900px]:px-[1.375rem] min-[900px]:pt-[1.125rem] min-[900px]:pb-2.5">
+        {!authenticated ? (
+          <div className="flex h-full flex-col justify-between gap-1.5">
+            <span id="header-privy-login-status" className="sr-only" role="status" aria-live="polite" aria-atomic="true">
+              {loginState.statusAnnouncement}
+            </span>
+
+            {/* Guest Top Strip */}
+            <div className="flex w-full items-center justify-between gap-2 border-b border-[#454a54]/45 px-0.5 pb-1">
+              <span className="inline-flex min-w-0 items-center gap-1.5">
+                <span
+                  aria-hidden="true"
+                  className={`h-2 w-2 shrink-0 rounded-full ${
+                    demoState.enabled
+                      ? "bg-amber-400 shadow-[0_0_6px_rgba(251,191,36,0.85)]"
+                      : "bg-[#6b7280]"
+                  }`}
+                />
+                <span className="lore-display truncate text-[11px] font-bold uppercase tracking-[0.06em] text-[#f3ece1]">
+                  Guest Miner
+                </span>
               </span>
-            </div>
-            <div className="flex items-center gap-1">
-              <button
-                type="button"
-                onClick={onCopyEmbeddedAddress}
-                aria-label={embeddedAddressCopied ? "Privy wallet address copied" : "Copy Privy wallet address"}
-                className={embeddedAddressCopied ? "group inline-flex min-h-11 items-center gap-1 rounded px-2 text-[11px] font-mono font-bold leading-tight text-emerald-200 drop-shadow-[0_0_10px_rgba(52,211,153,0.3)] transition-colors duration-200 focus-visible:ring-2 focus-visible:ring-emerald-300/70" : "group inline-flex min-h-11 items-center gap-1 rounded px-2 text-[11px] font-mono font-bold leading-tight text-emerald-300 drop-shadow-[0_0_6px_rgba(52,211,153,0.2)] transition-colors hover:text-emerald-200 focus-visible:ring-2 focus-visible:ring-emerald-300/70"}
-                title={embeddedAddressCopied ? "Copied" : "Copy address"}
-              >
-                {embeddedAddressCopied ? "Copied" : shortenAddress(embeddedWalletAddress)}
-                {embeddedAddressCopied ? (
-                  <svg className="w-2.5 h-2.5 text-emerald-300 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}>
-                    <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
-                  </svg>
-                ) : (
-                  <svg className="w-2.5 h-2.5 text-emerald-400/40 group-hover:text-emerald-300 transition-colors shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-                    <rect x="9" y="9" width="13" height="13" rx="2" />
-                    <path d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1" />
-                  </svg>
-                )}
-              </button>
-              {explorerAddressUrl && (
-                <a
-                  href={explorerAddressUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded text-emerald-300 transition-colors hover:text-emerald-200 focus-visible:ring-2 focus-visible:ring-emerald-300/70"
-                  aria-label="Open Privy wallet address in explorer"
-                  title="Open wallet in explorer"
-                >
-                  <svg className="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2}>
-                    <path d="M14 3h7v7" />
-                    <path d="M10 14 21 3" />
-                    <path d="M21 14v5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5" />
-                  </svg>
-                </a>
-              )}
-            </div>
-            <div className="flex flex-col items-start gap-0.5 text-[11px] leading-tight min-[420px]:flex-row min-[420px]:items-center min-[420px]:justify-between">
-              <span
-                aria-label={ethBalancePresentation.label}
-                className={`lore-nums ${ethBalanceClass}`}
-                data-balance-state={ethBalancePresentation.state}
-                title={ethBalancePresentation.label}
-              >
-                {ethBalancePresentation.state === "loading" ? <span className="inline-block h-3 w-12 animate-pulse rounded bg-white/10" /> : ethBalancePresentation.text}<span className="text-gray-300 font-medium"> {ethBalancePresentation.suffix}</span>
-                {ethBalancePresentation.state === "refreshing" && <span className="ml-1 text-[11px] font-bold uppercase tracking-[0.06em] text-amber-100">Refreshing</span>}
-                {ethBalancePresentation.state === "stale" && <span className="ml-1 text-[11px] font-bold uppercase tracking-[0.06em] text-amber-100">Stale</span>}
-                {ethBalancePresentation.state === "error" && <span className="ml-1 text-[11px] font-bold uppercase tracking-[0.06em] text-red-100">RPC error</span>}
-              </span>
-              <span
-                aria-label={tokenBalancePresentation.label}
-                className={`lore-nums text-[13px] font-black leading-none min-[900px]:text-sm ${tokenBalanceClass}`}
-                data-balance-state={tokenBalancePresentation.state}
-                title={tokenBalancePresentation.label}
-              >
-                {tokenBalancePresentation.state === "loading" ? <span className="inline-block h-3 w-16 animate-pulse rounded bg-white/10" /> : tokenBalancePresentation.text}<span className="text-[11px] font-medium text-gray-300"> {tokenBalancePresentation.suffix}</span>
-                {tokenBalancePresentation.state === "refreshing" && <span className="ml-1 text-[11px] font-bold uppercase tracking-[0.06em] text-amber-100">Refreshing</span>}
-                {tokenBalancePresentation.state === "stale" && <span className="ml-1 text-[11px] font-bold uppercase tracking-[0.06em] text-amber-100">Stale</span>}
-                {tokenBalancePresentation.state === "error" && <span className="ml-1 text-[11px] font-bold uppercase tracking-[0.06em] text-red-100">RPC error</span>}
+              <span className="shrink-0 rounded border border-[#454a54]/55 bg-[#1b1d21]/92 px-1.5 py-0.5 text-[10px] font-bold tracking-[0.04em] text-[#cbbda9]">
+                Linea L2
               </span>
             </div>
 
+            {/* Guest Concise Vault Status + Tactile Stone Login CTA */}
+            <div className="flex flex-col items-center justify-center gap-1.5">
+              <p className="w-full min-w-0 truncate text-center text-[10.5px] xl:text-[11px] font-medium leading-tight text-[#dfd4c3]">
+                1,000 virtual LINEA in Demo or connect wallet
+              </p>
+              <UiButton
+                id="header-privy-login-trigger"
+                onClick={(event) => onLogin(event.currentTarget, event.currentTarget.closest<HTMLElement>("[data-privy-login-focus-root]"))}
+                aria-label={PRIVY_LOGIN_ACCESSIBLE_NAME}
+                aria-describedby="header-privy-login-status"
+                aria-haspopup="dialog"
+                aria-expanded={loginState.modalOpen}
+                aria-busy={loginState.busy}
+                disabled={loginState.disabled}
+                title={
+                  !loginState.error && loginState.modalOpen
+                    ? "Wallet login dialog is open"
+                    : loginState.error
+                      ? loginState.error
+                      : loginState.busy
+                        ? "Wallet login is still loading"
+                        : "Open wallet login"
+                }
+                variant={!loginState.disabled ? "primary" : "pending"}
+                size="md"
+                fullWidth
+                className="relative h-11 min-h-11 min-[900px]:h-8.5 min-[900px]:min-h-8.5 overflow-visible rounded-lg !border-0 !bg-transparent hover:!bg-transparent hover:brightness-110 px-4 py-1.5 text-[13px] font-bold"
+              >
+                <RasterLayer src={UI_ASSETS.betPanel.btnStone} fit="fill" />
+                <span className="lore-display lore-stone-text relative z-10">{loginState.buttonText}</span>
+              </UiButton>
+
+              {loginState.error && (
+                <div
+                  role="status"
+                  aria-live="polite"
+                  className="flex min-h-8 w-full items-center justify-center gap-2 rounded-md border border-red-400/35 bg-[#231619]/90 px-2 py-1"
+                >
+                  <p className="min-w-0 truncate text-center text-xs font-medium leading-tight text-red-200">
+                    {loginState.error}
+                  </p>
+                  {showLoginReload && (
+                    <button
+                      type="button"
+                      onClick={() => window.location.reload()}
+                      aria-label="Reload page to retry wallet login"
+                      title="Reload page to retry wallet login"
+                      className="inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg border border-red-400/35 bg-[#34161a] px-2.5 py-1 text-xs font-semibold text-red-100 outline-none transition-colors hover:border-red-300/50 hover:bg-[#451c21] focus-visible:ring-2 focus-visible:ring-red-400"
+                    >
+                      Reload
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+
+            <HeaderWalletUtilityBar
+              demoEnabled={demoState.enabled}
+              onToggleDemo={() => setDemoEnabled(!demoState.enabled)}
+              muted={muted}
+              onToggleMute={onToggleMute}
+              reducedMotion={reducedMotion}
+              onToggleMotion={() => setReducedMotion(!reducedMotion)}
+            />
           </div>
-        </>
-      ) : embeddedWalletSyncing ? (
-        <>
-          <HeaderWalletActions onLogout={onLogout} onOpenWalletSettings={onOpenWalletSettings} />
-          <div className="flex-1 min-h-0 px-3 py-1 bg-violet-500/6 flex flex-col gap-1">
-            <div className="flex items-center justify-between">
-              <span className="text-[11px] text-gray-400 font-bold uppercase tracking-[0.08em]">Privy</span>
-              <span className="text-[11px] font-bold uppercase tracking-[0.08em] flex items-center gap-1 text-violet-300/90">
-                <span className="w-1 h-1 rounded-full bg-violet-300" />
-                Syncing
+        ) : embeddedWalletAddress ? (
+          <div className="flex flex-1 flex-col justify-between gap-1.5">
+            {/* Authenticated Top Strip: Identity + Gas Readiness */}
+            <div className="flex w-full items-center justify-between gap-1.5 border-b border-[#454a54]/45 px-0.5 pb-1">
+              <div className="flex min-w-0 items-center gap-1">
+                <span
+                  className="inline-flex shrink-0 items-center gap-1 text-xs font-semibold text-emerald-400"
+                  title="Privy wallet active"
+                >
+                  <span className="h-2 w-2 rounded-full bg-emerald-400 shadow-[0_0_6px_rgba(52,211,153,0.75)]" />
+                  <span className="sr-only">Active</span>
+                </span>
+                <button
+                  type="button"
+                  onClick={onCopyEmbeddedAddress}
+                  aria-label={embeddedAddressCopied ? "Privy wallet address copied" : "Copy Privy wallet address"}
+                  className={
+                    embeddedAddressCopied
+                      ? "group inline-flex min-h-11 min-[900px]:min-h-6 min-w-0 items-center gap-1 rounded px-1 text-[12px] lore-nums font-bold leading-tight text-emerald-200 transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300/80"
+                      : "group inline-flex min-h-11 min-[900px]:min-h-6 min-w-0 items-center gap-1 rounded px-1 text-[12px] lore-nums font-bold leading-tight text-[#f3ece1] transition-colors hover:text-emerald-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300/80"
+                  }
+                  title={embeddedAddressCopied ? "Copied" : "Copy address"}
+                >
+                  <span className="truncate">{embeddedAddressCopied ? "Copied" : shortenAddress(embeddedWalletAddress)}</span>
+                  {embeddedAddressCopied ? (
+                    <svg className="h-3.5 w-3.5 shrink-0 text-emerald-300" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}>
+                      <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
+                    </svg>
+                  ) : (
+                    <svg className="h-3.5 w-3.5 shrink-0 text-[#b8bec9] transition-colors group-hover:text-emerald-200" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                      <rect x="9" y="9" width="13" height="13" rx="2" />
+                      <path d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1" />
+                    </svg>
+                  )}
+                </button>
+                {explorerAddressUrl && (
+                  <a
+                    href={explorerAddressUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex min-h-11 min-w-11 min-[900px]:min-h-6 min-[900px]:min-w-6 shrink-0 items-center justify-center rounded text-[#b8bec9] transition-colors hover:text-amber-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300/80"
+                    aria-label="Open Privy wallet address in explorer"
+                    title="Open wallet in explorer"
+                  >
+                    <svg className="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2}>
+                      <path d="M14 3h7v7" />
+                      <path d="M10 14 21 3" />
+                      <path d="M21 14v5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5" />
+                    </svg>
+                  </a>
+                )}
+              </div>
+
+              {hasKnownEthReading ? (
+                <span
+                  title={isLowEth ? "Low Linea ETH for gas (< 0.0005 ETH)" : "Linea L2 gas ready"}
+                  className={`inline-flex shrink-0 items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-bold leading-none ${
+                    isLowEth
+                      ? "border-amber-400/45 bg-[#2b2216] text-amber-200"
+                      : "border-emerald-400/35 bg-[#16251f] text-emerald-200"
+                  }`}
+                >
+                  <span
+                    aria-hidden="true"
+                    className={`h-1.5 w-1.5 rounded-full ${isLowEth ? "bg-amber-400" : "bg-emerald-400"}`}
+                  />
+                  {isLowEth ? "Low ETH" : "Gas OK"}
+                </span>
+              ) : (
+                <span className="shrink-0 rounded border border-[#454a54]/55 bg-[#1b1d21]/92 px-1.5 py-0.5 text-[10px] font-bold leading-none text-[#cbbda9]">
+                  Linea
+                </span>
+              )}
+            </div>
+
+            {/* Middle Strip: Two-Column Recessed Dark-Grey Stone Balance Slots */}
+            <div className="grid w-full grid-cols-2 gap-1.5">
+              <div className="relative flex min-w-0 flex-col justify-center rounded-md border border-[#454a54]/45 bg-[#1b1d21]/92 px-2.5 py-1 shadow-[inset_0_1px_2px_rgba(0,0,0,0.55)]">
+                <span className="lore-display text-[9.5px] font-bold uppercase tracking-[0.05em] text-[#b4bcc8] leading-none">
+                  Vault
+                </span>
+                <span
+                  key={tokenDelta ? `tok-${tokenDelta.key}` : "tok-steady"}
+                  aria-label={tokenBalancePresentation.label}
+                  className={`relative mt-0.5 block min-w-0 max-w-full truncate lore-nums lore-stone-text text-[14.5px] sm:text-[15.5px] font-bold leading-tight tracking-tight ${tokenBalanceClass} ${
+                    tokenDelta
+                      ? tokenDelta.direction === "down"
+                        ? "animate-balance-flash-down"
+                        : "animate-balance-flash-up"
+                      : ""
+                  }`}
+                  data-balance-state={tokenBalancePresentation.state}
+                  title={tokenTitle}
+                >
+                  {tokenBalancePresentation.state === "loading" ? (
+                    <span className="inline-block h-3.5 w-14 animate-pulse rounded bg-white/10" />
+                  ) : (
+                    tokenCompact.compact
+                  )}
+                  <span className="lore-display text-[10px] font-bold text-amber-300"> {tokenBalancePresentation.suffix}</span>
+                  {tokenDelta && (
+                    <span
+                      aria-hidden="true"
+                      className={`pointer-events-none absolute -top-4 left-1/2 -translate-x-1/2 whitespace-nowrap rounded-full px-2 py-0.5 text-xs font-bold shadow-lg ${
+                        tokenDelta.direction === "down"
+                          ? "animate-balance-delta-down border border-red-400/40 bg-[#2a1216] text-red-200"
+                          : "animate-balance-delta-up border border-emerald-400/40 bg-[#13241f] text-emerald-200"
+                      }`}
+                    >
+                      {tokenDelta.label} LINEA
+                    </span>
+                  )}
+                  {tokenBalancePresentation.state === "refreshing" && <span className="sr-only">Refreshing</span>}
+                  {tokenBalancePresentation.state === "stale" && <span className="ml-1 text-[10.5px] font-semibold text-amber-200">Stale</span>}
+                  {tokenBalancePresentation.state === "error" && <span className="ml-1 text-[10.5px] font-semibold text-red-200">RPC error</span>}
+                </span>
+              </div>
+
+              <div className="relative flex min-w-0 flex-col justify-center rounded-md border border-[#454a54]/45 bg-[#1b1d21]/92 px-2.5 py-1 shadow-[inset_0_1px_2px_rgba(0,0,0,0.55)]">
+                <span className="lore-display text-[9.5px] font-bold uppercase tracking-[0.05em] text-[#b4bcc8] leading-none">
+                  Gas
+                </span>
+                <span
+                  key={ethDelta ? `eth-${ethDelta.key}` : "eth-steady"}
+                  aria-label={ethBalancePresentation.label}
+                  className={`relative mt-0.5 block min-w-0 max-w-full truncate lore-nums text-[13.5px] sm:text-[14.5px] font-bold leading-tight ${ethBalanceClass} ${
+                    ethDelta
+                      ? ethDelta.direction === "down"
+                        ? "animate-balance-flash-down"
+                        : "animate-balance-flash-up"
+                      : ""
+                  }`}
+                  data-balance-state={ethBalancePresentation.state}
+                  title={ethTitle}
+                >
+                  {ethBalancePresentation.state === "loading" ? (
+                    <span className="inline-block h-3.5 w-12 animate-pulse rounded bg-white/10" />
+                  ) : (
+                    ethCompact.compact
+                  )}
+                  <span className="text-[10px] font-semibold text-[#cbbda9]"> {ethBalancePresentation.suffix}</span>
+                  {ethDelta && (
+                    <span
+                      aria-hidden="true"
+                      className={`pointer-events-none absolute -top-4 right-0 whitespace-nowrap rounded-full px-2 py-0.5 text-xs font-bold shadow-lg ${
+                        ethDelta.direction === "down"
+                          ? "animate-balance-delta-down border border-amber-400/40 bg-[#281e12] text-amber-200"
+                          : "animate-balance-delta-up border border-emerald-400/40 bg-[#13241f] text-emerald-200"
+                      }`}
+                    >
+                      {ethDelta.label} ETH
+                    </span>
+                  )}
+                  {ethBalancePresentation.state === "refreshing" && <span className="sr-only">Refreshing</span>}
+                  {ethBalancePresentation.state === "stale" && <span className="ml-1 text-[10.5px] font-semibold text-amber-200">Stale</span>}
+                  {ethBalancePresentation.state === "error" && <span className="ml-1 text-[10.5px] font-semibold text-red-200">RPC error</span>}
+                </span>
+              </div>
+            </div>
+
+            {/* Bottom Utility & Action Bar */}
+            <div className="flex w-full flex-col gap-1.5">
+              <HeaderWalletUtilityBar
+                demoEnabled={demoState.enabled}
+                onToggleDemo={() => setDemoEnabled(!demoState.enabled)}
+                muted={muted}
+                onToggleMute={onToggleMute}
+                reducedMotion={reducedMotion}
+                onToggleMotion={() => setReducedMotion(!reducedMotion)}
+              />
+              <HeaderWalletActionPills onLogout={onLogout} onOpenWalletSettings={onOpenWalletSettings} />
+            </div>
+          </div>
+        ) : embeddedWalletSyncing ? (
+          <div className="flex flex-1 flex-col justify-between gap-1.5">
+            <div className="flex items-center justify-between gap-1.5 border-b border-[#454a54]/45 px-0.5 pb-1">
+              <span className="inline-flex items-center gap-1.5">
+                <span className="h-1.5 w-1.5 rounded-full bg-amber-300" />
+                <span className="text-xs font-semibold text-amber-200">Syncing</span>
+              </span>
+              <span className="rounded border border-[#454a54]/55 bg-[#1b1d21]/92 px-1.5 py-0.5 text-[10px] font-bold text-[#cbbda9]">
+                Linea
               </span>
             </div>
-            <p className="text-[11px] text-gray-300 leading-tight">
+            <p className="rounded-md border border-[#454a54]/45 bg-[#1b1d21]/90 px-2.5 py-1.5 text-center text-xs leading-snug text-[#dfd4c3]">
               Restoring embedded wallet session...
             </p>
-          </div>
-        </>
-      ) : (
-        <>
-          <HeaderWalletActions onLogout={onLogout} onOpenWalletSettings={onOpenWalletSettings} />
-          <div className="flex-1 min-h-0 px-3 py-1 bg-violet-500/6 flex flex-col gap-1">
-            <div className="flex items-center justify-between">
-              <span className="text-[11px] text-gray-400 font-bold uppercase tracking-[0.08em]">Privy</span>
-              <span className="text-[11px] font-bold uppercase tracking-[0.08em] text-amber-400/90">Not created</span>
+            <div className="flex w-full flex-col gap-1.5">
+              <HeaderWalletUtilityBar
+                demoEnabled={demoState.enabled}
+                onToggleDemo={() => setDemoEnabled(!demoState.enabled)}
+                muted={muted}
+                onToggleMute={onToggleMute}
+                reducedMotion={reducedMotion}
+                onToggleMotion={() => setReducedMotion(!reducedMotion)}
+              />
+              <HeaderWalletActionPills onLogout={onLogout} onOpenWalletSettings={onOpenWalletSettings} />
             </div>
-            <p className="text-[11px] text-gray-300 leading-tight">
+          </div>
+        ) : (
+          <div className="flex flex-1 flex-col justify-between gap-1.5">
+            <div className="flex items-center justify-between gap-1.5 border-b border-[#454a54]/45 px-0.5 pb-1">
+              <span className="inline-flex items-center gap-1.5">
+                <span className="h-1.5 w-1.5 rounded-full bg-amber-400" />
+                <span className="text-xs font-semibold text-amber-300">Not created</span>
+              </span>
+              <span className="rounded border border-[#454a54]/55 bg-[#1b1d21]/92 px-1.5 py-0.5 text-[10px] font-bold text-[#cbbda9]">
+                Linea
+              </span>
+            </div>
+            <p className="rounded-md border border-[#454a54]/45 bg-[#1b1d21]/90 px-2.5 py-1.5 text-center text-xs leading-snug text-[#dfd4c3]">
               Create embedded wallet in Settings to play and receive rewards.
             </p>
+            <div className="flex w-full flex-col gap-1.5">
+              <HeaderWalletUtilityBar
+                demoEnabled={demoState.enabled}
+                onToggleDemo={() => setDemoEnabled(!demoState.enabled)}
+                muted={muted}
+                onToggleMute={onToggleMute}
+                reducedMotion={reducedMotion}
+                onToggleMotion={() => setReducedMotion(!reducedMotion)}
+              />
+              <HeaderWalletActionPills onLogout={onLogout} onOpenWalletSettings={onOpenWalletSettings} />
+            </div>
           </div>
-        </>
-      )}
+        )}
+      </div>
     </div>
   );
-}
+});

@@ -5,7 +5,6 @@ import { getAddress } from "viem";
 import { usePublicClient } from "wagmi";
 import { APP_CHAIN_ID } from "../lib/constants";
 import { useAppShellState } from "./useAppShellState";
-import { useChartData } from "./useChartData";
 import { useGameData } from "./useGameData";
 import { type LiveStateApiResponse } from "./useGameLiveStateSnapshot";
 import { usePrivyWallet } from "./usePrivyWallet";
@@ -13,6 +12,11 @@ import { useReducedMotion } from "./useReducedMotion";
 import { useSound } from "./useSound";
 import { useStableChatWalletAddress } from "./useStableChatWalletAddress";
 import type { TabId } from "../lib/types";
+
+const STATIC_IDLE_CHART = {
+  chartData: [] as number[],
+  linePath: "",
+};
 
 interface UseLineaOreClientBaseStateOptions {
   initialLiveState?: LiveStateApiResponse | null;
@@ -58,7 +62,7 @@ export function useLineaOreClientBaseState({
   const coldBootDefaults =
     uiHydrated && gameData.liveStateBootstrapPending && !gameData.liveStateReady;
   const publicClient = usePublicClient({ chainId: APP_CHAIN_ID });
-  const chart = useChartData(gameData.realTotalStaked, shell.isPageVisible, gameData.visualEpoch);
+  const chart = STATIC_IDLE_CHART;
 
   return useMemo(
     () => ({

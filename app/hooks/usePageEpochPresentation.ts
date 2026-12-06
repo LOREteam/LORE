@@ -10,6 +10,7 @@ interface UsePageEpochPresentationOptions {
   selectedTiles: number[];
   selectedTilesEpoch: string | null;
   timeLeft: number;
+  blocksLeft?: number | null;
   visualEpoch: unknown;
 }
 
@@ -21,6 +22,7 @@ export function usePageEpochPresentation({
   selectedTiles,
   selectedTilesEpoch,
   timeLeft,
+  blocksLeft = null,
   visualEpoch,
 }: UsePageEpochPresentationOptions) {
   const [revealJustEnded, setRevealJustEnded] = useState(false);
@@ -35,8 +37,9 @@ export function usePageEpochPresentation({
     prevRevealRef.current = isRevealing;
   }, [isRevealing]);
 
+  const roundEnded = blocksLeft != null ? blocksLeft === 0 : timeLeft === 0;
   const isAnalyzing =
-    liveStateReady && timeLeft === 0 && !isRevealing && Boolean(visualEpoch) && !revealJustEnded;
+    liveStateReady && roundEnded && !isRevealing && Boolean(visualEpoch) && !revealJustEnded;
 
   const showSelectionOnGrid =
     !isRevealing &&

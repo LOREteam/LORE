@@ -3,18 +3,24 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { usePrivy } from "@privy-io/react-auth";
 import { encodeFunctionData, parseUnits } from "viem";
-import { useWriteContract } from "wagmi";
+import { useAccount, useSwitchChain, useWriteContract } from "wagmi";
 import { getConfiguredReadOnlyMode } from "../../config/publicConfig";
-import { APP_CHAIN_ID, CONTRACT_ADDRESS, GAME_ABI, TX_RECEIPT_TIMEOUT_MS } from "../lib/constants";
+import { APP_CHAIN_ID, APP_CHAIN_NAME, CONTRACT_ADDRESS, GAME_ABI, TX_RECEIPT_TIMEOUT_MS } from "../lib/constants";
+import { acquireEoaNonceLockLease } from "../lib/eoaNonceLock";
 import { buildLineaOreClientRuntimeViewProps } from "../lib/buildLineaOreClientRuntimeViewProps";
+import { isUserRejection } from "../lib/utils";
 import { type LiveStateApiResponse } from "./useGameLiveStateSnapshot";
+import { DEMO_ROUND_DURATION_SEC, useDemoHubSimulation } from "./useDemoMode";
 import { useLineaOreClientBaseState } from "./useLineaOreClientBaseState";
 import { useLineaOreHubRuntime } from "./useLineaOreHubRuntime";
 import { useLineaOreWalletRuntime } from "./useLineaOreWalletRuntime";
+import { createChainSwitchingWriteForwarder } from "./usePageMiningOptions";
 import { usePageAncillaryData } from "./usePageAncillaryData";
 import { createWalletSetupGuard, WALLET_SETUP_ERROR, type WalletSetupState } from "../lib/walletSetup";
 import type { RecentWin } from "./useRecentWins";
 import type { TabId } from "../lib/types";
+
+export { createChainSwitchingWriteForwarder };
 
 const MIN_ETH_FOR_GAS = 0.0005;
 const MIN_ETH_WITHDRAW_RESERVE_WEI = parseUnits("0.0005", 18);
@@ -31,15 +37,80 @@ export function useLineaOreClientRuntime({
   initialRecentWins = [],
   initialTab = "hub",
 }: UseLineaOreClientRuntimeOptions) {
+  const { chainId: wagmiChainId } = useAccount();
+  const { switchChainAsync, isPending: isSwitchChainPending } = useSwitchChain();
   const { writeContractAsync } = useWriteContract();
-  const { getAccessToken } = usePrivy();
+  const { getAccessToken, logout } = usePrivy();
+  const handleLogout = useCallback(() => {
+    void logout();
+  }, [logout]);
+  const [isSwitchingExternalChain, setIsSwitchingExternalChain] = useState(false);
   const baseState = useLineaOreClientBaseState({
     initialLiveState,
     initialTab,
   });
   const { uiHydrated, motion, sound, wallet, shell, gameData, chart, normalizedEmbeddedAddress, publicClient } =
     baseState;
+  const demoSimulation = useDemoHubSimulation();
+  const isDemoActive = demoSimulation.demoState.enabled;
   const readOnlyReason = getConfiguredReadOnlyMode() ? READ_ONLY_REASON : null;
+  const activeExternalChainId = wallet.externalWalletChainId ?? (!normalizedEmbeddedAddress ? (wagmiChainId ?? null) : null);
+  const externalWalletWrongNetwork = Boolean(
+    (wallet.externalWalletAddress || gameData.address) &&
+    activeExternalChainId !== null &&
+    activeExternalChainId !== APP_CHAIN_ID,
+  );
+  const wrongNetwork = Boolean(!normalizedEmbeddedAddress && externalWalletWrongNetwork);
+  const isSwitchingNetwork = isSwitchChainPending || isSwitchingExternalChain;
+
+  const ensureExternalWalletOnAppChain = useCallback(async () => {
+    try {
+      await switchChainAsync({ chainId: APP_CHAIN_ID });
+    } catch (switchErr) {
+      if (isUserRejection(switchErr)) throw switchErr;
+      if (wallet.externalWalletAddress) {
+        await wallet.switchExternalWalletChain();
+        return;
+      }
+      throw switchErr;
+    }
+  }, [switchChainAsync, wallet]);
+
+  const handleSwitchNetwork = useCallback(() => {
+    if (isSwitchingNetwork) return;
+    setIsSwitchingExternalChain(true);
+    void ensureExternalWalletOnAppChain()
+      .then(() => {
+        shell.notify(`Switched wallet network to ${APP_CHAIN_NAME}.`, "success");
+      })
+      .catch((error: unknown) => {
+        if (isUserRejection(error)) {
+          shell.notify("Network switch cancelled in wallet.", "info");
+          return;
+        }
+        const message = error instanceof Error && error.message.trim()
+          ? error.message.trim()
+          : `Failed to switch wallet to ${APP_CHAIN_NAME}.`;
+        shell.notify(message, "warning");
+      })
+      .finally(() => {
+        setIsSwitchingExternalChain(false);
+      });
+  }, [ensureExternalWalletOnAppChain, isSwitchingNetwork, shell]);
+
+  const forwardWriteContractAsync = useCallback(
+    async (args: unknown) => {
+      const forward = createChainSwitchingWriteForwarder({
+        hasEmbeddedWallet: Boolean(normalizedEmbeddedAddress),
+        activeExternalChainId,
+        appChainId: APP_CHAIN_ID,
+        ensureExternalWalletOnAppChain,
+        writeContractAsync: (txArgs: unknown) => writeContractAsync(txArgs as never),
+      });
+      return forward(args);
+    },
+    [activeExternalChainId, ensureExternalWalletOnAppChain, normalizedEmbeddedAddress, writeContractAsync],
+  );
   const walletSetupIdentity = wallet.authenticated
     ? `${wallet.externalWalletAddress?.toLowerCase() ?? "no-external"}:${normalizedEmbeddedAddress?.toLowerCase() ?? "no-embedded"}`
     : null;
@@ -78,6 +149,10 @@ export function useLineaOreClientRuntime({
     initialRecentWins,
     notify: shell.notify,
     sendTransactionSilent: wallet.sendTransactionSilent,
+    writeContractAsync: forwardWriteContractAsync,
+    onRewardClaimed: () => {
+      void gameData.refetchTokenBalance();
+    },
   });
 
   const walletRuntime = useLineaOreWalletRuntime({
@@ -91,7 +166,7 @@ export function useLineaOreClientRuntime({
     isPageVisible: shell.isPageVisible,
     embeddedWalletAddress: wallet.embeddedWalletAddress,
     externalWalletAddress: wallet.externalWalletAddress,
-    writeContractAsync,
+    writeContractAsync: forwardWriteContractAsync as typeof writeContractAsync,
     sendTransactionSilent: wallet.sendTransactionSilent,
     sendTransactionFromExternal: wallet.sendTransactionFromExternal,
     publicClient,
@@ -103,8 +178,10 @@ export function useLineaOreClientRuntime({
     minEthWithdrawReserveWei: MIN_ETH_WITHDRAW_RESERVE_WEI,
   });
 
+  const isTimeLeftZero = gameData.timeLeft <= 0;
   const alreadyBetInCurrentRound = useMemo(() => {
-    if (gameData.isRevealing || gameData.timeLeft <= 0) return false;
+    const roundEnded = gameData.blocksLeft != null ? gameData.blocksLeft <= 0 : isTimeLeftZero;
+    if (gameData.isRevealing || roundEnded) return false;
     if (
       gameData.actualCurrentEpoch !== undefined &&
       gameData.gridDisplayEpoch !== null &&
@@ -113,7 +190,23 @@ export function useLineaOreClientRuntime({
       return false;
     }
     return gameData.tileViewData.some((tile) => tile.hasMyBet);
-  }, [gameData.actualCurrentEpoch, gameData.gridDisplayEpoch, gameData.isRevealing, gameData.tileViewData, gameData.timeLeft]);
+  }, [gameData.actualCurrentEpoch, gameData.blocksLeft, gameData.gridDisplayEpoch, gameData.isRevealing, gameData.tileViewData, isTimeLeftZero]);
+
+  const exportEmbeddedWalletFn = wallet.exportEmbeddedWallet;
+  const notifyFn = shell.notify;
+  const [exportKeyError, setExportKeyError] = useState<string | null>(null);
+  const onExportEmbeddedWallet = useCallback(() => {
+    setExportKeyError(null);
+    void exportEmbeddedWalletFn().catch((error: unknown) => {
+      const message = error instanceof Error && error.message.trim()
+        ? error.message.trim()
+        : "Unable to open key export modal right now.";
+      if (!/cancel|closed|dismiss/i.test(message)) {
+        setExportKeyError(message);
+        notifyFn(`Export key failed: ${message}`, "danger");
+      }
+    });
+  }, [exportEmbeddedWalletFn, notifyFn]);
 
   const hubRuntime = useLineaOreHubRuntime({
     activeTab: shell.activeTab,
@@ -128,15 +221,17 @@ export function useLineaOreClientRuntime({
     refetchEpoch: gameData.refetchEpoch,
     refetchGridEpochData: gameData.refetchGridEpochData,
     refetchTileData: gameData.refetchTileData,
+    refetchTokenBalance: gameData.refetchTokenBalance,
     refetchUserBets: gameData.refetchUserBets,
     sendTransactionSilent: wallet.sendTransactionSilent,
-    writeContractAsync: (args: unknown) => writeContractAsync(args as never),
+    writeContractAsync: forwardWriteContractAsync,
     actualCurrentEpoch: gameData.actualCurrentEpoch,
     gridDisplayEpoch: gameData.gridDisplayEpoch,
     alreadyBetInCurrentRound,
     isRevealing: gameData.isRevealing,
     liveStateReady: gameData.liveStateReady,
     timeLeft: gameData.timeLeft,
+    blocksLeft: gameData.blocksLeft,
     visualEpoch: gameData.visualEpoch,
     currentEpochResolved: gameData.currentEpochResolved,
     embeddedEthBalance: walletRuntime.embeddedEthBalance,
@@ -153,73 +248,99 @@ export function useLineaOreClientRuntime({
   });
 
 
+  const seasonClaimInFlightRef = useRef(false);
+  const connectedAddress = gameData.address;
+  const refetchTokenBalance = gameData.refetchTokenBalance;
+  const notify = shell.notify;
+  const embeddedWalletReady = wallet.embeddedWalletReady;
+  const sendTransactionSilent = wallet.sendTransactionSilent;
+
   const claimSeasonReward = useCallback(
     async (claim: { week: number; amountWei: string; proof: `0x${string}`[] }) => {
-      const actor = gameData.address ?? normalizedEmbeddedAddress;
+      if (seasonClaimInFlightRef.current) {
+        throw new Error("A Season XP reward claim is already in progress.");
+      }
+      const useSilent = Boolean(embeddedWalletReady && normalizedEmbeddedAddress);
+      const actor = useSilent ? normalizedEmbeddedAddress : (connectedAddress ?? normalizedEmbeddedAddress);
       if (!actor) {
         throw new Error("Connect or initialize a wallet before claiming Season XP rewards.");
       }
       if (!publicClient) {
         throw new Error("Blockchain RPC client is not ready yet.");
       }
-      const weekArg = BigInt(claim.week);
-      const amountArg = BigInt(claim.amountWei);
-      const data = encodeFunctionData({
-        abi: GAME_ABI,
-        functionName: "claimSeasonReward",
-        args: [weekArg, amountArg, claim.proof],
-      });
-      await publicClient.simulateContract({
-        address: CONTRACT_ADDRESS,
-        abi: GAME_ABI,
-        functionName: "claimSeasonReward",
-        args: [weekArg, amountArg, claim.proof],
-        account: actor,
-      });
-      let gas = 180_000n;
+      seasonClaimInFlightRef.current = true;
       try {
-        const estimated = await publicClient.estimateGas({
-          account: actor,
-          to: CONTRACT_ADDRESS,
-          data,
+        let hash: `0x${string}`;
+        let claimLease: { release: () => void } | null = null;
+        try {
+          claimLease = await acquireEoaNonceLockLease({ chainId: APP_CHAIN_ID, actor });
+          const weekArg = BigInt(claim.week);
+          const amountArg = BigInt(claim.amountWei);
+          const data = encodeFunctionData({
+            abi: GAME_ABI,
+            functionName: "claimSeasonReward",
+            args: [weekArg, amountArg, claim.proof],
+          });
+          await publicClient.simulateContract({
+            address: CONTRACT_ADDRESS,
+            abi: GAME_ABI,
+            functionName: "claimSeasonReward",
+            args: [weekArg, amountArg, claim.proof],
+            account: actor,
+          });
+          let gas = 180_000n;
+          try {
+            const estimated = await publicClient.estimateGas({
+              account: actor,
+              to: CONTRACT_ADDRESS,
+              data,
+            });
+            gas = estimated + 25_000n;
+          } catch {
+            // Keep conservative fallback gas limit after simulation succeeds
+          }
+          if (useSilent && sendTransactionSilent) {
+            hash = await sendTransactionSilent({
+              to: CONTRACT_ADDRESS,
+              data,
+              gas,
+            });
+          } else {
+            hash = await forwardWriteContractAsync({
+              address: CONTRACT_ADDRESS,
+              abi: GAME_ABI,
+              functionName: "claimSeasonReward",
+              args: [weekArg, amountArg, claim.proof],
+              chainId: APP_CHAIN_ID,
+              gas,
+            });
+          }
+        } finally {
+          claimLease?.release();
+        }
+        const receipt = await publicClient.waitForTransactionReceipt({
+          hash,
+          timeout: TX_RECEIPT_TIMEOUT_MS,
         });
-        gas = estimated + 25_000n;
-      } catch {
-        // Keep conservative fallback gas limit after simulation succeeds
+        if (receipt.status !== "success") {
+          throw new Error(`Season XP claim reverted on-chain (tx: ${hash})`);
+        }
+        void refetchTokenBalance();
+        notify(`Week #${claim.week} Season XP reward claimed!`, "success");
+        return hash;
+      } finally {
+        seasonClaimInFlightRef.current = false;
       }
-      let hash: `0x${string}`;
-      if (wallet.embeddedWalletReady && wallet.sendTransactionSilent) {
-        hash = await wallet.sendTransactionSilent({
-          to: CONTRACT_ADDRESS,
-          data,
-          gas,
-        });
-      } else {
-        hash = await writeContractAsync({
-          address: CONTRACT_ADDRESS,
-          abi: GAME_ABI,
-          functionName: "claimSeasonReward",
-          args: [weekArg, amountArg, claim.proof],
-          chainId: APP_CHAIN_ID,
-          gas,
-        });
-      }
-      await publicClient.waitForTransactionReceipt({
-        hash,
-        timeout: TX_RECEIPT_TIMEOUT_MS,
-      });
-      void gameData.refetchTokenBalance();
-      shell.notify(`Week #${claim.week} Season XP reward claimed!`, "success");
-      return hash;
     },
     [
-      gameData,
+      connectedAddress,
+      embeddedWalletReady,
+      forwardWriteContractAsync,
       normalizedEmbeddedAddress,
+      notify,
       publicClient,
-      shell,
-      wallet.embeddedWalletReady,
-      wallet.sendTransactionSilent,
-      writeContractAsync,
+      refetchTokenBalance,
+      sendTransactionSilent,
     ],
   );
 
@@ -233,11 +354,50 @@ export function useLineaOreClientRuntime({
         readOnlyReason,
         alreadyBetInCurrentRound,
         onCreateEmbeddedWallet,
+        onExportEmbeddedWallet,
+        onLogout: handleLogout,
         walletSetupCreating,
         walletSetupError,
         onClaimSeasonReward: claimSeasonReward,
+        wrongNetwork,
+        externalWalletWrongNetwork,
+        targetChainName: APP_CHAIN_NAME,
+        isSwitchingNetwork,
+        onSwitchNetwork: handleSwitchNetwork,
+        exportKeyError,
+        minEthWithdrawReserveWei: MIN_ETH_WITHDRAW_RESERVE_WEI,
+        minEthForGas: MIN_ETH_FOR_GAS,
+        demoSimulation,
+        demoRound: isDemoActive
+          ? {
+              round: demoSimulation.demoState.round,
+              timeLeft: demoSimulation.timeLeft,
+              isRevealing: demoSimulation.isRevealing,
+              durationSec: DEMO_ROUND_DURATION_SEC,
+            }
+          : null,
       }),
-    [alreadyBetInCurrentRound, ancillaryState, baseState, claimSeasonReward, hubRuntime, onCreateEmbeddedWallet, readOnlyReason, walletRuntime, walletSetupCreating, walletSetupError],
+    [
+      alreadyBetInCurrentRound,
+      ancillaryState,
+      baseState,
+      claimSeasonReward,
+      demoSimulation,
+      exportKeyError,
+      handleSwitchNetwork,
+      handleLogout,
+      hubRuntime,
+      isDemoActive,
+      isSwitchingNetwork,
+      onCreateEmbeddedWallet,
+      onExportEmbeddedWallet,
+      readOnlyReason,
+      walletRuntime,
+      walletSetupCreating,
+      walletSetupError,
+      externalWalletWrongNetwork,
+      wrongNetwork,
+    ],
   );
 
   return useMemo(
@@ -249,13 +409,15 @@ export function useLineaOreClientRuntime({
       dismissNotice: shell.dismissNotice,
       activeTab: shell.activeTab,
       handleTabChange: shell.handleTabChange,
-      realTotalStaked: gameData.realTotalStaked,
-      linePath: chart.linePath,
+      realTotalStaked: isDemoActive ? demoSimulation.totalPool : gameData.realTotalStaked,
+      linePath: isDemoActive ? "" : chart.linePath,
       ...viewProps,
     }),
     [
       chart.linePath,
+      demoSimulation.totalPool,
       gameData.realTotalStaked,
+      isDemoActive,
       motion.motionReady,
       motion.reducedMotion,
       shell.activeTab,

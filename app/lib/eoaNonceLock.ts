@@ -90,21 +90,19 @@ export async function acquireEoaNonceLockLease(
 ): Promise<EoaNonceLockLease> {
   const name = resolveLockName(identity, options);
   const locks = getBrowserLocks(options);
-  let releaseHold: (() => void) | undefined;
-  let reportAcquired: ((acquired: boolean) => void) | undefined;
-  const acquired = new Promise<boolean>((resolve) => { reportAcquired = resolve; });
-  const hold = new Promise<void>((resolve) => { releaseHold = resolve; });
+  const { promise: acquired, resolve: reportAcquired } = Promise.withResolvers<boolean>();
+  const { promise: hold, resolve: releaseHold } = Promise.withResolvers<void>();
 
   void locks.request(
     name,
     { ifAvailable: true, mode: "exclusive" },
     async (lock) => {
-      reportAcquired?.(Boolean(lock));
+      reportAcquired(Boolean(lock));
       if (lock) await hold;
     },
-  ).catch(() => reportAcquired?.(false));
+  ).catch(() => reportAcquired(false));
 
-  if (!await acquired || !releaseHold) {
+  if (!await acquired) {
     throw lockError(options, "contended");
   }
 

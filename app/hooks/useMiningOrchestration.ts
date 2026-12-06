@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { REFETCH_DELAY_MS, MAX_BET_ATTEMPTS } from "../lib/constants";
 import { clearSession, readSession, saveSession } from "./useMining.shared";
 import { useMiningAllowance } from "./useMiningAllowance";
@@ -14,7 +14,7 @@ import { useMiningBetStatus } from "./useMiningBetStatus";
 import { useMiningAutoMineRunner } from "./useMiningAutoMineRunner";
 import { useMiningLifecycle } from "./useMiningLifecycle";
 import { releaseTabLock } from "./useMiningTabLock";
-import type { AutoMinePhase, GasOverrides, MiningNotifyFn, RefreshSessionFn, RunningParams } from "./useMining.types";
+import type { AutoMinePhase, GasOverrides, ManualBetLifecycleStage, MiningNotifyFn, RefreshSessionFn, RunningParams } from "./useMining.types";
 import type { PendingApproveState, PendingBetState } from "./useMining.stateTypes";
 import type { PublicClient } from "viem";
 import type { Dispatch, MutableRefObject, SetStateAction } from "react";
@@ -75,11 +75,11 @@ const APPROVE_RETRY_MAX = 3;
 const BET_PENDING_STALE_MS = 45_000;
 const BET_PENDING_GRACE_MS = 12_000;
 const FORCE_REPLACE_PENDING_NONCE_GAP = 6;
-const GAS_BUMP_BASE = BigInt(125);
+const GAS_BUMP_BASE = BigInt(105);
 const GAS_BUMP_REPLACEMENT_STEP = BigInt(15);
-const MIN_GAS_PLACE_BET = BigInt(320_000);
-const MIN_GAS_PLACE_BATCH = BigInt(700_000);
-const MIN_GAS_APPROVE = BigInt(90_000);
+const MIN_GAS_PLACE_BET = BigInt(180_000);
+const MIN_GAS_PLACE_BATCH = BigInt(260_000);
+const MIN_GAS_APPROVE = BigInt(65_000);
 const GAS_COST_BUFFER_BPS = BigInt(12500);
 const BPS_DENOMINATOR = BigInt(10000);
 
@@ -129,6 +129,87 @@ export function useMiningOrchestration({
   );
 
   const waitReceipt = useMiningReceipt({ publicClientRef });
+  const [manualBetStage, setManualBetStage] = useState<ManualBetLifecycleStage | null>(null);
+  const manualHadApprovalRef = useRef(false);
+  const manualBetTxHashRef = useRef<`0x${string}` | null>(null);
+  const manualStageClearTimerRef = useRef<number | null>(null);
+
+  const clearManualStageTimer = useCallback(() => {
+    if (manualStageClearTimerRef.current !== null && typeof window !== "undefined") {
+      window.clearTimeout(manualStageClearTimerRef.current);
+      manualStageClearTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => () => clearManualStageTimer(), [clearManualStageTimer]);
+
+  const handleManualLifecycleStart = useCallback(() => {
+    clearManualStageTimer();
+    manualHadApprovalRef.current = false;
+    manualBetTxHashRef.current = null;
+    setManualBetStage({ step: "signing", hadApproval: false, txHash: null });
+  }, [clearManualStageTimer]);
+
+  const handleApprovalStageChange = useCallback(
+    (stage: "approving" | null, txHash: `0x${string}` | null = null) => {
+      if (autoMineRef.current) return;
+      if (stage === "approving") {
+        manualHadApprovalRef.current = true;
+        setManualBetStage({ step: "approving", hadApproval: true, txHash });
+      }
+    },
+    [autoMineRef],
+  );
+
+  const handleBetStageChange = useCallback(
+    (stage: "settling" | "signing" | "confirming", txHash: `0x${string}` | null) => {
+      if (autoMineRef.current) return;
+      if (txHash) manualBetTxHashRef.current = txHash;
+      setManualBetStage({
+        step: stage,
+        hadApproval: manualHadApprovalRef.current,
+        txHash: txHash ?? manualBetTxHashRef.current,
+      });
+    },
+    [autoMineRef],
+  );
+
+  const handleManualLifecycleFinish = useCallback(
+    (result: "confirmed" | "pending" | false) => {
+      clearManualStageTimer();
+      const txHash = manualBetTxHashRef.current;
+      if (result === "confirmed" && txHash) {
+        setManualBetStage({
+          step: "confirmed",
+          hadApproval: manualHadApprovalRef.current,
+          txHash,
+        });
+        if (typeof window !== "undefined") {
+          manualStageClearTimerRef.current = window.setTimeout(() => {
+            manualStageClearTimerRef.current = null;
+            setManualBetStage(null);
+          }, 12_000);
+        }
+        return;
+      }
+      if (result === "pending" && txHash) {
+        setManualBetStage({
+          step: "confirming",
+          hadApproval: manualHadApprovalRef.current,
+          txHash,
+        });
+        if (typeof window !== "undefined") {
+          manualStageClearTimerRef.current = window.setTimeout(() => {
+            manualStageClearTimerRef.current = null;
+            setManualBetStage(null);
+          }, 15_000);
+        }
+        return;
+      }
+      setManualBetStage(null);
+    },
+    [clearManualStageTimer],
+  );
 
   const {
     getBumpedFees,
@@ -168,6 +249,7 @@ export function useMiningOrchestration({
     refetchAllowance: () => refetchAllowanceRef.current(),
     waitReceipt,
     ensurePreferredWallet: () => ensurePreferredWalletRef.current?.(),
+    onApprovalStageChange: handleApprovalStageChange,
   });
 
   const { placeBets, placeBetsSilent, placeBetsPreferSilent } = useMiningBetExecution({
@@ -183,6 +265,7 @@ export function useMiningOrchestration({
     readSilentSend: () => silentSendRef.current,
     readWriteContractAsync: () => (args: unknown) => writeContractAsyncRef.current(args as never),
     ensurePreferredWallet: () => ensurePreferredWalletRef.current?.(),
+    onBetStageChange: handleBetStageChange,
   });
 
   const {
@@ -216,6 +299,8 @@ export function useMiningOrchestration({
     setSelectedTiles,
     setSelectedTilesEpoch,
     notify: notifyRef.current,
+    onLifecycleStart: handleManualLifecycleStart,
+    onLifecycleFinish: handleManualLifecycleFinish,
   });
 
   const completeAutoMineRound = useMiningRoundCompletion({
@@ -244,7 +329,7 @@ export function useMiningOrchestration({
     gasBumpReplacementStep: GAS_BUMP_REPLACEMENT_STEP,
     getBumpedFees,
     getPreferredActorAddress,
-    getUrgentFees,
+    getUrgentFees: () => getApproveFees(0),
     maxBetAttempts: MAX_BET_ATTEMPTS,
     maxNetworkAttempts: NETWORK_RETRY_MAX,
     maxNetworkMs: NETWORK_BACKOFF_MAX_MS,
@@ -297,20 +382,24 @@ export function useMiningOrchestration({
     () => ({
       selectedTiles,
       selectedTilesEpoch,
+      manualBetStage,
       handleManualMine,
       handleDirectMine,
       handleAutoMineToggle,
       handleTileClick,
       setTiles,
+      ensureAllowance,
     }),
     [
       selectedTiles,
       selectedTilesEpoch,
+      manualBetStage,
       handleManualMine,
       handleDirectMine,
       handleAutoMineToggle,
       handleTileClick,
       setTiles,
+      ensureAllowance,
     ],
   );
 }

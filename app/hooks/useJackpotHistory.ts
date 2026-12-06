@@ -112,7 +112,7 @@ function toEntry(row: Record<string, unknown>): JackpotHistoryEntry | null {
 }
 
 export function sortJackpotHistoryEntries(entries: JackpotHistoryEntry[]) {
-  return [...entries].sort((a, b) => {
+  return entries.toSorted((a, b) => {
     if (a.blockNumber === b.blockNumber) {
       const epochDelta = parseSafePositiveIntegerNumber(b.epoch) - parseSafePositiveIntegerNumber(a.epoch);
       if (epochDelta !== 0) return epochDelta;

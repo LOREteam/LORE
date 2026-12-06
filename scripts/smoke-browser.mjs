@@ -593,28 +593,37 @@ async function main() {
       const stressPage = await stressContext.newPage();
       installSmokePageObservers({ page: stressPage, pageErrorSource: "extreme-values", pageErrors });
       let stressLiveStateRequestCount = 0;
+      const buildStressLiveStatePayload = () => ({
+        currentEpoch: authoritativeEpoch,
+        epochEndTime: String(Math.floor(Date.now() / 1000) + 3600),
+        jackpotInfo: [hugeWei, hugeWei, "0", "0", hugeEpoch, hugeEpoch, hugeWei, hugeWei],
+        rolloverPool: hugeWei,
+        currentEpochData: [hugeWei, "0", "0", false, false, false],
+        tileData: { pools: Array(25).fill(hugeWei), users: Array(25).fill("99999999") },
+        tileUserCounts: Array(25).fill(99999999),
+        indexedTilePools: Array(25).fill(hugeWei),
+        epochDuration: "60",
+        pendingEpochDuration: null,
+        pendingEpochDurationEta: null,
+        pendingEpochDurationEffectiveFromEpoch: null,
+        fetchedAt: Date.now(),
+      });
       await stressPage.route("**/api/live-state", (route) => {
         stressLiveStateRequestCount += 1;
         return route.fulfill({
-        status: 200,
-        contentType: "application/json",
-        body: JSON.stringify({
-          currentEpoch: authoritativeEpoch,
-          epochEndTime: String(Math.floor(Date.now() / 1000) + 3600),
-          jackpotInfo: [hugeWei, hugeWei, "0", "0", hugeEpoch, hugeEpoch, hugeWei, hugeWei],
-          rolloverPool: hugeWei,
-          currentEpochData: [hugeWei, "0", "0", false, false, false],
-          tileData: { pools: Array(25).fill(hugeWei), users: Array(25).fill("99999999") },
-          tileUserCounts: Array(25).fill(99999999),
-          indexedTilePools: Array(25).fill(hugeWei),
-          epochDuration: "60",
-          pendingEpochDuration: null,
-          pendingEpochDurationEta: null,
-          pendingEpochDurationEffectiveFromEpoch: null,
-          fetchedAt: Date.now(),
-        }),
+          status: 200,
+          contentType: "application/json",
+          body: JSON.stringify(buildStressLiveStatePayload()),
         });
       });
+      await stressPage.route("**/api/live-stream", (route) =>
+        route.fulfill({
+          status: 200,
+          contentType: "text/event-stream",
+          headers: { "cache-control": "no-cache" },
+          body: `event: live-state\ndata: ${JSON.stringify(buildStressLiveStatePayload())}\n\n`,
+        }),
+      );
       await stressPage.route("**/api/recent-wins", (route) => route.fulfill({
         status: 200,
         contentType: "application/json",
@@ -755,6 +764,11 @@ async function main() {
       }));
       await ensureLandingPage(emptyPage, smokeOptions);
       await expectVisible(emptyPage.getByText("No bets", { exact: true }), "expired empty epoch state", TIMEOUT_MS);
+      await emptyPage.waitForFunction(
+        () => document.querySelector('[data-testid="header-pool-chart-visual"]')?.getAttribute("data-empty-pool") === "true",
+        undefined,
+        { timeout: TIMEOUT_MS },
+      );
       const emptyPoolChartVisual = await assertEmptyPoolChartVisual({
         page: emptyPage,
         expectVisible,
@@ -782,11 +796,13 @@ async function main() {
         ...smokeOptions,
         buttonName: "Analytics",
         checks: [
-          [emptyPage.getByText("No jackpot awards yet.", { exact: true }), "empty jackpot history"],
+          [emptyPage.getByRole("tab", { name: /^Jackpots/ }), "analytics jackpots tab"],
         ],
         skipMessage: "analytics empty states did not open",
       });
       if (!analyticsEmptyOpened) throw new Error("analytics empty states did not become ready");
+      await emptyPage.getByRole("tab", { name: /^Jackpots/ }).click();
+      await expectVisible(emptyPage.getByText("No jackpot awards yet.", { exact: true }), "empty jackpot history", TIMEOUT_MS);
       const leaderboardEmptyOpened = await openDesktopTab(emptyPage, {
         ...smokeOptions,
         buttonName: "Leaderboards",

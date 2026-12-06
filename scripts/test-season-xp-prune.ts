@@ -23,7 +23,7 @@ async function main() {
 
   process.env.LORE_DB_PATH = tempDbPath;
   process.env.NEXT_PUBLIC_LINEA_NETWORK = "sepolia";
-  process.env.NEXT_PUBLIC_CONTRACT_ADDRESS = "0x04ea2a646699ca02dfc87bf3aece1900687b0ee0";
+  process.env.NEXT_PUBLIC_CONTRACT_ADDRESS = "0x5447fbc8db5f9a0ad749acb1562b7458769b40c6";
   process.env.NEXT_PUBLIC_ADMIN_WALLET_ADDRESS = adminWallet;
   process.env.ADMIN_AUTH_SECRET = "season-xp-prune-test-secret-0123456789abcdef";
 
@@ -73,10 +73,10 @@ async function main() {
     assert.equal(aSummary.roundsPlayed, 2, "MinerA played 2 distinct epochs even with 3 bets in epoch 1");
     assert.equal(aSummary.wins, 2, "Multiple winning bets in epoch 1 must count as 1 epoch win");
     assert.equal(aSummary.rareHits, 1, "Epoch 1 (9.4x total) is rare hit; Epoch 3 split win (1.88x) is NOT rare hit");
-    // Epoch 1 for MinerA: 10 base + 250 cap + 50 Mining Hour + 30 win + 150 rareHit = 490
-    // Epoch 3 for MinerA: 10 base + 50 stake + 30 win = 90
-    // Total raw XP = 580, streakDays = 1 (rounds=2, maxStreak=2<3) -> 580 * 1.0 = 580
-    assert.equal(aSummary.xp, 580, "XP must recalculate once per (user, epoch) with Mining Hour and stake cap");
+    // Epoch 1 for MinerA: 10 base + 4 stake (floor(400 / 100)) + 50 Mining Hour + 30 win + 150 rareHit = 244
+    // Epoch 3 for MinerA: 10 base + 0 stake (floor(50 / 100)) + 30 win = 40
+    // Total raw XP = 284, streakDays = 1 (rounds=2, maxStreak=2<3) -> 284 * 1.0 = 284
+    assert.equal(aSummary.xp, 284, "XP must recalculate once per (user, epoch) with Mining Hour and 100 LINEA/XP stake rule");
     assert.equal(microSummary.rareHits, 1, "Micro-bet >= 5x multiplier must trigger clean rareHits even under 1 LINEA");
 
     // 2. Seed SQLite with 550 epochs and 30 miners (testing no top-25 cap & no .slice(-500))
@@ -332,6 +332,59 @@ async function main() {
       10n * 10n ** 18n,
       "Archived volume baseline + new bet volume must accumulate cleanly",
     );
+
+    // 6. Verify empty 0-log indexer chunk does not churn Season XP revision, and cross-origin CSRF without Sec-Fetch-Site is rejected
+    const leaseToken = "season-xp-test-indexer-lease-token";
+    assert.equal(storage.acquireIndexerLease(leaseToken, 60_000), true);
+    try {
+      storage.setMetaBigInt("lastIndexedBlock", 2000n);
+      const seasonRevBefore = storage.getSeasonXpDataRevision();
+      const publicRevBefore = storage.getPublicReadModelRevision();
+      storage.commitIndexerChunk(
+        {
+          leaseOwnerToken: leaseToken,
+          expectedPreviousBlock: 2000n,
+          expectedPreviousBlockHash: null,
+          blockNumber: 2010n,
+          blockHash: `0x${"ab".repeat(32)}`,
+        },
+        () => {},
+      );
+      assert.equal(
+        storage.getSeasonXpDataRevision(),
+        seasonRevBefore,
+        "Empty 0-log indexer chunk must not invalidate Season XP data revision",
+      );
+      assert.ok(
+        BigInt(storage.getPublicReadModelRevision()) > BigInt(publicRevBefore),
+        "Chunk cursor advance still updates global-stats public revision once",
+      );
+    } finally {
+      storage.releaseIndexerLease(leaseToken);
+    }
+
+    const csrfPostRes = await seasonRoute.POST(
+      new NextRequest("http://localhost/api/season-xp", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          cookie: cookiePair,
+          origin: "https://evil.example",
+        },
+        body: JSON.stringify({ week: 3, totalBudgetWei: "1000" }),
+      }),
+    );
+    assert.equal(csrfPostRes.status, 403, "Cross-origin POST without Sec-Fetch-Site must be blocked with 403");
+    const csrfDeleteRes = await seasonRoute.DELETE(
+      new NextRequest("http://localhost/api/season-xp", {
+        method: "DELETE",
+        headers: {
+          cookie: cookiePair,
+          origin: "https://evil.example",
+        },
+      }),
+    );
+    assert.equal(csrfDeleteRes.status, 403, "Cross-origin DELETE without Sec-Fetch-Site must be blocked with 403");
 
     console.log("test-season-xp-prune: ALL PASSED");
   } finally {

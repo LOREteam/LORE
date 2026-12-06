@@ -556,7 +556,7 @@ assert.doesNotMatch(
   const publicClient = {
     readContract: async ({ functionName }) => {
       readContracts.push(functionName);
-      return enoughLinea;
+      return functionName === "vaultBalance" ? 0n : enoughLinea;
     },
   };
   const previousFetch = globalThis.fetch;
@@ -643,7 +643,7 @@ assert.doesNotMatch(
   assert.deepEqual(selectedTiles, [[]]);
   assert.deepEqual(selectedEpochs, [null]);
   assert.deepEqual(progressMessages, ["1 / 1"]);
-  assert.deepEqual(readContracts, ["balanceOf"]);
+  assert.deepEqual(readContracts, ["balanceOf", "vaultBalance"]);
   assert.equal(agreementFetchCalls, 2, "Auto-Miner allowance admission must require both independent agreement clients");
   assert.equal(clearPendingApproveCalls, 1, "sufficient allowance after lock recovery must clear stale approval state");
   assert.equal(ensureWalletCalls, 0, "sufficient allowance after lock recovery must not request wallet approval");

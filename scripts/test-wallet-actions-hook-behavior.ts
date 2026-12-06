@@ -895,7 +895,7 @@ async function testResolverStaleActorAndDuplicateGuards() {
       simulations += 1;
       return simulationGate.promise;
     },
-    writeContractAsync: async () => {
+    sendTransactionFromExternal: async () => {
       writes += 1;
       return HASH;
     },
@@ -945,7 +945,7 @@ async function testResolverSuccessWiring() {
   resolverRewardsByActor.set(EXTERNAL_ACTOR.toLowerCase(), 5n);
   const notifications: Notification[] = [];
   const order: string[] = [];
-  let writeInput: Record<string, unknown> | undefined;
+  let externalTx: Record<string, unknown> | undefined;
   const hook = createHookRenderer({
     connectedWalletAddress: EXTERNAL_ACTOR,
     notifications,
@@ -953,18 +953,18 @@ async function testResolverSuccessWiring() {
     simulateContract: async () => {
       order.push("simulate");
     },
-    writeContractAsync: async (input) => {
+    sendTransactionFromExternal: async (input) => {
       order.push("write");
-      writeInput = input;
+      externalTx = input;
       return HASH;
     },
   });
 
   await hook.result.handleClaimConnectedResolverRewards();
   assert.deepEqual(order, ["simulate", "write"], "resolver claim simulation must precede wallet submission");
-  assert.equal(writeInput?.functionName, "claimResolverRewards");
-  assert.equal(writeInput?.chainId, APP_CHAIN_ID);
-  assert.equal(writeInput?.gas, 120_000n);
+  assert.equal(externalTx?.expectedActor, EXTERNAL_ACTOR);
+  assert.equal(externalTx?.gas, 120_000n);
+  assert.ok(typeof externalTx?.data === "string" && externalTx.data.startsWith("0x"));
   assert.equal(resolverRefetches, 2, "successful claims must refresh both resolver reward reads");
   assert.ok(hasNotification(notifications, "success", "Resolver rewards claimed"));
   assert.ok(notifications.at(-1)?.message.includes(HASH));
@@ -1014,7 +1014,7 @@ async function testResolverRejectionAndProviderRedaction() {
   const rejectedHook = createHookRenderer({
     connectedWalletAddress: EXTERNAL_ACTOR,
     notifications: rejectedNotifications,
-    writeContractAsync: async () => {
+    sendTransactionFromExternal: async () => {
       throw Object.assign(new Error("User rejected the request"), { code: 4001 });
     },
   });
@@ -1031,7 +1031,7 @@ async function testResolverRejectionAndProviderRedaction() {
   const providerHook = createHookRenderer({
     connectedWalletAddress: EXTERNAL_ACTOR,
     notifications: providerNotifications,
-    writeContractAsync: async () => {
+    sendTransactionFromExternal: async () => {
       throw new Error(`RPC provider leaked ${rawNeedle}`);
     },
   });

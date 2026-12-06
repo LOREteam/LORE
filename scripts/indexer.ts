@@ -8,14 +8,19 @@
  */
 import "dotenv/config";
 import { randomUUID } from "node:crypto";
+import { resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   createPublicClient,
   http,
   decodeEventLog,
+  formatLog,
   formatUnits,
+  parseUnits,
   encodeEventTopics,
   toHex,
   type Log,
+  type RpcLog,
 } from "viem";
 import {
   GAME_ABI as READ_ABI,
@@ -42,6 +47,7 @@ import {
 } from "../config/envParsing";
 import { normalizeTileAmounts } from "../app/lib/tokenAmountMath";
 import { getIndexerFinalityTargetBlock } from "../app/lib/indexerFinality";
+import { extractExplicitProviderMaxBlockRange as extractProviderMaxBlockRange } from "../app/api/_lib/rpcLogRange";
 import { parseIndexerWatchFailureLimit, recordIndexerWatchFailure } from "../app/lib/indexerWatchPolicy";
 import {
   getMiningHourStatus,
@@ -56,11 +62,17 @@ import {
   type MiningHourConfig,
 } from "../app/lib/miningHour";
 import {
+  installDbProcessShutdownHandlers,
+  registerDbShutdownHook,
+} from "../server/db";
+import {
   acquireIndexerLease,
+  applyStandingOrderStorageUpdates,
   buildIndexerBetIdentity,
   commitIndexerChunk,
   getIndexerBlockCheckpoints,
   getMetaJsonStrict,
+  getMetaNumber,
   heartbeatIndexerLease,
   normalizeIndexerLogIndex,
   patchJsonPath,
@@ -70,11 +82,17 @@ import {
   rollbackIndexerToBlock,
   runIndexerStorageTransaction,
   setMetaJson,
+  setMetaNumber,
+  upsertBets,
   upsertProtocolFeeFlushes,
   upsertRewardClaims,
   upsertUserActivity,
+  type BetStorageRow,
   type FeeFlushStorageRow,
   type IndexerBlockCheckpoint,
+  type StandingOrderCancellationInput,
+  type StandingOrderPlacementInput,
+  type StandingOrderSettlementInput,
   type UserActivityStorageRow,
 } from "../server/storage";
 import {
@@ -262,29 +280,7 @@ type IndependentRpcClient = (typeof independentRpcClients)[number];
 const providerMaxLogRangeBlocks = new WeakMap<IndependentRpcClient, bigint>();
 
 function extractExplicitProviderMaxBlockRange(error: unknown): bigint | null {
-  const parts: string[] = [];
-  let current: unknown = error;
-  const seen = new Set<unknown>();
-  for (let depth = 0; depth < 6 && current != null; depth += 1) {
-    if (typeof current === "string") {
-      parts.push(current);
-      break;
-    }
-    if (typeof current !== "object" || seen.has(current)) break;
-    seen.add(current);
-    for (const key of ["message", "shortMessage", "details"] as const) {
-      const val = (current as Record<string, unknown>)[key];
-      if (typeof val === "string") parts.push(val);
-    }
-    current = (current as { cause?: unknown }).cause;
-  }
-  const combined = parts.join(" ");
-  const match = combined.match(/\branges?\s+over\s+(\d+)\s+blocks\b/i)
-    ?? combined.match(/\bmax(?:imum)?\s+block\s+range[^0-9]{0,20}(\d+)\b/i);
-  if (!match) return null;
-  const parsed = BigInt(match[1]);
-  if (parsed <= 0n) return null;
-  return parsed < MIN_ADAPTIVE_LOG_RANGE_BLOCKS ? MIN_ADAPTIVE_LOG_RANGE_BLOCKS : parsed;
+  return extractProviderMaxBlockRange(error, MIN_ADAPTIVE_LOG_RANGE_BLOCKS);
 }
 
 // Storage helpers
@@ -302,7 +298,9 @@ function storageGet<T = unknown>(path: string): T | null {
 
 function setIndexerStatus(key: string, value: unknown) {
   assertActiveIndexerLease();
-  setMetaJson(key, value);
+  runIndexerStorageTransaction(getActiveIndexerLeaseOwnerToken(), () => {
+    setMetaJson(key, value);
+  });
 }
 
 // Event topic signatures
@@ -311,8 +309,15 @@ const [resolvedSig] = encodeEventTopics({ abi: EVENTS_ABI, eventName: "EpochReso
 const [jackpotWonSig] = encodeEventTopics({ abi: EVENTS_ABI, eventName: "JackpotWon" });
 const [rewardClaimedSig] = encodeEventTopics({ abi: EVENTS_ABI, eventName: "RewardClaimed" });
 const [claimedAllSig] = encodeEventTopics({ abi: EVENTS_ABI, eventName: "ClaimedAll" });
-const [resolverRewardClaimedSig] = encodeEventTopics({ abi: EVENTS_ABI, eventName: "ResolverRewardClaimed" });
+const [resolverRewardAccruedSig] = encodeEventTopics({ abi: EVENTS_ABI, eventName: "ResolverRewardAccrued" });
 const [treasuryClaimedSig] = encodeEventTopics({ abi: EVENTS_ABI, eventName: "TreasuryClaimed" });
+const [vaultDepositedSig] = encodeEventTopics({ abi: EVENTS_ABI, eventName: "VaultDeposited" });
+const [vaultWithdrawnSig] = encodeEventTopics({ abi: EVENTS_ABI, eventName: "VaultWithdrawn" });
+const [standingOrderPlacedSig] = encodeEventTopics({ abi: EVENTS_ABI, eventName: "StandingOrderPlaced" });
+const [standingOrderCancelledSig] = encodeEventTopics({ abi: EVENTS_ABI, eventName: "StandingOrderCancelled" });
+const [standingOrderSettledSig] = encodeEventTopics({ abi: EVENTS_ABI, eventName: "StandingOrderSettled" });
+const [betsReinvestedSig] = encodeEventTopics({ abi: EVENTS_ABI, eventName: "BetsReinvested" });
+const [seasonRewardClaimedSig] = encodeEventTopics({ abi: EVENTS_ABI, eventName: "SeasonRewardClaimed" });
 
 // Chunked log fetcher
 function getIndexerRpcAbortReason(signal: AbortSignal) {
@@ -380,17 +385,24 @@ async function fetchLogsRequestWithRetry(
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
     try {
       signal.throwIfAborted();
-      const request = {
-        address: CONTRACT,
-        topics,
-        fromBlock: from,
-        toBlock: to,
-      } as unknown as Parameters<typeof rpcClient.getLogs>[0];
-      signal.throwIfAborted();
       const timeoutMs = Math.min(RPC_CALL_TIMEOUT_MS, budget.consumeRpcCall());
       signal.throwIfAborted();
       const logs = await withRpcTimeout(
-        rpcClient.getLogs(request),
+        topics.length > 0
+          ? rpcClient.request({
+              method: "eth_getLogs",
+              params: [{
+                address: CONTRACT,
+                topics,
+                fromBlock: toHex(from),
+                toBlock: toHex(to),
+              }],
+            }).then((rawLogs) => (rawLogs as RpcLog[]).map((raw) => formatLog(raw)))
+          : rpcClient.getLogs({
+              address: CONTRACT,
+              fromBlock: from,
+              toBlock: to,
+            }),
         `getLogs(${from}-${to})`,
         timeoutMs,
         signal,
@@ -493,6 +505,10 @@ async function fetchLogsRequestAdaptiveSplit(
         );
         return fetchLogsInFixedSlices(rpcClient, topics, label, from, to, explicitMax, budget, signal);
       }
+    }
+    const isRangeLimitSplit = Boolean(responseLimitErr?.message.endsWith("upstream_range")) || explicitMax !== null;
+    if (!isRangeLimitSplit) {
+      throw err;
     }
     const span = to - from + 1n;
     if (span <= MIN_ADAPTIVE_LOG_RANGE_BLOCKS) {
@@ -688,6 +704,7 @@ interface BetRecord {
   txHash: string;
   blockNumber: string;
   logIndex: string;
+  recordUserActivity?: boolean;
 }
 
 interface EpochRecord {
@@ -696,6 +713,8 @@ interface EpochRecord {
   rewardPool: string;
   fee: string;
   jackpotBonus: string;
+  nearMissPool?: string;
+  nearMissTotalStake?: string;
   isDailyJackpot: boolean;
   isWeeklyJackpot: boolean;
   resolvedBlock: string;
@@ -729,6 +748,8 @@ interface BatchClaimRecord {
   user: string;
   totalAmount: string;
   epochsClaimed: number;
+  viaClaimAndWithdraw?: boolean;
+  vaultWithdrawnAmount?: string;
   txHash: string;
   blockNumber: string;
 }
@@ -779,6 +800,68 @@ function parseResolvedEpochWinningTile(
   return parseChainTileId(tileBigInt);
 }
 
+interface VaultEventRecord {
+  id: string;
+  kind: "deposited" | "withdrawn";
+  user: string;
+  amount: string;
+  amountNum?: number;
+  viaClaimAndWithdraw?: boolean;
+  claimedRewardAmount?: string;
+  principalAmount?: string;
+  txHash: string;
+  blockNumber: string;
+}
+
+interface StandingOrderEventRecord {
+  id: string;
+  kind: "placed" | "cancelled" | "settled";
+  user: string;
+  startEpoch?: string;
+  endEpoch?: string;
+  tileMask?: number;
+  tileIds?: number[];
+  amounts?: string[];
+  amountPerTile?: string;
+  costPerEpoch?: string;
+  costPerEpochNum?: number;
+  totalCost?: string;
+  totalCostNum?: number;
+  cancelledFromEpoch?: string;
+  refundedAmount?: string;
+  refundedAmountNum?: number;
+  withdrawnToWallet?: boolean;
+  fromEpoch?: string;
+  toEpoch?: string;
+  totalSettled?: string;
+  totalSettledNum?: number;
+  suppressActivity?: boolean;
+  txHash: string;
+  logIndex?: string;
+  blockNumber: string;
+}
+
+interface ReinvestEventRecord {
+  id: string;
+  user: string;
+  epoch: string;
+  claimedUsed: string;
+  totalBetCost: string;
+  totalBetCostNum: number;
+  txHash: string;
+  blockNumber: string;
+}
+
+interface SeasonClaimRecord {
+  id: string;
+  week: string;
+  user: string;
+  amount: string;
+  amountNum: number;
+  txHash: string;
+  blockNumber: string;
+}
+
 function processLogs(logs: Log[], finalizedAtBlock: bigint) {
   const bets: BetRecord[] = [];
   const epochs: Map<string, EpochRecord> = new Map();
@@ -788,15 +871,229 @@ function processLogs(logs: Log[], finalizedAtBlock: bigint) {
   const batchClaims: BatchClaimRecord[] = [];
   const resolverRewards: ResolverRewardRecord[] = [];
   const dustSettlements: DustSettlementRecord[] = [];
+  const vaultEvents: VaultEventRecord[] = [];
+  const standingOrders: StandingOrderEventRecord[] = [];
+  const reinvestEvents: ReinvestEventRecord[] = [];
+  const seasonClaims: SeasonClaimRecord[] = [];
   const dailyJackpotEpochs = new Set<string>();
   const weeklyJackpotEpochs = new Set<string>();
-  const claimedAllTxs = new Set(
-    logs
-      .filter((log) => log.topics[0] === claimedAllSig && log.transactionHash)
-      .map((log) => log.transactionHash!.toLowerCase()),
+  const jackpotBonusWeiByEpoch = new Map<string, bigint>();
+  const rewardBatchClaimedSig = claimedAllSig;
+  interface UserTxSegmentState {
+    pendingRewardIndices: number[];
+    pendingRewardSumWei: bigint;
+    pendingRewardCount: number;
+    postSettledRewardIndices: number[];
+    postSettledRewardSumWei: bigint;
+    postSettledRewardCount: number;
+    pendingBetIndices: number[];
+    pendingSettledIndices: number[];
+    lastVaultWithdrawn: {
+      index: number;
+      amount: bigint;
+    } | null;
+  }
+  const createEmptySegmentState = (): UserTxSegmentState => ({
+    pendingRewardIndices: [],
+    pendingRewardSumWei: 0n,
+    pendingRewardCount: 0,
+    postSettledRewardIndices: [],
+    postSettledRewardSumWei: 0n,
+    postSettledRewardCount: 0,
+    pendingBetIndices: [],
+    pendingSettledIndices: [],
+    lastVaultWithdrawn: null,
+  });
+  const resetSegmentState = (state: UserTxSegmentState) => {
+    state.pendingRewardIndices = [];
+    state.pendingRewardSumWei = 0n;
+    state.pendingRewardCount = 0;
+    state.postSettledRewardIndices = [];
+    state.postSettledRewardSumWei = 0n;
+    state.postSettledRewardCount = 0;
+    state.pendingBetIndices = [];
+    state.pendingSettledIndices = [];
+    state.lastVaultWithdrawn = null;
+  };
+  const segmentByUserTx = new Map<string, UserTxSegmentState>();
+  const getSegmentState = (userTxKey: string) => {
+    let state = segmentByUserTx.get(userTxKey);
+    if (!state) {
+      state = createEmptySegmentState();
+      segmentByUserTx.set(userTxKey, state);
+    }
+    return state;
+  };
+  const suppressedBatchRewardClaimIndices = new Set<number>();
+  const suppressedSettledRewardClaimIndices = new Set<number>();
+  const suppressedBetIndices = new Set<number>();
+  const suppressedStandingOrderSettledIndices = new Set<number>();
+  const claimedAllPairByIndex = new Map<
+    number,
+    {
+      isClaimAndWithdraw: boolean;
+      claimedRewardWei: bigint;
+      epochsClaimed: number;
+      vaultWithdrawnAmountWei?: bigint;
+    }
+  >();
+  const vaultWithdrawnPairByIndex = new Map<number, { claimedRewardWei: bigint }>();
+
+  const rewardBatchClaimTxs = new Set(
+    logs.flatMap((log, logIdx) => {
+      const txKey = log.transactionHash?.toLowerCase();
+      if (!txKey) return [];
+      const topic0 = log.topics[0];
+      if (!topic0) return [];
+      try {
+        if (topic0 === rewardClaimedSig) {
+          const decoded = decodeEventLog({ abi: EVENTS_ABI, data: log.data, topics: log.topics });
+          if (decoded.eventName === "RewardClaimed") {
+            const args = decoded.args as { user: string; winAmount: bigint; nearMissAmount: bigint };
+            const state = getSegmentState(`${txKey}:${args.user.toLowerCase()}`);
+            const totalWei = (args.winAmount ?? 0n) + (args.nearMissAmount ?? 0n);
+            state.pendingRewardIndices.push(logIdx);
+            state.pendingRewardSumWei += totalWei;
+            state.pendingRewardCount += 1;
+            state.postSettledRewardIndices.push(logIdx);
+            state.postSettledRewardSumWei += totalWei;
+            state.postSettledRewardCount += 1;
+            state.lastVaultWithdrawn = null;
+          }
+        } else if (topic0 === vaultWithdrawnSig) {
+          const decoded = decodeEventLog({ abi: EVENTS_ABI, data: log.data, topics: log.topics });
+          if (decoded.eventName === "VaultWithdrawn") {
+            const args = decoded.args as { user: string; amount: bigint };
+            const state = getSegmentState(`${txKey}:${args.user.toLowerCase()}`);
+            state.pendingBetIndices = [];
+            state.lastVaultWithdrawn = {
+              index: logIdx,
+              amount: args.amount ?? 0n,
+            };
+          }
+        } else if (topic0 === standingOrderSettledSig) {
+          const decoded = decodeEventLog({ abi: EVENTS_ABI, data: log.data, topics: log.topics });
+          if (decoded.eventName === "StandingOrderSettled") {
+            const args = decoded.args as { user: string; totalSettled: bigint };
+            const state = getSegmentState(`${txKey}:${args.user.toLowerCase()}`);
+            if ((args.totalSettled ?? 0n) > 0n) {
+              for (const idx of state.pendingRewardIndices) {
+                suppressedSettledRewardClaimIndices.add(idx);
+              }
+              state.pendingSettledIndices.push(logIdx);
+            }
+            state.postSettledRewardIndices = [];
+            state.postSettledRewardSumWei = 0n;
+            state.postSettledRewardCount = 0;
+            state.lastVaultWithdrawn = null;
+          }
+        } else if (topic0 === betSig) {
+          const decoded = decodeEventLog({ abi: EVENTS_ABI, data: log.data, topics: log.topics });
+          if (decoded.eventName === "BatchBetPlaced") {
+            const args = decoded.args as { user: string };
+            const state = getSegmentState(`${txKey}:${args.user.toLowerCase()}`);
+            state.pendingRewardIndices = [];
+            state.pendingRewardSumWei = 0n;
+            state.pendingRewardCount = 0;
+            state.postSettledRewardIndices = [];
+            state.postSettledRewardSumWei = 0n;
+            state.postSettledRewardCount = 0;
+            state.pendingSettledIndices = [];
+            state.lastVaultWithdrawn = null;
+            state.pendingBetIndices.push(logIdx);
+          }
+        } else if (topic0 === betsReinvestedSig) {
+          const decoded = decodeEventLog({ abi: EVENTS_ABI, data: log.data, topics: log.topics });
+          if (decoded.eventName === "BetsReinvested") {
+            const args = decoded.args as { user: string };
+            const state = getSegmentState(`${txKey}:${args.user.toLowerCase()}`);
+            for (const idx of state.pendingBetIndices) {
+              suppressedBetIndices.add(idx);
+            }
+            resetSegmentState(state);
+          }
+        } else if (
+          topic0 === vaultDepositedSig ||
+          topic0 === standingOrderPlacedSig ||
+          topic0 === standingOrderCancelledSig ||
+          topic0 === seasonRewardClaimedSig
+        ) {
+          const decoded = decodeEventLog({ abi: EVENTS_ABI, data: log.data, topics: log.topics });
+          const args = decoded.args as { user?: string };
+          if (typeof args.user === "string") {
+            resetSegmentState(getSegmentState(`${txKey}:${args.user.toLowerCase()}`));
+          }
+        } else if (topic0 === rewardBatchClaimedSig) {
+          const decoded = decodeEventLog({ abi: EVENTS_ABI, data: log.data, topics: log.topics });
+          if (decoded.eventName === "ClaimedAll") {
+            const args = decoded.args as { user: string; totalAmount: bigint };
+            const userTxKey = `${txKey}:${args.user.toLowerCase()}`;
+            const state = getSegmentState(userTxKey);
+            const isClaimAndWithdraw =
+              state.lastVaultWithdrawn !== null &&
+              state.lastVaultWithdrawn.amount === args.totalAmount;
+            const isPostSettledOnly =
+              !isClaimAndWithdraw &&
+              state.pendingSettledIndices.length > 0 &&
+              state.pendingRewardSumWei > args.totalAmount &&
+              state.postSettledRewardSumWei === args.totalAmount;
+
+            let claimedRewardWei: bigint;
+            let epochsClaimed: number;
+            if (isPostSettledOnly) {
+              for (const idx of state.postSettledRewardIndices) {
+                suppressedBatchRewardClaimIndices.add(idx);
+              }
+              claimedRewardWei = state.postSettledRewardSumWei;
+              epochsClaimed = state.postSettledRewardCount;
+            } else {
+              for (const idx of state.pendingRewardIndices) {
+                suppressedBatchRewardClaimIndices.add(idx);
+              }
+              for (const idx of state.pendingSettledIndices) {
+                suppressedStandingOrderSettledIndices.add(idx);
+              }
+              claimedRewardWei = isClaimAndWithdraw
+                ? state.pendingRewardSumWei
+                : state.pendingRewardCount > 0
+                  ? state.pendingRewardSumWei
+                  : args.totalAmount;
+              epochsClaimed = isClaimAndWithdraw
+                ? state.pendingRewardCount
+                : claimedRewardWei > 0n
+                  ? Math.max(1, state.pendingRewardCount)
+                  : state.pendingRewardCount;
+            }
+
+            if (isClaimAndWithdraw && state.lastVaultWithdrawn !== null) {
+              vaultWithdrawnPairByIndex.set(state.lastVaultWithdrawn.index, { claimedRewardWei });
+              claimedAllPairByIndex.set(logIdx, {
+                isClaimAndWithdraw: true,
+                claimedRewardWei,
+                epochsClaimed,
+                vaultWithdrawnAmountWei: state.lastVaultWithdrawn.amount,
+              });
+            } else {
+              claimedAllPairByIndex.set(logIdx, {
+                isClaimAndWithdraw: false,
+                claimedRewardWei,
+                epochsClaimed,
+              });
+            }
+
+            resetSegmentState(state);
+            return [userTxKey];
+          }
+        }
+      } catch {
+        // Malformed logs are logged in the main decode pass below.
+      }
+      return [];
+    }),
   );
 
-  for (const log of logs) {
+  for (let logIdx = 0; logIdx < logs.length; logIdx += 1) {
+    const log = logs[logIdx];
     const topic0 = log.topics[0];
     if (!topic0) continue;
 
@@ -825,6 +1122,7 @@ function processLogs(logs: Log[], finalizedAtBlock: bigint) {
           txHash: log.transactionHash ?? "",
           blockNumber: (log.blockNumber ?? 0n).toString(),
           logIndex,
+          ...(suppressedBetIndices.has(logIdx) ? { recordUserActivity: false } : {}),
         });
       } else if (topic0 === resolvedSig) {
         const decoded = decodeEventLog({ abi: EVENTS_ABI, data: log.data, topics: log.topics });
@@ -845,14 +1143,17 @@ function processLogs(logs: Log[], finalizedAtBlock: bigint) {
           args.rewardPool,
         );
         if (winningTile === null) continue;
-        epochs.set(args.epoch.toString(), {
+        const epKey = args.epoch.toString();
+        epochs.set(epKey, {
           winningTile,
           totalPool: formatUnits(args.totalPool, 18),
           rewardPool: formatUnits(args.rewardPool, 18),
           fee: formatUnits(args.treasuryFee, 18),
-          jackpotBonus: "0",
-          isDailyJackpot: Boolean(args.isSurgeJackpot) || dailyJackpotEpochs.has(args.epoch.toString()),
-          isWeeklyJackpot: Boolean(args.isGrandJackpot) || weeklyJackpotEpochs.has(args.epoch.toString()),
+          jackpotBonus: formatUnits(jackpotBonusWeiByEpoch.get(epKey) ?? 0n, 18),
+          nearMissPool: formatUnits(args.nearMissPool, 18),
+          ...(args.nearMissPool === 0n ? { nearMissTotalStake: "0" } : {}),
+          isDailyJackpot: Boolean(args.isSurgeJackpot) || dailyJackpotEpochs.has(epKey),
+          isWeeklyJackpot: Boolean(args.isGrandJackpot) || weeklyJackpotEpochs.has(epKey),
           resolvedBlock: (log.blockNumber ?? 0n).toString(),
         });
       } else if (topic0 === jackpotWonSig) {
@@ -864,6 +1165,8 @@ function processLogs(logs: Log[], finalizedAtBlock: bigint) {
         const logIndex = normalizeIndexerLogIndex(log.logIndex);
         const blockHash = normalizeBlockHash(log.blockHash);
         if (!log.transactionHash || logIndex === null || blockHash === null) continue;
+        const nextJackpotBonusWei = (jackpotBonusWeiByEpoch.get(ep) ?? 0n) + args.amount;
+        jackpotBonusWeiByEpoch.set(ep, nextJackpotBonusWei);
         if (kind === "weekly") {
           weeklyJackpotEpochs.add(ep);
         } else {
@@ -871,6 +1174,7 @@ function processLogs(logs: Log[], finalizedAtBlock: bigint) {
         }
         const existing = epochs.get(ep);
         if (existing) {
+          existing.jackpotBonus = formatUnits(nextJackpotBonusWei, 18);
           if (kind === "weekly") existing.isWeeklyJackpot = true;
           else existing.isDailyJackpot = true;
         }
@@ -886,28 +1190,33 @@ function processLogs(logs: Log[], finalizedAtBlock: bigint) {
           finalizedAtBlock: finalizedAtBlock.toString(),
         });
       } else if (topic0 === rewardClaimedSig) {
-        const isRewardBatchClaim = Boolean(
-          log.transactionHash && claimedAllTxs.has(log.transactionHash.toLowerCase()),
-        );
+        const txKey = log.transactionHash?.toLowerCase() ?? "";
         const decoded = decodeEventLog({ abi: EVENTS_ABI, data: log.data, topics: log.topics });
         if (decoded.eventName !== "RewardClaimed") continue;
         const id = buildNormalizedEventIdForLog(log);
         if (!id) continue;
         const args = decoded.args as { epoch: bigint; user: string; winAmount: bigint; nearMissAmount: bigint };
+        const user = args.user.toLowerCase();
+        const userTxKey = txKey ? `${txKey}:${user}` : "";
+        const isBatchClaimSuppressed =
+          Boolean(userTxKey && rewardBatchClaimTxs.has(userTxKey)) &&
+          suppressedBatchRewardClaimIndices.has(logIdx);
+        const recordUserActivity =
+          !isBatchClaimSuppressed && !suppressedSettledRewardClaimIndices.has(logIdx);
         const winWei = args.winAmount ?? 0n;
         const nearMissWei = args.nearMissAmount ?? 0n;
         const totalWei = winWei + nearMissWei;
         rewardClaims.push({
           id,
           epoch: args.epoch.toString(),
-          user: args.user.toLowerCase(),
+          user,
           reward: formatUnits(totalWei, 18),
           rewardNum: toDisplayNumberWei(totalWei),
           winAmount: formatUnits(winWei, 18),
           nearMissAmount: formatUnits(nearMissWei, 18),
           txHash: log.transactionHash ?? "",
           blockNumber: (log.blockNumber ?? 0n).toString(),
-          recordUserActivity: !isRewardBatchClaim,
+          recordUserActivity,
         });
       } else if (topic0 === claimedAllSig) {
         const decoded = decodeEventLog({ abi: EVENTS_ABI, data: log.data, topics: log.topics });
@@ -915,25 +1224,43 @@ function processLogs(logs: Log[], finalizedAtBlock: bigint) {
         const id = buildNormalizedEventIdForLog(log);
         if (!id) continue;
         const args = decoded.args as { user: string; totalAmount: bigint };
+        const pairedClaim = claimedAllPairByIndex.get(logIdx);
+        const isClaimAndWithdraw = pairedClaim?.isClaimAndWithdraw ?? false;
+        const claimedRewardWei = pairedClaim ? pairedClaim.claimedRewardWei : args.totalAmount;
+        const epochsClaimed = pairedClaim
+          ? pairedClaim.epochsClaimed
+          : args.totalAmount > 0n
+            ? 1
+            : 0;
         batchClaims.push({
           id,
           kind: "reward",
           user: args.user.toLowerCase(),
-          totalAmount: formatUnits(args.totalAmount, 18),
-          epochsClaimed: 1,
+          totalAmount: formatUnits(claimedRewardWei, 18),
+          epochsClaimed,
+          ...(isClaimAndWithdraw
+            ? {
+                viaClaimAndWithdraw: true,
+                vaultWithdrawnAmount: formatUnits(
+                  pairedClaim?.vaultWithdrawnAmountWei ?? args.totalAmount,
+                  18,
+                ),
+              }
+            : {}),
           txHash: log.transactionHash ?? "",
           blockNumber: (log.blockNumber ?? 0n).toString(),
         });
-      } else if (topic0 === resolverRewardClaimedSig) {
+      } else if (topic0 === resolverRewardAccruedSig) {
         const decoded = decodeEventLog({ abi: EVENTS_ABI, data: log.data, topics: log.topics });
-        if (decoded.eventName !== "ResolverRewardClaimed") continue;
+        if (decoded.eventName !== "ResolverRewardAccrued") continue;
         const id = buildNormalizedEventIdForLog(log);
         if (!id) continue;
-        const args = decoded.args as { resolver: string; amount: bigint };
+        const args = decoded.args as { resolver: string; epoch: bigint; amount: bigint };
         resolverRewards.push({
           id,
-          kind: "claimed",
+          kind: "accrued",
           resolver: args.resolver.toLowerCase(),
+          epoch: args.epoch.toString(),
           amount: formatUnits(args.amount, 18),
           txHash: log.transactionHash ?? "",
           blockNumber: (log.blockNumber ?? 0n).toString(),
@@ -948,6 +1275,165 @@ function processLogs(logs: Log[], finalizedAtBlock: bigint) {
           id,
           ownerAmount: formatUnits(args.amount, 18),
           burnAmount: "0",
+          txHash: log.transactionHash ?? "",
+          blockNumber: (log.blockNumber ?? 0n).toString(),
+        });
+      } else if (topic0 === vaultDepositedSig || topic0 === vaultWithdrawnSig) {
+        const decoded = decodeEventLog({ abi: EVENTS_ABI, data: log.data, topics: log.topics });
+        if (decoded.eventName !== "VaultDeposited" && decoded.eventName !== "VaultWithdrawn") continue;
+        const id = buildNormalizedEventIdForLog(log);
+        if (!id) continue;
+        const args = decoded.args as { user: string; amount: bigint };
+        if (decoded.eventName === "VaultDeposited") {
+          vaultEvents.push({
+            id,
+            kind: "deposited",
+            user: args.user.toLowerCase(),
+            amount: formatUnits(args.amount, 18),
+            amountNum: toDisplayNumberWei(args.amount),
+            txHash: log.transactionHash ?? "",
+            blockNumber: (log.blockNumber ?? 0n).toString(),
+          });
+        } else {
+          const pairedVault = vaultWithdrawnPairByIndex.get(logIdx);
+          const isClaimAndWithdraw = pairedVault !== undefined;
+          const claimedRewardWei = pairedVault ? pairedVault.claimedRewardWei : 0n;
+          const netWithdrawnWei = isClaimAndWithdraw
+            ? (args.amount > claimedRewardWei ? args.amount - claimedRewardWei : 0n)
+            : args.amount;
+          vaultEvents.push({
+            id,
+            kind: "withdrawn",
+            user: args.user.toLowerCase(),
+            amount: formatUnits(args.amount, 18),
+            amountNum: toDisplayNumberWei(netWithdrawnWei),
+            ...(isClaimAndWithdraw
+              ? {
+                  viaClaimAndWithdraw: true,
+                  claimedRewardAmount: formatUnits(claimedRewardWei, 18),
+                  principalAmount: formatUnits(netWithdrawnWei, 18),
+                }
+              : {}),
+            txHash: log.transactionHash ?? "",
+            blockNumber: (log.blockNumber ?? 0n).toString(),
+          });
+        }
+      } else if (topic0 === standingOrderPlacedSig) {
+        const decoded = decodeEventLog({ abi: EVENTS_ABI, data: log.data, topics: log.topics });
+        if (decoded.eventName !== "StandingOrderPlaced") continue;
+        const id = buildNormalizedEventIdForLog(log);
+        const logIndex = normalizeIndexerLogIndex(log.logIndex);
+        if (!id || logIndex === null) continue;
+        const args = decoded.args as {
+          user: string;
+          startEpoch: bigint;
+          endEpoch: bigint;
+          tileMask: number | bigint;
+          amountPerTile: bigint;
+          totalCost: bigint;
+        };
+        const tileIds = expandTileMaskToIds(args.tileMask);
+        if (tileIds === null) continue;
+        const perTileStr = formatUnits(args.amountPerTile, 18);
+        const amounts = tileIds.map(() => perTileStr);
+        const costPerEpochWei = args.amountPerTile * BigInt(tileIds.length);
+        standingOrders.push({
+          id,
+          kind: "placed",
+          user: args.user.toLowerCase(),
+          startEpoch: args.startEpoch.toString(),
+          endEpoch: args.endEpoch.toString(),
+          tileMask: Number(args.tileMask),
+          tileIds,
+          amounts,
+          amountPerTile: perTileStr,
+          costPerEpoch: formatUnits(costPerEpochWei, 18),
+          costPerEpochNum: toDisplayNumberWei(costPerEpochWei),
+          totalCost: formatUnits(args.totalCost, 18),
+          totalCostNum: toDisplayNumberWei(args.totalCost),
+          txHash: log.transactionHash ?? "",
+          logIndex,
+          blockNumber: (log.blockNumber ?? 0n).toString(),
+        });
+      } else if (topic0 === standingOrderCancelledSig) {
+        const decoded = decodeEventLog({ abi: EVENTS_ABI, data: log.data, topics: log.topics });
+        if (decoded.eventName !== "StandingOrderCancelled") continue;
+        const id = buildNormalizedEventIdForLog(log);
+        if (!id) continue;
+        const logIndex = normalizeIndexerLogIndex(log.logIndex) ?? undefined;
+        const args = decoded.args as {
+          user: `0x${string}`;
+          cancelledFromEpoch: bigint;
+          refundedAmount: bigint;
+          withdrawnToWallet: boolean;
+        };
+        standingOrders.push({
+          id,
+          kind: "cancelled",
+          user: args.user.toLowerCase(),
+          cancelledFromEpoch: args.cancelledFromEpoch.toString(),
+          refundedAmount: formatUnits(args.refundedAmount, 18),
+          refundedAmountNum: toDisplayNumberWei(args.refundedAmount),
+          withdrawnToWallet: Boolean(args.withdrawnToWallet),
+          txHash: log.transactionHash ?? "",
+          ...(logIndex !== undefined ? { logIndex } : {}),
+          blockNumber: (log.blockNumber ?? 0n).toString(),
+        });
+      } else if (topic0 === standingOrderSettledSig) {
+        const decoded = decodeEventLog({ abi: EVENTS_ABI, data: log.data, topics: log.topics });
+        if (decoded.eventName !== "StandingOrderSettled") continue;
+        const id = buildNormalizedEventIdForLog(log);
+        if (!id) continue;
+        const args = decoded.args as { user: string; fromEpoch: bigint; toEpoch: bigint; totalSettled: bigint };
+        standingOrders.push({
+          id,
+          kind: "settled",
+          user: args.user.toLowerCase(),
+          fromEpoch: args.fromEpoch.toString(),
+          toEpoch: args.toEpoch.toString(),
+          totalSettled: formatUnits(args.totalSettled, 18),
+          totalSettledNum: toDisplayNumberWei(args.totalSettled),
+          suppressActivity: args.totalSettled === 0n || suppressedStandingOrderSettledIndices.has(logIdx),
+          txHash: log.transactionHash ?? "",
+          blockNumber: (log.blockNumber ?? 0n).toString(),
+        });
+      } else if (topic0 === betsReinvestedSig) {
+        const decoded = decodeEventLog({ abi: EVENTS_ABI, data: log.data, topics: log.topics });
+        if (decoded.eventName !== "BetsReinvested") continue;
+        const id = buildNormalizedEventIdForLog(log);
+        if (!id) continue;
+        const args = decoded.args as {
+          user: string;
+          epoch: bigint;
+          claimedUsed: bigint;
+          totalBetCost: bigint;
+        };
+        reinvestEvents.push({
+          id,
+          user: args.user.toLowerCase(),
+          epoch: args.epoch.toString(),
+          claimedUsed: formatUnits(args.claimedUsed, 18),
+          totalBetCost: formatUnits(args.totalBetCost, 18),
+          totalBetCostNum: toDisplayNumberWei(args.totalBetCost),
+          txHash: log.transactionHash ?? "",
+          blockNumber: (log.blockNumber ?? 0n).toString(),
+        });
+      } else if (topic0 === seasonRewardClaimedSig) {
+        const decoded = decodeEventLog({ abi: EVENTS_ABI, data: log.data, topics: log.topics });
+        if (decoded.eventName !== "SeasonRewardClaimed") continue;
+        const id = buildNormalizedEventIdForLog(log);
+        if (!id) continue;
+        const args = decoded.args as {
+          week: bigint;
+          user: string;
+          amount: bigint;
+        };
+        seasonClaims.push({
+          id,
+          week: args.week.toString(),
+          user: args.user.toLowerCase(),
+          amount: formatUnits(args.amount, 18),
+          amountNum: toDisplayNumberWei(args.amount),
           txHash: log.transactionHash ?? "",
           blockNumber: (log.blockNumber ?? 0n).toString(),
         });
@@ -966,42 +1452,107 @@ function processLogs(logs: Log[], finalizedAtBlock: bigint) {
     batchClaims,
     resolverRewards,
     dustSettlements,
+    vaultEvents,
+    standingOrders,
+    reinvestEvents,
+    seasonClaims,
   };
+}
+
+async function populateEpochNearMissTotalStake(
+  epochs: Map<string, EpochRecord>,
+  blockNumber: bigint,
+  budget: IndexerRpcWorkBudget,
+  multicallReader?: (
+    epochKeys: bigint[],
+    blockNumber: bigint,
+  ) => Promise<ReadonlyArray<{ status: "success" | "failure"; result?: unknown }>>,
+) {
+  const targetKeys = [...epochs.entries()]
+    .filter(([, record]) => record.nearMissTotalStake === undefined)
+    .map(([epKey]) => epKey);
+  if (targetKeys.length === 0) return;
+
+  const batchSize = 50;
+  for (let offset = 0; offset < targetKeys.length; offset += batchSize) {
+    const batchKeys = targetKeys.slice(offset, offset + batchSize);
+    const batchBigInts = batchKeys.map((epKey) => BigInt(epKey));
+    try {
+      const results = multicallReader
+        ? await multicallReader(batchBigInts, blockNumber)
+        : await readWithExactIndexerRpcAgreement(
+            `read epochs.nearMissTotalStake(${batchKeys[0]}..${batchKeys[batchKeys.length - 1]},${blockNumber})`,
+            (rpcClient) =>
+              rpcClient.multicall({
+                allowFailure: true,
+                blockNumber,
+                contracts: batchBigInts.map((ep) => ({
+                  address: CONTRACT,
+                  abi: READ_ABI,
+                  functionName: "epochs" as const,
+                  args: [ep] as const,
+                })),
+              }),
+            (items) =>
+              items
+                .map((item) => {
+                  if (item.status !== "success" || !Array.isArray(item.result)) return "err";
+                  const stake = item.result[3];
+                  return typeof stake === "bigint" ? stake.toString() : "err";
+                })
+                .join(","),
+            budget,
+          );
+
+      for (let i = 0; i < batchKeys.length; i += 1) {
+        const entry = results[i];
+        if (!entry || entry.status !== "success" || !Array.isArray(entry.result)) continue;
+        const nearMissTotalStakeOnChain = entry.result[3];
+        if (typeof nearMissTotalStakeOnChain !== "bigint") continue;
+        const record = epochs.get(batchKeys[i]);
+        if (record) {
+          record.nearMissTotalStake = formatUnits(nearMissTotalStakeOnChain, 18);
+        }
+      }
+    } catch (err) {
+      if (isIndexerRpcWorkBudgetError(err)) throw err;
+      console.warn(
+        `[indexer] Could not read nearMissTotalStake for epochs ${batchKeys[0]}..${batchKeys[batchKeys.length - 1]}:`,
+        describeIndexerError(err),
+      );
+    }
+  }
 }
 
 // Write to local SQLite
 function writeBets(bets: BetRecord[]) {
   if (bets.length === 0) return;
-  const byUser = new Map<string, BetRecord[]>();
+  const patch: Record<string, BetStorageRow> = {};
   for (const bet of bets) {
-    const arr = byUser.get(bet.user) ?? [];
-    arr.push(bet);
-    byUser.set(bet.user, arr);
+    const normalizedBet = normalizeBetRecord(bet);
+    const identity = buildIndexerBetIdentity(
+      normalizedBet.epoch,
+      normalizedBet.txHash,
+      normalizedBet.blockNumber,
+      normalizedBet.logIndex,
+    );
+    if (identity === null) continue;
+    patch[identity.id] = {
+      epoch: normalizedBet.epoch,
+      user: normalizedBet.user,
+      tileIds: normalizedBet.tileIds,
+      amounts: normalizedBet.amounts,
+      totalAmount: normalizedBet.totalAmount,
+      totalAmountNum: normalizedBet.totalAmountNum,
+      txHash: normalizedBet.txHash,
+      blockNumber: normalizedBet.blockNumber,
+      logIndex: normalizedBet.logIndex,
+      ...(bet.recordUserActivity === false ? { recordUserActivity: false } : {}),
+    };
   }
-
-  for (const [user, userBets] of byUser) {
-    const patch: Record<string, unknown> = {};
-    for (const bet of userBets) {
-      const normalizedBet = normalizeBetRecord(bet);
-      const identity = buildIndexerBetIdentity(
-        normalizedBet.epoch,
-        normalizedBet.txHash,
-        normalizedBet.blockNumber,
-        normalizedBet.logIndex,
-      );
-      if (identity === null) continue;
-      patch[identity.id] = {
-        epoch: normalizedBet.epoch,
-        tileIds: normalizedBet.tileIds,
-        amounts: normalizedBet.amounts,
-        totalAmount: normalizedBet.totalAmount,
-        totalAmountNum: normalizedBet.totalAmountNum,
-        txHash: normalizedBet.txHash,
-        blockNumber: normalizedBet.blockNumber,
-        logIndex: normalizedBet.logIndex,
-      };
-    }
-    storagePatch(`gamedata/bets/${user}`, patch);
+  const rows = Object.values(patch);
+  if (rows.length > 0) {
+    upsertBets(rows);
   }
 }
 
@@ -1035,18 +1586,28 @@ function writeBatchClaims(records: BatchClaimRecord[]) {
   const activityRows: UserActivityStorageRow[] = [];
   for (const row of records) {
     patch[row.id] = row;
-    activityRows.push({
-      eventId: row.id,
-      user: row.user,
-      activityType: "reward_batch_claim",
-      amount: row.totalAmount,
-      amountNum: Number(row.totalAmount),
-      txHash: row.txHash,
-      blockNumber: row.blockNumber,
-    });
+    let amountWei = 0n;
+    try {
+      amountWei = parseUnits(row.totalAmount || "0", 18);
+    } catch {
+      amountWei = 0n;
+    }
+    if (amountWei > 0n) {
+      activityRows.push({
+        eventId: row.id,
+        user: row.user,
+        activityType: "reward_batch_claim",
+        amount: row.totalAmount,
+        amountNum: toDisplayNumberWei(amountWei),
+        txHash: row.txHash,
+        blockNumber: row.blockNumber,
+      });
+    }
   }
   storagePatch("gamedata/batchClaims", patch);
-  upsertUserActivity(activityRows);
+  if (activityRows.length > 0) {
+    upsertUserActivity(activityRows);
+  }
 }
 
 function writeResolverRewards(records: ResolverRewardRecord[]) {
@@ -1063,6 +1624,222 @@ function writeDustSettlements(records: DustSettlementRecord[]) {
   const patch: Record<string, unknown> = {};
   for (const row of records) patch[row.id] = row;
   storagePatch("gamedata/dustSettlements", patch);
+}
+
+function writeVaultEvents(records: VaultEventRecord[]) {
+  if (records.length === 0) return;
+  const patch: Record<string, unknown> = {};
+  const activityRows: UserActivityStorageRow[] = [];
+  for (const row of records) {
+    patch[row.id] = row;
+    if (row.kind === "deposited") {
+      let amountWei = 0n;
+      try {
+        amountWei = parseUnits(row.amount || "0", 18);
+      } catch {
+        amountWei = 0n;
+      }
+      if (amountWei > 0n) {
+        activityRows.push({
+          eventId: row.id,
+          user: row.user,
+          activityType: "vault_deposit",
+          amount: row.amount,
+          amountNum: row.amountNum ?? toDisplayNumberWei(amountWei),
+          txHash: row.txHash,
+          blockNumber: row.blockNumber,
+        });
+      }
+    } else {
+      const principalStr = row.viaClaimAndWithdraw ? (row.principalAmount ?? "0") : row.amount;
+      let principalWei = 0n;
+      try {
+        principalWei = parseUnits(principalStr || "0", 18);
+      } catch {
+        principalWei = 0n;
+      }
+      if (principalWei > 0n) {
+        activityRows.push({
+          eventId: row.id,
+          user: row.user,
+          activityType: "vault_withdraw",
+          amount: principalStr,
+          amountNum: toDisplayNumberWei(principalWei),
+          txHash: row.txHash,
+          blockNumber: row.blockNumber,
+        });
+      }
+    }
+  }
+  storagePatch("gamedata/vaultEvents", patch);
+  if (activityRows.length > 0) {
+    upsertUserActivity(activityRows);
+  }
+}
+
+function writeStandingOrders(records: StandingOrderEventRecord[]) {
+  if (records.length === 0) return;
+  const patch: Record<string, unknown> = {};
+  const placements: StandingOrderPlacementInput[] = [];
+  const cancellations: StandingOrderCancellationInput[] = [];
+  const settlements: StandingOrderSettlementInput[] = [];
+  const activityRows: UserActivityStorageRow[] = [];
+
+  for (const row of records) {
+    patch[row.id] = row;
+    if (row.kind === "placed" && row.startEpoch && row.endEpoch && row.tileMask && row.tileIds && row.amounts && row.costPerEpoch && row.totalCost && row.logIndex !== undefined) {
+      placements.push({
+        id: row.id,
+        user: row.user,
+        startEpoch: row.startEpoch,
+        endEpoch: row.endEpoch,
+        tileMask: row.tileMask,
+        tileIds: row.tileIds,
+        amounts: row.amounts,
+        costPerEpoch: row.costPerEpoch,
+        costPerEpochNum: row.costPerEpochNum ?? Number(row.costPerEpoch),
+        totalCost: row.totalCost,
+        txHash: row.txHash,
+        logIndex: row.logIndex,
+        blockNumber: row.blockNumber,
+      });
+      activityRows.push({
+        eventId: row.id,
+        user: row.user,
+        activityType: "standing_order_placed",
+        epoch: row.startEpoch,
+        amount: row.totalCost,
+        amountNum: row.totalCostNum ?? Number(row.totalCost),
+        txHash: row.txHash,
+        blockNumber: row.blockNumber,
+      });
+    } else if (row.kind === "cancelled" && row.cancelledFromEpoch) {
+      cancellations.push({
+        user: row.user,
+        cancelledFromEpoch: row.cancelledFromEpoch,
+        blockNumber: row.blockNumber,
+        ...(row.logIndex !== undefined ? { logIndex: row.logIndex } : {}),
+      });
+      const refundedAmount = row.refundedAmount ?? "0";
+      activityRows.push({
+        eventId: row.id,
+        user: row.user,
+        activityType: "standing_order_cancelled",
+        epoch: row.cancelledFromEpoch,
+        amount: refundedAmount,
+        amountNum: row.refundedAmountNum ?? Number(refundedAmount),
+        txHash: row.txHash,
+        blockNumber: row.blockNumber,
+      });
+    } else if (row.kind === "settled" && row.toEpoch) {
+      settlements.push({
+        user: row.user,
+        toEpoch: row.toEpoch,
+        blockNumber: row.blockNumber,
+      });
+      const totalSettled = row.totalSettled ?? "0";
+      let settledWei = 0n;
+      try {
+        settledWei = parseUnits(totalSettled, 18);
+      } catch {
+        settledWei = 0n;
+      }
+      if (!row.suppressActivity && settledWei > 0n) {
+        activityRows.push({
+          eventId: row.id,
+          user: row.user,
+          activityType: "standing_order_settled",
+          epoch: row.toEpoch,
+          amount: totalSettled,
+          amountNum: row.totalSettledNum ?? toDisplayNumberWei(settledWei),
+          txHash: row.txHash,
+          blockNumber: row.blockNumber,
+        });
+      }
+    }
+  }
+
+  storagePatch("gamedata/standingOrders", patch);
+  applyStandingOrderStorageUpdates({ placements, cancellations, settlements });
+  if (activityRows.length > 0) {
+    upsertUserActivity(activityRows);
+  }
+}
+
+function writeReinvestEvents(records: ReinvestEventRecord[]) {
+  if (records.length === 0) return;
+  const patch: Record<string, unknown> = {};
+  const activityRows: UserActivityStorageRow[] = [];
+  for (const row of records) {
+    patch[row.id] = row;
+    let costWei = 0n;
+    try {
+      costWei = parseUnits(row.totalBetCost || "0", 18);
+    } catch {
+      costWei = 0n;
+    }
+    if (costWei > 0n) {
+      activityRows.push({
+        eventId: row.id,
+        user: row.user,
+        activityType: "bets_reinvested",
+        epoch: row.epoch,
+        amount: row.totalBetCost,
+        amountNum: row.totalBetCostNum,
+        txHash: row.txHash,
+        blockNumber: row.blockNumber,
+      });
+    }
+  }
+  storagePatch("gamedata/reinvests", patch);
+  if (activityRows.length > 0) {
+    upsertUserActivity(activityRows);
+  }
+}
+
+function writeSeasonClaims(records: SeasonClaimRecord[]) {
+  if (records.length === 0) return;
+  const patch: Record<string, unknown> = {};
+  const activityRows: UserActivityStorageRow[] = [];
+  for (const row of records) {
+    patch[row.id] = row;
+    let amountWei = 0n;
+    try {
+      amountWei = parseUnits(row.amount || "0", 18);
+    } catch {
+      amountWei = 0n;
+    }
+    if (amountWei > 0n) {
+      activityRows.push({
+        eventId: row.id,
+        user: row.user,
+        activityType: "season_reward_claim",
+        amount: row.amount,
+        amountNum: row.amountNum,
+        txHash: row.txHash,
+        blockNumber: row.blockNumber,
+      });
+    }
+  }
+  storagePatch("gamedata/seasonClaims", patch);
+  if (activityRows.length > 0) {
+    upsertUserActivity(activityRows);
+  }
+}
+
+function writeParsedIndexerLogs(parsed: ReturnType<typeof processLogs>) {
+  writeBets(parsed.bets);
+  writeEpochs(parsed.epochs);
+  writeJackpots(parsed.jackpots);
+  writeRewardClaims(parsed.rewardClaims);
+  writeFeeFlushes(parsed.feeFlushes);
+  writeBatchClaims(parsed.batchClaims);
+  writeResolverRewards(parsed.resolverRewards);
+  writeDustSettlements(parsed.dustSettlements);
+  writeVaultEvents(parsed.vaultEvents);
+  writeStandingOrders(parsed.standingOrders);
+  writeReinvestEvents(parsed.reinvestEvents);
+  writeSeasonClaims(parsed.seasonClaims);
 }
 
 function writeFeeFlushes(feeFlushes: FeeFlushRecord[]) {
@@ -1088,6 +1865,39 @@ function readConfiguredMiningHourWindows() {
     });
   }
   return storedWindows;
+}
+
+async function collectMiningHourEpochsMatched(
+  epochs: Map<string, EpochRecord>,
+  budget: IndexerRpcWorkBudget,
+): Promise<string[]> {
+  if (epochs.size === 0) return [];
+  const miningHourWindows = readConfiguredMiningHourWindows();
+  if (miningHourWindows.length === 0) return [];
+  const matched: string[] = [];
+  const blockTimestampCache = new Map<string, number>();
+  for (const [epochKey, epochRecord] of epochs.entries()) {
+    const resolvedBlock = epochRecord.resolvedBlock?.trim();
+    if (!resolvedBlock || !/^\d+$/.test(resolvedBlock)) continue;
+    let tsMs = blockTimestampCache.get(resolvedBlock);
+    if (tsMs === undefined) {
+      tsMs = await readCanonicalBlockTimestampMs(BigInt(resolvedBlock), budget);
+      blockTimestampCache.set(resolvedBlock, tsMs);
+    }
+    if (isTimestampInMiningHourWindows(tsMs, miningHourWindows)) {
+      matched.push(epochKey);
+    }
+  }
+  return matched;
+}
+
+function appendMiningHourEpochsInTransaction(matched: string[]) {
+  if (matched.length === 0) return;
+  const merged = normalizeMiningHourEpochIds([
+    ...normalizeMiningHourEpochIds(getMetaJsonStrict(MINING_HOUR_EPOCHS_META_KEY)),
+    ...matched,
+  ]);
+  setMetaJson(MINING_HOUR_EPOCHS_META_KEY, merged);
 }
 
 async function readCanonicalBlockTimestampMs(
@@ -1228,7 +2038,9 @@ async function updateCurrentEpochMeta(
       return;
     }
     assertActiveIndexerLease();
-    storagePut("gamedata/_meta/currentEpoch", currentEpochNumber);
+    runIndexerStorageTransaction(getActiveIndexerLeaseOwnerToken(), () => {
+      storagePut("gamedata/_meta/currentEpoch", currentEpochNumber);
+    });
   } catch (err) {
     if (err instanceof IndexerLeaseError) throw err;
     if (isIndexerRpcWorkBudgetError(err)) throw err;
@@ -1487,6 +2299,8 @@ async function runRepairPass(
     throw error;
   }
   const parsed = processLogs(logs, currentBlock);
+  await populateEpochNearMissTotalStake(parsed.epochs, currentBlock, budget);
+  const miningHourEpochsMatched = await collectMiningHourEpochsMatched(parsed.epochs, budget);
   const nextRepairCursor = advanceIndexerMaintenanceRangeCursor(
     attempt,
     currentBlock,
@@ -1501,6 +2315,11 @@ async function runRepairPass(
     writeBatchClaims(parsed.batchClaims);
     writeResolverRewards(parsed.resolverRewards);
     writeDustSettlements(parsed.dustSettlements);
+    writeVaultEvents(parsed.vaultEvents);
+    writeStandingOrders(parsed.standingOrders);
+    writeReinvestEvents(parsed.reinvestEvents);
+    writeSeasonClaims(parsed.seasonClaims);
+    appendMiningHourEpochsInTransaction(miningHourEpochsMatched);
     setRepairCursorBlock(nextRepairCursor ?? currentBlock + 1n);
     if (nextRepairCursor === null) {
       resetIndexerMaintenanceChunkBlocksInsideLease("repair");
@@ -1648,7 +2467,6 @@ async function runEpochReconcile(
   assertActiveIndexerLease();
   const now = Date.now();
   if (now - lastReconcileAtMs < RECONCILE_INTERVAL_MS) return 0;
-  lastReconcileAtMs = now;
 
   const currentEpoch = await getCurrentEpochFromChain(currentBlock, budget);
   const currentEpochNumber = parseChainCurrentEpochNumber(currentEpoch, currentBlock);
@@ -1664,7 +2482,9 @@ async function runEpochReconcile(
     return 0;
   }
   assertActiveIndexerLease();
-  storagePut("gamedata/_meta/currentEpoch", currentEpochNumber);
+  runIndexerStorageTransaction(getActiveIndexerLeaseOwnerToken(), () => {
+    storagePut("gamedata/_meta/currentEpoch", currentEpochNumber);
+  });
 
   if (currentEpoch <= 1n) {
     const status: IndexerReconcileStatus = {
@@ -1675,6 +2495,7 @@ async function runEpochReconcile(
       targetEpochs: [],
     };
     setIndexerStatus("indexerReconcileStatus", status);
+    lastReconcileAtMs = Date.now();
     return 0;
   }
 
@@ -1719,6 +2540,7 @@ async function runEpochReconcile(
       targetEpochs: [],
     };
     setIndexerStatus("indexerReconcileStatus", status);
+    lastReconcileAtMs = Date.now();
     return 0;
   }
 
@@ -1734,6 +2556,7 @@ async function runEpochReconcile(
   } satisfies IndexerReconcileStatus);
 
   const epochsPatch = new Map<string, EpochRecord>();
+  const reconciledJackpots: JackpotRecord[] = [];
   const completedTargetEpochs = new Set<number>();
   let reconcileRangesRemaining = RECONCILE_FULL_SCAN_MAX_CHUNKS_PER_PASS;
   for (const epNum of targets) {
@@ -1764,6 +2587,7 @@ async function runEpochReconcile(
 
     let isDailyJackpot = false;
     let isWeeklyJackpot = false;
+    let nearMissTotalStakeOnChain: bigint | null = null;
     try {
       type EpochState = readonly [bigint, bigint, bigint, bigint, bigint, number, boolean, boolean, boolean, boolean, `0x${string}`, bigint];
       const epochState = await readWithExactIndexerRpcAgreement<EpochState>(
@@ -1778,6 +2602,7 @@ async function runEpochReconcile(
         (value) => value.map((item) => String(item)).join(":"),
         budget,
       );
+      nearMissTotalStakeOnChain = typeof epochState[3] === "bigint" ? epochState[3] : null;
       isDailyJackpot = Boolean(epochState[8]);
       isWeeklyJackpot = Boolean(epochState[9]);
     } catch (err) {
@@ -1811,15 +2636,80 @@ async function runEpochReconcile(
         args.rewardPool,
       );
       if (winningTile === null) continue;
-      epochsPatch.set(args.epoch.toString(), {
+
+      const epKey = args.epoch.toString();
+      const resolvedBlockNum = log.blockNumber ?? 0n;
+      let finalIsDailyJackpot = isDailyJackpot || Boolean(args.isSurgeJackpot);
+      let finalIsWeeklyJackpot = isWeeklyJackpot || Boolean(args.isGrandJackpot);
+      let jackpotBonusWei = 0n;
+
+      if ((finalIsDailyJackpot || finalIsWeeklyJackpot) && resolvedBlockNum > 0n) {
+        const epTopic = toHex(args.epoch, { size: 32 });
+        const jackpotLogs = filterLogsByTopics(
+          await fetchLogsByTopicsAdaptive(
+            [jackpotWonSig, epTopic],
+            `JackpotWon:${epNum}:reconcile`,
+            resolvedBlockNum,
+            resolvedBlockNum,
+            budget,
+          ),
+          [jackpotWonSig, epTopic],
+        );
+        if (jackpotLogs.length > 0) {
+          await verifyCanonicalLogBlockHashes(
+            jackpotLogs,
+            (blockNumber) => readCanonicalBlockHash(blockNumber, budget),
+          );
+          for (const jLog of jackpotLogs) {
+            const jDecoded = decodeEventLog({ abi: EVENTS_ABI, data: jLog.data, topics: jLog.topics });
+            if (jDecoded.eventName !== "JackpotWon") continue;
+            const jArgs = jDecoded.args as {
+              epoch: bigint;
+              isGrand: boolean;
+              amount: bigint;
+              winningTile: number;
+            };
+            jackpotBonusWei += jArgs.amount;
+            if (jArgs.isGrand) finalIsWeeklyJackpot = true;
+            else finalIsDailyJackpot = true;
+            const jLogIndex = normalizeIndexerLogIndex(jLog.logIndex);
+            const jBlockHash = normalizeBlockHash(jLog.blockHash);
+            if (jLog.transactionHash && jLogIndex !== null && jBlockHash !== null) {
+              reconciledJackpots.push({
+                epoch: epKey,
+                kind: jArgs.isGrand ? "weekly" : "daily",
+                amount: formatUnits(jArgs.amount, 18),
+                amountNum: toDisplayNumberWei(jArgs.amount),
+                txHash: jLog.transactionHash,
+                blockNumber: resolvedBlockNum.toString(),
+                logIndex: jLogIndex,
+                blockHash: jBlockHash,
+                finalizedAtBlock: currentBlock.toString(),
+              });
+            }
+          }
+        }
+      }
+
+      const existingEpochBonus = rawEpochs[epKey]?.jackpotBonus;
+      const jackpotBonus =
+        jackpotBonusWei > 0n
+          ? formatUnits(jackpotBonusWei, 18)
+          : existingEpochBonus && existingEpochBonus !== "0"
+            ? existingEpochBonus
+            : "0";
+
+      epochsPatch.set(epKey, {
         winningTile,
         totalPool: formatUnits(args.totalPool, 18),
         rewardPool: formatUnits(args.rewardPool, 18),
         fee: formatUnits(args.treasuryFee, 18),
-        jackpotBonus: "0",
-        isDailyJackpot: isDailyJackpot || Boolean(args.isSurgeJackpot),
-        isWeeklyJackpot: isWeeklyJackpot || Boolean(args.isGrandJackpot),
-        resolvedBlock: (log.blockNumber ?? 0n).toString(),
+        jackpotBonus,
+        nearMissPool: formatUnits(args.nearMissPool, 18),
+        ...(nearMissTotalStakeOnChain !== null ? { nearMissTotalStake: formatUnits(nearMissTotalStakeOnChain, 18) } : {}),
+        isDailyJackpot: finalIsDailyJackpot,
+        isWeeklyJackpot: finalIsWeeklyJackpot,
+        resolvedBlock: resolvedBlockNum.toString(),
       });
       completedTargetEpochs.add(epNum);
     } catch (err) {
@@ -1846,7 +2736,13 @@ async function runEpochReconcile(
     runIndexerStorageTransaction(
       getActiveIndexerLeaseOwnerToken(),
       () => {
+        if (reconciledJackpots.length > 0) {
+          writeJackpots(reconciledJackpots);
+        }
         writeEpochs(epochsPatch);
+        if ((getMetaNumber("currentEpoch") ?? 0) < currentEpochNumber) {
+          setMetaNumber("currentEpoch", currentEpochNumber);
+        }
         setReconcileEpochCursorInsideLease(nextReconcileEpochCursor);
       },
     );
@@ -1859,6 +2755,7 @@ async function runEpochReconcile(
       targetEpochs: targets,
     };
     setIndexerStatus("indexerReconcileStatus", status);
+    lastReconcileAtMs = Date.now();
     return epochsPatch.size;
   }
   setReconcileEpochCursor(nextReconcileEpochCursor);
@@ -1871,6 +2768,7 @@ async function runEpochReconcile(
     targetEpochs: targets,
   };
   setIndexerStatus("indexerReconcileStatus", status);
+  lastReconcileAtMs = Date.now();
   return 0;
 }
 
@@ -2062,25 +2960,8 @@ async function runOnce(budget: IndexerRpcWorkBudget) {
       console.log(`[indexer] Chunk ${chunkIndex}/${chunkCount} parsed: ${parsed.bets.length} bets, ${parsed.epochs.size} epochs, ${parsed.jackpots.length} jackpots, ${parsed.rewardClaims.length} claims`);
     }
 
-    const miningHourEpochsMatched: string[] = [];
-    if (parsed.epochs.size > 0) {
-      const miningHourWindows = readConfiguredMiningHourWindows();
-      if (miningHourWindows.length > 0) {
-        const blockTimestampCache = new Map<string, number>();
-        for (const [epochKey, epochRecord] of parsed.epochs.entries()) {
-          const resolvedBlock = epochRecord.resolvedBlock?.trim();
-          if (!resolvedBlock || !/^\d+$/.test(resolvedBlock)) continue;
-          let tsMs = blockTimestampCache.get(resolvedBlock);
-          if (tsMs === undefined) {
-            tsMs = await readCanonicalBlockTimestampMs(BigInt(resolvedBlock), budget);
-            blockTimestampCache.set(resolvedBlock, tsMs);
-          }
-          if (isTimestampInMiningHourWindows(tsMs, miningHourWindows)) {
-            miningHourEpochsMatched.push(epochKey);
-          }
-        }
-      }
-    }
+    await populateEpochNearMissTotalStake(parsed.epochs, currentBlock, budget);
+    const miningHourEpochsMatched = await collectMiningHourEpochsMatched(parsed.epochs, budget);
 
     commitIndexerChunk({
       leaseOwnerToken: getActiveIndexerLeaseOwnerToken(),
@@ -2097,13 +2978,11 @@ async function runOnce(budget: IndexerRpcWorkBudget) {
       writeBatchClaims(parsed.batchClaims);
       writeResolverRewards(parsed.resolverRewards);
       writeDustSettlements(parsed.dustSettlements);
-      if (miningHourEpochsMatched.length > 0) {
-        const merged = normalizeMiningHourEpochIds([
-          ...normalizeMiningHourEpochIds(getMetaJsonStrict(MINING_HOUR_EPOCHS_META_KEY)),
-          ...miningHourEpochsMatched,
-        ]);
-        setMetaJson(MINING_HOUR_EPOCHS_META_KEY, merged);
-      }
+      writeVaultEvents(parsed.vaultEvents);
+      writeStandingOrders(parsed.standingOrders);
+      writeReinvestEvents(parsed.reinvestEvents);
+      writeSeasonClaims(parsed.seasonClaims);
+      appendMiningHourEpochsInTransaction(miningHourEpochsMatched);
       if (end === currentBlock) {
         setMetaJson(INDEXER_CATCHUP_CHUNK_BLOCKS_META_KEY, null);
       }
@@ -2239,6 +3118,11 @@ async function main() {
   }, INDEXER_LEASE_HEARTBEAT_INTERVAL_MS);
   heartbeatTimer.unref();
 
+  installDbProcessShutdownHandlers();
+  const unregisterShutdownHook = registerDbShutdownHook(() => {
+    stopAndReleaseLease(false);
+  });
+
   try {
     assertActiveIndexerLease();
     console.log(`[indexer] SQLite path: ${process.env.LORE_DB_PATH ?? "data/lore.sqlite"}`);
@@ -2251,6 +3135,7 @@ async function main() {
     await runIndexerPass();
 
     if (!isWatch) {
+      unregisterShutdownHook();
       stopAndReleaseLease(true);
       return;
     }
@@ -2307,15 +3192,33 @@ async function main() {
   }
 }
 
-main()
-  .then(() => {
-    if (!process.argv.includes("--watch")) {
-      process.exit(0);
-    }
-  })
-  .catch((err) => {
-    console.error("[indexer] Fatal:", describeIndexerError(err));
-    process.exit(
-      isIndexerOperatorBlockedError(err) ? INDEXER_OPERATOR_BLOCKED_EXIT_CODE : 1,
-    );
-  });
+export {
+  processLogs as processIndexerLogs,
+  populateEpochNearMissTotalStake,
+  writeParsedIndexerLogs,
+};
+
+const isIndexerDirectEntrypoint = (() => {
+  const entry = process.argv[1];
+  if (!entry) return false;
+  try {
+    return resolve(entry) === fileURLToPath(import.meta.url);
+  } catch {
+    return false;
+  }
+})();
+
+if (isIndexerDirectEntrypoint && process.env.INDEXER_NO_AUTORUN !== "1") {
+  main()
+    .then(() => {
+      if (!process.argv.includes("--watch")) {
+        process.exit(0);
+      }
+    })
+    .catch((err) => {
+      console.error("[indexer] Fatal:", describeIndexerError(err));
+      process.exit(
+        isIndexerOperatorBlockedError(err) ? INDEXER_OPERATOR_BLOCKED_EXIT_CODE : 1,
+      );
+    });
+}

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { getChatProfile, getChatProfiles, upsertChatProfile } from "../../../../server/storage";
 import { clearChatSession, readChatSession } from "../../_lib/chatSession";
@@ -8,6 +9,7 @@ import { enforceSharedRateLimit } from "../../_lib/sharedRateLimit";
 import { sanitizeCustomChatAvatar, sanitizePresetChatAvatar } from "../../../lib/chatAvatar";
 import { normalizeChatAuthAddress } from "../../../lib/chatAuth";
 import { readBoundedJsonBody } from "../../_lib/boundedJsonBody";
+import { isSameOriginBrowserRequest } from "../../_lib/trustedAuthOrigin";
 import { parseChatProfileReadScope } from "./readPolicy";
 
 const MAX_NAME_LENGTH = 20;
@@ -73,6 +75,9 @@ export async function PUT(request: NextRequest) {
     windowMs: 60_000,
   });
   if (rateLimited) return applyNoStoreHeaders(rateLimited, { varyCookie: true });
+  if (!isSameOriginBrowserRequest(request)) {
+    return applyNoStoreHeaders(NextResponse.json({ error: "Forbidden cross-origin request" }, { status: 403 }), { varyCookie: true });
+  }
 
   try {
     const parsedBody = await readBoundedJsonBody<ProfilePayload>(request, MAX_REQUEST_BODY_BYTES);
@@ -161,7 +166,8 @@ export async function GET(request: NextRequest) {
 
     if (readScope.kind === "batch") {
       const requestedAddresses = readScope.walletAddresses;
-      const normalizedKey = `many:${requestedAddresses.slice().sort().join(",")}`;
+      const digest = createHash("sha256").update(requestedAddresses.toSorted().join(",")).digest("hex");
+      const normalizedKey = `many:${digest}`;
       const manyCached = chatProfileRouteCache.getFresh(normalizedKey);
       if (manyCached) {
         return applyNoStoreHeaders(NextResponse.json(manyCached));

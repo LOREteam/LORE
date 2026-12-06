@@ -6,6 +6,8 @@ import { ACTIVE_TAB_STORAGE_KEY } from "../hooks/useAppShellState";
 import { DEMO_REOPEN_TUTORIAL_EVENT, useDemoMode } from "../hooks/useDemoMode";
 import { APP_CHAIN_NAME, APP_NETWORK } from "../lib/constants";
 import { cn } from "../lib/cn";
+import { SecondaryPageHeader } from "./ui/SecondaryPageHeader";
+import { UiBadge } from "./ui/UiBadge";
 import { UiButton } from "./ui/UiButton";
 import { UiPanel } from "./ui/UiPanel";
 import { uiTokens } from "./ui/tokens";
@@ -66,33 +68,33 @@ const faqData: FAQItem[] = [
     q: "How do the Surge and Grand Jackpots work?",
     a: [
       "Every non-empty round allocates 1.50% of fresh stake into the Surge Jackpot and 1.50% into the Grand Jackpot. Both pools grow continuously until won.",
-      "The Surge Jackpot uses a 2-hour window and the Grand Jackpot uses a 3-day (72-hour) window with on-chain pity guarantees: once a window elapses, eligible resolved rounds with winners can trigger and pay out the ENTIRE accumulated jackpot pool on top of the 94% base reward.",
+      "Surge (120 active multi-player rounds pity) and Grand (4,320 active multi-player rounds pity) only count and release on rounds with at least 2 unique players and a winner on the winning tile — idle AFK time or solo rounds can never drain either pool.",
     ],
   },
   {
     category: "Jackpots",
     q: "When exactly does a jackpot trigger?",
     a: [
-      "The contract checks jackpots only when an epoch is resolved and at least one player bet on the winning tile.",
-      "Triggers use the epoch's commit-reveal randomness (derived after the target reveal block via revealResolve). If neither jackpot triggers on a round, both pools keep accumulating for future rounds.",
+      "The contract checks jackpots only when an epoch is resolved with at least 2 unique players in the round and at least one winner on the winning tile.",
+      "Triggers use deterministic V11.2 block-anchored randomness: each round runs for configurable epochBlocks (timelocked 5-600 blocks; 10 blocks on Linea Sepolia testnet) until epochEndBlock, and the entropy block is epochEndBlock + 1, strictly after the last possible bet. If neither jackpot triggers on an eligible round, both pools keep accumulating.",
     ],
   },
   {
     category: "Jackpots",
     q: "Can a jackpot trigger on a round where nobody hit the winning tile?",
-    a: "No. Jackpots only trigger when there is at least one winner on the tile. If nobody bet on the winning tile, the base reward (94%) goes into the rollover pool, and the jackpot pools remain untouched - they keep growing for the next eligible round.",
+    a: "No. Jackpots only trigger when there are at least 2 unique players in the round and at least one winner on the winning tile. If nobody bet on the winning tile, the base reward (94%) goes into the rollover pool, and the jackpot pools remain untouched.",
   },
   {
     category: "Jackpots",
     q: "Can both Surge and Grand jackpots trigger on the same round?",
-    a: "Yes! If both jackpot conditions are met on a resolved winning round, both the Surge and Grand jackpots can trigger on that same epoch.",
+    a: "Yes! If both jackpot conditions are met on an eligible resolved winning round (>=2 unique players), both the Surge and Grand jackpots can trigger on that same epoch.",
   },
   {
     category: "Jackpots",
     q: "How should I think about randomness risk?",
     a: [
-      "LineaOreV11 uses two-step commit-reveal resolution: commitResolve locks a future reveal block, and revealResolve finalizes the winning tile using blockhash(revealBlock), block.prevrandao, epoch number, and pool state (with recommitResolve if the 256-block window expires). Bets lock once the round timer ends and commit begins.",
-      "Commit-reveal prevents single-transaction resolve grinding, though it relies on chain blockhashes/sequencer ordering rather than an external VRF oracle.",
+      "LineaOreV11 (V11.2) uses block-anchored post-expiry randomness: betting closes at a fixed block (epochEndBlock) and the winning tile is derived from blockhash(epochEndBlock + 1), epoch number, totalPool, and contract address. That block is strictly after the last possible bet and unknown while betting is open, so nobody can preview or reroll the outcome with late bets. Once it is mined, the next player's bet targeting epoch + 1 settles the round in a single transaction; if a round stays dormant past 255 blocks it falls back to commitResolve -> revealResolve (with recommitResolve recovery).",
+      "Entropy still relies on Linea blockhashes and sequencer ordering rather than an external VRF oracle.",
     ],
   },
   {
@@ -109,7 +111,7 @@ const faqData: FAQItem[] = [
   {
     category: "Betting & Strategy",
     q: "Is there a minimum or maximum bet?",
-    a: "The contract accepts any amount greater than 0, and the UI accepts up to 18 decimal places. There is no hard maximum, but very small bets may be impractical after gas and very large single-tile bets only pay off if that tile wins.",
+    a: "The contract enforces a minimum of 1 LINEA per tile (MIN_BET_PER_TILE = 1 LINEA) to prevent dust sweeps and fee-rounding evasion, and the UI accepts up to 18 decimal places. There is no hard maximum, though very large single-tile bets only pay off if that tile wins.",
   },
   {
     category: "Betting & Strategy",
@@ -143,11 +145,11 @@ const faqData: FAQItem[] = [
     q: "What's the fee breakdown on each round?",
     a: [
       "94.00% of fresh stake - base reward for winning-tile players, plus 100% of any rollover and any triggered jackpot",
-      "1.50% - accrues to the Surge Jackpot pool (2-hour window)",
-      "1.50% - accrues to the Grand Jackpot pool (3-day / 72-hour window)",
+      "1.50% - accrues to the Surge Jackpot pool (120 active multi-player rounds pity)",
+      "1.50% - accrues to the Grand Jackpot pool (4,320 active multi-player rounds pity)",
       "0.95% - Near-Miss pool shared among players on tiles orthogonally adjacent to the winning tile",
       "1.00% - Weekly Season XP Merkle pool distributed via weekly leaderboards",
-      "1.05% - protocol & keeper: 1.00% treasury fee + 0.05% resolver commit/reveal reward (0% token burn)",
+      "1.05% - protocol & keeper: 1.00% treasury fee + 0.05% resolver reward (paid to the next-epoch auto-resolve bettor or single-transaction resolver caller; split 0.02%/0.03% during emergency commit-reveal fallback, 0% token burn)",
     ],
   },
   {
@@ -165,13 +167,13 @@ const faqData: FAQItem[] = [
     q: "My bet transaction failed. What happened?",
     a: [
       "Common reasons: not enough ETH for gas, not enough LINEA tokens, or the epoch ended between your click and the transaction landing on-chain.",
-      "Fix: make sure your Privy wallet has ETH (for gas) and LINEA (for the bet). Bet earlier in the epoch - don't wait until the last 2-3 seconds.",
+      "Fix: make sure your Privy wallet has ETH (for gas) and LINEA (for the bet). Bet earlier in the round - don't wait until the final block before epochEndBlock.",
     ],
   },
   {
     category: "Troubleshooting",
     q: "The timer says 00:00 but nothing is happening.",
-    a: "The epoch is waiting to be resolved. A keeper normally resolves it within a few seconds; some deployments may also enable browser-assisted resolve. If it takes longer than 10s, try refreshing the page.",
+    a: "If nobody placed a bet in the current round, the contract stays in zero-gas AFK mode until the next player wakes the round with a bet. If bets were placed, either the next player's bet targeting epoch + 1 or the fallback keeper resolves the round automatically within seconds; try refreshing if it takes longer.",
   },
   {
     category: "Troubleshooting",
@@ -303,27 +305,22 @@ export const FAQ = React.memo(function FAQ({ initialCategory, initialOpenIndex }
   const filteredFaq = getFaqPresentationModel(activeCategory).items;
 
   return (
-    <div className="flex-1 overflow-y-auto pb-24 animate-fade-in">
-      <div className="max-w-3xl mx-auto px-4 md:px-8">
-        {/* Hero */}
-        <div className="relative py-5 text-center">
-          <div className="relative z-10">
-            <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-violet-500/10 border border-violet-500/20 mb-4">
-              <span className="w-1.5 h-1.5 rounded-full bg-violet-400 animate-synced-pulse" />
-              <span className="text-[10px] font-bold uppercase tracking-[0.2em] text-violet-400">Quick Answers</span>
-            </div>
-            <h1 className="text-3xl md:text-4xl font-black tracking-[0.12em] animate-text-glow">
-              <span className="text-white">F</span><span className="text-violet-400">AQ</span>
-            </h1>
-            <p className="mt-3 text-sm text-gray-500 max-w-md mx-auto">
-              Practical answers to real questions. For the full mechanics and lore, see the White Paper.
-            </p>
-            <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+    <div className="flex-1 overflow-y-auto lg:overflow-visible pb-28 lg:pb-24 animate-fade-in">
+      <div className="mx-auto w-full max-w-4xl space-y-4 px-2 sm:px-4 md:px-6">
+        <SecondaryPageHeader
+          title="FAQ"
+          badge={<UiBadge tone="amber" size="xs">Quick Answers</UiBadge>}
+          subtitle="Practical answers to real questions. For the full mechanics and lore, see the White Paper."
+          actions={
+            <>
               <button
                 type="button"
                 data-testid="faq-tutorial-trigger"
                 onClick={handleOpenTutorial}
-                className="min-h-11 rounded-xl border border-white/10 bg-white/4 px-3.5 py-2 text-xs font-semibold text-gray-200 transition-colors hover:border-violet-400/35 hover:text-white focus-visible:ring-2 focus-visible:ring-violet-400"
+                className={cn(
+                  "lore-display inline-flex min-h-11 min-w-11 items-center justify-center rounded-xl border border-[#8c6b4d]/42 bg-[#201a24] px-3.5 py-2 text-xs font-bold tracking-[0.03em] text-[#f3ece1] transition-colors hover:border-amber-300/55 hover:bg-[#2a222f]",
+                  uiTokens.focusRing,
+                )}
               >
                 3-Step Guide
               </button>
@@ -333,10 +330,11 @@ export const FAQ = React.memo(function FAQ({ initialCategory, initialOpenIndex }
                 onClick={() => setDemoEnabled(!demoState.enabled)}
                 aria-pressed={demoState.enabled}
                 className={cn(
-                  "min-h-11 rounded-xl border px-3.5 py-2 text-xs font-semibold transition-colors focus-visible:ring-2 focus-visible:ring-cyan-400",
+                  "inline-flex min-h-11 min-w-11 items-center justify-center rounded-xl border px-3.5 py-2 text-[13px] font-bold transition-colors",
+                  uiTokens.focusRing,
                   demoState.enabled
-                    ? "border-cyan-400/45 bg-cyan-500/18 text-cyan-100"
-                    : "border-cyan-400/25 bg-cyan-500/10 text-cyan-200 hover:bg-cyan-500/20",
+                    ? "border-amber-300/65 bg-[#362617] text-amber-100 hover:bg-[#43301d]"
+                    : "border-emerald-400/50 bg-[#183329] text-emerald-100 hover:border-emerald-300/75 hover:bg-[#204236]",
                 )}
               >
                 {demoState.enabled ? "Exit Demo Mode" : "Try Demo Mode"}
@@ -353,73 +351,102 @@ export const FAQ = React.memo(function FAQ({ initialCategory, initialOpenIndex }
                       // ignore storage errors
                     }
                   }}
-                  className="inline-flex min-h-11 items-center rounded-xl border border-emerald-400/35 bg-emerald-500/15 px-3.5 py-2 text-xs font-semibold text-emerald-100 transition-colors hover:bg-emerald-500/25 focus-visible:ring-2 focus-visible:ring-emerald-400"
+                  className={cn(
+                    "inline-flex min-h-11 min-w-11 items-center justify-center rounded-xl border border-[#8c6b4d]/45 bg-[#261e26] px-3.5 py-2 text-[13px] font-semibold text-amber-100 transition-colors hover:border-amber-300/55 hover:bg-[#312631]",
+                    uiTokens.focusRing,
+                  )}
                 >
                   Open Hub in Demo &rarr;
                 </Link>
               )}
-            </div>
-          </div>
-        </div>
+            </>
+          }
+        />
 
         {/* Category tabs */}
-        <div className="flex flex-wrap gap-2 mb-8 justify-center">
-          {categories.map((cat) => (
-            <UiButton
-              key={cat}
-              onClick={() => { setActiveCategory(cat); setOpenIdx(null); }}
-              variant={activeCategory === cat ? "secondary" : "ghost"}
-              size="sm"
-              className={cn(
-                "flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold",
-                activeCategory === cat
-                  ? "text-violet-300 border-violet-500/30 shadow-sm shadow-violet-500/10"
-                  : "text-gray-500 border-white/6 hover:text-gray-300 hover:bg-white/4",
-              )}
-            >
-              <svg className="h-3 w-3 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.8}>
-                <path strokeLinecap="round" strokeLinejoin="round" d={categoryIcons[cat] || categoryIcons["Getting Started"]} />
-              </svg>
-              {cat}
-            </UiButton>
-          ))}
+        <div
+          role="group"
+          aria-label="FAQ categories"
+          className="flex flex-wrap gap-2 rounded-xl border border-[#8c6b4d]/38 bg-[#18141d]/94 p-2.5 shadow-[inset_0_1px_0_rgba(255,232,198,0.06),0_8px_20px_rgba(4,2,6,0.4)]"
+        >
+          {categories.map((cat) => {
+            const isActive = activeCategory === cat;
+            return (
+              <UiButton
+                key={cat}
+                onClick={() => { setActiveCategory(cat); setOpenIdx(null); }}
+                variant={isActive ? "warning" : "ghost"}
+                size="sm"
+                aria-pressed={isActive}
+                className="min-h-11 min-w-11 px-3.5 py-2 text-[13px] font-semibold"
+              >
+                <svg
+                  aria-hidden="true"
+                  className="h-3.5 w-3.5 shrink-0"
+                  fill="none"
+                  viewBox="0 0 24 24"
+                  stroke="currentColor"
+                  strokeWidth={1.8}
+                >
+                  <path strokeLinecap="round" strokeLinejoin="round" d={categoryIcons[cat] || categoryIcons["Getting Started"]} />
+                </svg>
+                {cat}
+              </UiButton>
+            );
+          })}
         </div>
 
         {/* Questions */}
-        <div className="space-y-1.5">
+        <div className="space-y-2.5">
           {filteredFaq.map((item, i) => {
             const isOpen = openIdx === i;
             const panelId = `faq-panel-${activeCategory}-${i}`;
             return (
               <UiPanel
                 key={`${activeCategory}-${i}`}
-                tone="subtle"
-                padding="sm"
-                className={cn(`transition-all duration-300 ${
+                tone={isOpen ? "accent" : "default"}
+                padding="none"
+                className={cn(
+                  "overflow-hidden transition-colors duration-150",
                   isOpen
-                    ? "bg-violet-500/6 border-violet-500/20 shadow-lg shadow-violet-500/4"
-                    : "bg-white/2 border-white/6 hover:bg-white/4"
-                }`)}
+                    ? "border-amber-300/45 bg-[#221b24]/96"
+                    : "border-[#8c6b4d]/38 bg-[#18141d]/94 hover:border-[#8c6b4d]/55",
+                )}
               >
                 <button
                   type="button"
                   onClick={() => toggle(i)}
                   aria-expanded={isOpen}
                   aria-controls={panelId}
-                  className={`w-full flex items-center gap-2.5 px-4 py-3 text-left ${uiTokens.focusRing} ${uiTokens.radius.sm}`}
+                  className={cn(
+                    "flex min-h-12 w-full items-center gap-3 px-4 py-3 text-left transition-colors",
+                    uiTokens.focusRing,
+                    uiTokens.radius.md,
+                  )}
                 >
-                  <svg
-                    className={`w-4 h-4 shrink-0 transition-transform duration-300 ${
-                      isOpen ? "rotate-45 text-violet-400" : "text-gray-400"
-                    }`}
-                    fill="none"
-                    viewBox="0 0 24 24"
-                    stroke="currentColor"
-                    strokeWidth={2}
+                  <span
+                    aria-hidden="true"
+                    className={cn(
+                      "inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md border transition-colors duration-150",
+                      isOpen
+                        ? "border-amber-300/50 bg-[#2f231c] text-amber-200"
+                        : "border-[#8c6b4d]/38 bg-[#211a24] text-[#cbbda9]",
+                    )}
                   >
-                    <path strokeLinecap="round" strokeLinejoin="round" d="M12 4.5v15m7.5-7.5h-15" />
-                  </svg>
-                  <span className={`text-[15px] font-semibold leading-snug ${isOpen ? "text-violet-300" : "text-gray-300"}`}>
+                    <svg
+                      className={cn(
+                        "h-3.5 w-3.5 shrink-0 transition-transform duration-200 ease-out",
+                        isOpen && "rotate-45",
+                      )}
+                      fill="none"
+                      viewBox="0 0 24 24"
+                      stroke="currentColor"
+                      strokeWidth={2}
+                    >
+                      <path strokeLinecap="round" strokeLinejoin="round" d="M12 4.5v15m7.5-7.5h-15" />
+                    </svg>
+                  </span>
+                  <span className={cn("text-[15px] font-semibold leading-snug", isOpen ? "text-amber-100" : "text-[#f3ece1]")}>
                     {item.q}
                   </span>
                 </button>
@@ -428,20 +455,23 @@ export const FAQ = React.memo(function FAQ({ initialCategory, initialOpenIndex }
                   id={panelId}
                   role="region"
                   aria-hidden={!isOpen}
-                  className={`overflow-hidden transition-all duration-300 ${
-                    isOpen ? "max-h-150 opacity-100" : "max-h-0 opacity-0"
-                  }`}
+                  className={cn(
+                    "grid transition-[grid-template-rows,opacity] duration-200 ease-out",
+                    isOpen ? "grid-rows-[1fr] opacity-100" : "grid-rows-[0fr] opacity-0",
+                  )}
                 >
-                  <div className="px-4 pb-4 pl-10">
-                    {Array.isArray(item.a) ? (
-                      <div className="space-y-1.5">
-                        {item.a.map((line, j) => (
-                          <p key={`${activeCategory}-${i}-${j}`} className="text-[13px] text-gray-400 leading-relaxed">{line}</p>
-                        ))}
-                      </div>
-                    ) : (
-                      <p className="text-[13px] text-gray-400 leading-relaxed">{item.a}</p>
-                    )}
+                  <div className="min-h-0 overflow-hidden">
+                    <div className="max-w-[65ch] border-t border-[#8c6b4d]/25 px-4 pt-3 pb-4 sm:pl-13">
+                      {Array.isArray(item.a) ? (
+                        <div className="space-y-2">
+                          {item.a.map((line, j) => (
+                            <p key={`${activeCategory}-${i}-${j}`} className="text-sm leading-relaxed text-[#dfd4c3]">{line}</p>
+                          ))}
+                        </div>
+                      ) : (
+                        <p className="text-sm leading-relaxed text-[#dfd4c3]">{item.a}</p>
+                      )}
+                    </div>
                   </div>
                 </div>
               </UiPanel>
