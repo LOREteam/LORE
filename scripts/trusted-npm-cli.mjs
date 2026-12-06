@@ -152,7 +152,10 @@ export function resolveTrustedNpmCli({
     join(nodeDir, "node_modules", "npm", "bin", "npm-cli.js"),
     resolve(nodeDir, "..", "lib", "node_modules", "npm", "bin", "npm-cli.js"),
     ...(process.platform === "win32"
-      ? [join(homedir(), "AppData", "Roaming", "npm", "node_modules", "npm", "bin", "npm-cli.js")]
+      ? [
+          join(homedir(), "AppData", "Roaming", "npm", "node_modules", "npm", "bin", "npm-cli.js"),
+          join(parse(canonicalNode).root, "npm", "prefix", "node_modules", "npm", "bin", "npm-cli.js"),
+        ]
       : []),
   ];
 
