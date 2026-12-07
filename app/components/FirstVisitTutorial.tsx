@@ -38,6 +38,15 @@ export type TutorialStep = {
   tab?: TabId;
 };
 
+const TUTORIAL_TAB_LABELS: Partial<Record<TabId, string>> = {
+  hub: "Hub",
+  analytics: "Analytics",
+  leaderboards: "Leaderboards",
+  rewards: "Rewards",
+  faq: "FAQ",
+  whitepaper: "White Paper",
+};
+
 export const TUTORIAL_STEPS: TutorialStep[] = [
   {
     eyebrow: "Step 1 · Mining Grid",
@@ -175,7 +184,7 @@ export function FirstVisitTutorial({
   if (!visible) return null;
 
   const modalNode = (
-    <div className="fixed inset-0 z-[260] flex items-end justify-center px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-[max(0.75rem,env(safe-area-inset-top))] md:items-center md:p-6">
+    <div className="fixed inset-0 z-[290] flex items-end justify-center px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-[max(0.75rem,env(safe-area-inset-top))] md:items-center md:p-6">
       <div
         className="absolute inset-0 bg-[#09070d]/84"
         onClick={dismiss}
@@ -275,7 +284,7 @@ export function FirstVisitTutorial({
                   onClick={() => onTabChange(currentStep.tab as TabId)}
                   className="min-h-11 min-w-11 px-3.5"
                 >
-                  Open {currentStep.tab}
+                  Open {TUTORIAL_TAB_LABELS[currentStep.tab] ?? currentStep.tab}
                 </UiButton>
               )}
 

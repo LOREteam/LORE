@@ -305,7 +305,8 @@ html[data-page-visible="false"] *::after {
 
 html[data-tutorial-open="true"] .mobile-hud-nav,
 html[data-tutorial-open="true"] .mobile-hud-chat,
-html[data-tutorial-open="true"] .mobile-mine-action {
+html[data-tutorial-open="true"] .mobile-mine-action,
+html[data-tutorial-open="true"] #lore-chat-panel {
   display: none;
 }
 

@@ -720,8 +720,8 @@ function RoadmapTimeline() {
   const phases = [
     { phase: "Phase 1", status: "live", title: "Core Game", items: ["5×5 mining grid", "Manual & epoch-bound betting", "Reward claiming & Reinvest", "Analytics module"] },
     { phase: "Phase 2", status: "live", title: "Auto-Miner & Near-Miss", items: ["Automated betting bot", "Privy embedded wallet", "0.95% orthogonal Near-Miss consolation", "Session persistence"] },
-    { phase: "Phase 3", status: "live", title: "Surge/Grand & Season XP", items: ["Surge (120 active rounds) & Grand (4,320 active rounds) Jackpots", "Block-anchored 1-tx settlement (epochEndBlock + 1) + commit-reveal recovery", "Weekly Season XP Merkle pool (1%)", "Leaderboards & Achievements"] },
-    { phase: "Phase 4", status: "next", title: "Mainnet Hardening", items: ["Final mainnet contract config", "Resolver monitoring", "Mobile QA", "Public API for stats"] },
+    { phase: "Phase 3", status: "live", title: "Surge/Grand & Season XP", items: ["Surge (1/120) & Grand (1/4,320) Constant-Odds Jackpots", "Block-anchored 1-tx settlement (epochEndBlock + 1) + commit-reveal recovery", "Weekly Season XP Merkle pool (1%)", "Leaderboards & Achievements"] },
+    { phase: "Phase 4", status: "next", title: "Mainnet Hardening", items: ["V11.5 Sepolia verified, Mainnet deployment ready", "Resolver monitoring", "Mobile QA", "Public API for stats"] },
   ];
 
   return (

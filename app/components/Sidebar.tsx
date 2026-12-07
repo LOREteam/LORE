@@ -194,8 +194,7 @@ export const Sidebar = React.memo(function Sidebar({
 
       {/* Mobile backdrop */}
       {mobileOpen && (
-        <button
-          type="button"
+        <div
           tabIndex={-1}
           aria-hidden="true"
           className="fixed inset-0 z-[270] bg-black/65 backdrop-blur-sm lg:hidden animate-fade-in"
@@ -795,7 +794,7 @@ const RewardScanStatus = React.memo(function RewardScanStatus({
           disabled={isScanning}
           variant="secondary"
           size="xs"
-          className="lore-display h-7 shrink-0 px-2 text-[11px]"
+          className="lore-display h-7 max-[899px]:h-auto max-[899px]:min-h-11 max-[899px]:px-3 shrink-0 px-2 text-[11px] touch-manipulation"
         >
           {isScanning ? "Scanning" : "Retry"}
         </UiButton>
@@ -849,7 +848,7 @@ const RewardClaimRow = React.memo(function RewardClaimRow({
         disabled={isClaiming}
         variant="secondary"
         size="xs"
-        className="lore-display h-7 shrink-0 px-2.5 text-[11px] font-bold"
+        className="lore-display h-7 max-[899px]:h-auto max-[899px]:min-h-11 max-[899px]:px-3 shrink-0 px-2.5 text-[11px] font-bold touch-manipulation"
       >
         {isClaiming ? "..." : "Claim"}
       </UiButton>

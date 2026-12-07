@@ -105,7 +105,8 @@ export async function PUT(request: NextRequest) {
       return response;
     }
 
-    const name = typeof body.name === "string" ? body.name.trim() : null;
+    const trimmedName = typeof body.name === "string" ? body.name.trim() : "";
+    const name = trimmedName.length > 0 ? trimmedName : null;
     if (name !== null && name.length > MAX_NAME_LENGTH) {
       return applyNoStoreHeaders(NextResponse.json({ error: "Profile name is too long" }, { status: 400 }), { varyCookie: true });
     }
@@ -179,6 +180,8 @@ export async function GET(request: NextRequest) {
       rememberProfileCacheKey(requestedAddresses, normalizedKey);
       return applyNoStoreHeaders(NextResponse.json(payload));
     }
+
+    return applyNoStoreHeaders(NextResponse.json({ error: "Invalid profile query" }, { status: 400 }));
   } catch (error) {
     logRouteError("api/chat/profile", error, { method: "GET" });
     return applyNoStoreHeaders(NextResponse.json({ error: "Internal error" }, { status: 500 }));

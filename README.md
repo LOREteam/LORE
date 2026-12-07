@@ -93,20 +93,20 @@ Important for future contract deployments:
 ## Security notes
 
 - Private vulnerability reporting scope and research boundaries are documented in [SECURITY.md](SECURITY.md).
-- Frontend CSP/security headers are enforced in [app/middleware.ts](/C:/Users/bogda/linea-miner-main/app/middleware.ts).
+- Frontend CSP/security headers are enforced in [proxy.ts](proxy.ts).
 - Mainnet startup now fails fast if critical runtime env is missing for web, indexer, bot, or DB-backed server paths.
 - Governance migration guidance for the next contract deployment is in `docs/governance-migration.md`.
-- Final pre-launch gate is documented in [docs/mainnet-readiness-checklist.md](/C:/Users/bogda/linea-miner-main/docs/mainnet-readiness-checklist.md).
-- Current rollout status is tracked in [docs/mainnet-status-board.md](/C:/Users/bogda/linea-miner-main/docs/mainnet-status-board.md).
+- Final pre-launch gate is documented in [docs/mainnet-readiness-checklist.md](docs/mainnet-readiness-checklist.md).
+- Current rollout status is tracked in [docs/mainnet-status-board.md](docs/mainnet-status-board.md).
 
 ## Production topology
 
 - Treat the Next app, indexer, and keeper as separate long-running services. Do not rely on a single `npm run start:all` style process for production supervision.
-- The checked-in [ecosystem.config.cjs](/C:/Users/bogda/linea-miner-main/ecosystem.config.cjs) now reflects that split directly: `lore-site`, `lore-bot`, and `lore-indexer` are supervised independently.
+- The checked-in [ecosystem.config.cjs](ecosystem.config.cjs) now reflects that split directly: `lore-site`, `lore-bot`, and `lore-indexer` are supervised independently.
 - SQLite is acceptable only for a single-node deployment with a persistent volume and backups. For mainnet, set `LORE_DB_PATH` to an absolute persistent path outside the repo checkout.
 - Mainnet deploys should use an explicit private RPC via `KEEPER_RPC_URL`; do not rely on public fallback RPC ordering for production writes.
 - Keep `/api/health/runtime` and `/api/health/data-sync` behind secret-backed diagnostics access, and wire external alerts to stale indexer heartbeat / lag.
-- A concrete host-side runbook is in [docs/production-runbook.md](/C:/Users/bogda/linea-miner-main/docs/production-runbook.md).
+- A concrete host-side runbook is in [docs/production-runbook.md](docs/production-runbook.md).
 
 ## Deploy
 

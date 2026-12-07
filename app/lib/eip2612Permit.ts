@@ -61,6 +61,34 @@ function getInjectedProvider(): Eip1193LikeProvider | null {
   return eth && typeof eth.request === "function" ? eth : null;
 }
 
+async function isInjectedProviderAligned(
+  provider: Eip1193LikeProvider,
+  expectedOwner: Address,
+  expectedChainId: number,
+): Promise<boolean> {
+  try {
+    const [accountsRaw, chainIdRaw] = await Promise.all([
+      provider.request({ method: "eth_accounts" }),
+      provider.request({ method: "eth_chainId" }),
+    ]);
+    if (!Array.isArray(accountsRaw)) return false;
+    const ownerLower = expectedOwner.toLowerCase();
+    const hasOwner = accountsRaw.some(
+      (account) => typeof account === "string" && account.toLowerCase() === ownerLower,
+    );
+    if (!hasOwner) return false;
+    const activeChainId =
+      typeof chainIdRaw === "number"
+        ? chainIdRaw
+        : typeof chainIdRaw === "string"
+          ? Number(chainIdRaw)
+          : Number.NaN;
+    return activeChainId === expectedChainId;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Opportunistic EIP-2612 off-chain Permit signature for 1-transaction `depositWithPermit`.
  * - Probes `nonces(owner)` + EIP-5267 `eip712Domain()` (with fallback to `name()` / version `"1"`).
@@ -76,7 +104,7 @@ export async function trySignEip2612Permit({
   value,
   chainId,
   deadlineSeconds = 900,
-  provider = getInjectedProvider(),
+  provider,
 }: {
   publicClient: PublicClient;
   tokenAddress: Address;
@@ -87,7 +115,14 @@ export async function trySignEip2612Permit({
   deadlineSeconds?: number;
   provider?: Eip1193LikeProvider | null;
 }): Promise<Eip2612PermitResult> {
-  if (!provider || value <= 0n) return { supported: false };
+  const usingInjectedProvider = provider === undefined;
+  const activeProvider = usingInjectedProvider ? getInjectedProvider() : provider;
+  if (!activeProvider || value <= 0n) return { supported: false };
+
+  if (usingInjectedProvider) {
+    const aligned = await isInjectedProviderAligned(activeProvider, owner, chainId);
+    if (!aligned) return { supported: false };
+  }
 
   const cacheKey = `${chainId}:${tokenAddress.toLowerCase()}`;
   if (tokenPermitSupportCache.get(cacheKey) === false) {
@@ -187,7 +222,7 @@ export async function trySignEip2612Permit({
 
   let rawSig: unknown;
   try {
-    rawSig = await provider.request({
+    rawSig = await activeProvider.request({
       method: "eth_signTypedData_v4",
       params: [owner, JSON.stringify(typedData)],
     });

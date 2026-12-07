@@ -523,7 +523,7 @@ export const ManualBetPanelBody = React.memo(function ManualBetPanelBody({
               href={stageExplorerUrl}
               target="_blank"
               rel="noopener noreferrer"
-              className="shrink-0 font-bold text-amber-200 underline underline-offset-2 hover:text-amber-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300/80"
+              className="inline-flex shrink-0 items-center font-bold text-amber-200 underline underline-offset-2 hover:text-amber-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300/80 max-[899px]:min-h-11 max-[899px]:px-1.5 touch-manipulation"
             >
               Lineascan ↗
             </a>
@@ -540,7 +540,7 @@ export const ManualBetPanelBody = React.memo(function ManualBetPanelBody({
             size="sm"
             fullWidth
             className={cn(
-              "lore-display lore-pressable relative mt-1.5 min-h-9 overflow-visible rounded-lg border-0 bg-transparent text-xs font-bold",
+              "lore-display lore-pressable relative mt-1.5 min-h-9 max-[899px]:min-h-11 overflow-visible rounded-lg border-0 bg-transparent text-xs font-bold touch-manipulation",
               reinvestStoneCta.className,
             )}
           >

@@ -647,7 +647,7 @@ export const HubSidePanel = React.memo(function HubSidePanel({
                     <button
                       type="button"
                       onClick={() => handleConsoleTabChange("auto")}
-                      className="inline-flex min-h-10 min-[900px]:min-h-8 flex-1 items-center justify-between gap-2 rounded-lg border border-cyan-400/45 bg-cyan-500/12 px-2.5 py-1 text-[11px] font-bold text-cyan-100 transition-colors hover:bg-cyan-500/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-300"
+                      className="inline-flex max-[899px]:min-h-11 min-[900px]:min-h-8 flex-1 items-center justify-between gap-2 rounded-lg border border-cyan-400/45 bg-cyan-500/12 px-2.5 py-1 text-[11px] font-bold text-cyan-100 transition-colors hover:bg-cyan-500/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-300 touch-manipulation"
                     >
                       <span className="flex items-center gap-1.5 truncate">
                         <span className="relative flex h-2 w-2 shrink-0">
@@ -666,7 +666,7 @@ export const HubSidePanel = React.memo(function HubSidePanel({
                       type="button"
                       onClick={() => handleConsoleTabChange("batch")}
                       className={cn(
-                        "inline-flex min-h-10 min-[900px]:min-h-8 flex-1 items-center justify-between gap-2 rounded-lg border px-2.5 py-1 text-[11px] font-bold transition-colors focus-visible:outline-none focus-visible:ring-2",
+                        "inline-flex max-[899px]:min-h-11 min-[900px]:min-h-8 flex-1 items-center justify-between gap-2 rounded-lg border px-2.5 py-1 text-[11px] font-bold transition-colors focus-visible:outline-none focus-visible:ring-2 touch-manipulation",
                         vaultProps?.isSoloStandingPaused
                           ? "border-amber-400/45 bg-amber-500/12 text-amber-100 hover:bg-amber-500/20 focus-visible:ring-amber-300"
                           : "border-emerald-400/45 bg-emerald-500/12 text-emerald-100 hover:bg-emerald-500/20 focus-visible:ring-emerald-300",
@@ -801,23 +801,28 @@ export const HubSidePanel = React.memo(function HubSidePanel({
                 )}
               </div>
 
-              {canRenderEmbeddedChatSlot && (
-                <div
-                  ref={chatSlotRef}
-                  id="chat-panel-slot"
-                  role="tabpanel"
-                  aria-labelledby="bet-mode-tab-chat"
-                  hidden={!isEmbeddedChatActive}
-                  className={
-                    isEmbeddedChatActive
-                      ? cn(
-                          "flex min-w-0 w-full max-w-full min-h-0 flex-1 flex-col overflow-hidden min-[900px]:max-lg:h-[calc(100dvh-15.5rem)] lg:h-[calc(100dvh-12.25rem)] lg:max-h-full empty:items-center empty:justify-center empty:rounded-xl empty:border empty:border-[#454a54]/45 empty:bg-[#16181c]/90 empty:text-xs empty:font-semibold empty:text-[#cbbda9] empty:before:content-['Loading_Miner_Chat...'] empty:before:animate-pulse",
-                          demoControls ? "min-[900px]:min-h-[17.5rem]" : "min-[900px]:min-h-[24rem]",
-                        )
-                      : "hidden"
-                  }
-                />
-              )}
+              <div
+                id="bet-mode-panel-chat"
+                role="tabpanel"
+                aria-labelledby="bet-mode-tab-chat"
+                hidden={!isEmbeddedChatActive}
+                className={isEmbeddedChatActive ? "flex min-w-0 w-full max-w-full min-h-0 flex-1 flex-col" : "hidden"}
+              >
+                {canRenderEmbeddedChatSlot && (
+                  <div
+                    ref={chatSlotRef}
+                    id="chat-panel-slot"
+                    className={
+                      isEmbeddedChatActive
+                        ? cn(
+                            "flex min-w-0 w-full max-w-full min-h-0 flex-1 flex-col overflow-hidden min-[900px]:max-lg:h-[calc(100dvh-15.5rem)] lg:h-[calc(100dvh-12.25rem)] lg:max-h-full empty:items-center empty:justify-center empty:rounded-xl empty:border empty:border-[#454a54]/45 empty:bg-[#16181c]/90 empty:text-xs empty:font-semibold empty:text-[#cbbda9] empty:before:content-['Loading_Miner_Chat...'] empty:before:animate-pulse",
+                            demoControls ? "min-[900px]:min-h-[17.5rem]" : "min-[900px]:min-h-[24rem]",
+                          )
+                        : "hidden"
+                    }
+                  />
+                )}
+              </div>
             </div>
           </div>
         </div>

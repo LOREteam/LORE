@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import { LEGAL_LINK_CLASS, LegalScrollLayout, LegalSection } from "../components/LegalScrollLayout";
 
 export const metadata: Metadata = {
-  title: "Privacy Policy - LORE",
+  title: "Privacy Policy | LORE",
   description: "Privacy Policy for LORE - Linea Mining Game. How we handle wallet, email, and blockchain data.",
   alternates: { canonical: "/privacy" },
   openGraph: {

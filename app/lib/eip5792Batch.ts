@@ -38,6 +38,34 @@ function getInjectedProvider(): Eip1193LikeProvider | null {
   return eth && typeof eth.request === "function" ? eth : null;
 }
 
+async function isInjectedProviderAligned(
+  provider: Eip1193LikeProvider,
+  expectedFrom: Address,
+  expectedChainId: number,
+): Promise<boolean> {
+  try {
+    const [accountsRaw, chainIdRaw] = await Promise.all([
+      provider.request({ method: "eth_accounts" }),
+      provider.request({ method: "eth_chainId" }),
+    ]);
+    if (!Array.isArray(accountsRaw)) return false;
+    const fromLower = expectedFrom.toLowerCase();
+    const hasFrom = accountsRaw.some(
+      (account) => typeof account === "string" && account.toLowerCase() === fromLower,
+    );
+    if (!hasFrom) return false;
+    const activeChainId =
+      typeof chainIdRaw === "number"
+        ? chainIdRaw
+        : typeof chainIdRaw === "string"
+          ? Number(chainIdRaw)
+          : Number.NaN;
+    return activeChainId === expectedChainId;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Opportunistic EIP-5792 (`wallet_sendCalls`) 1-click atomic batching for external wallets
  * that natively advertise atomic batch capability on the target chain (e.g. MetaMask / Rabby /
@@ -47,7 +75,7 @@ export async function trySendEip5792AtomicBatch({
   chainId,
   from,
   calls,
-  provider = getInjectedProvider(),
+  provider,
   pollTimeoutMs = 45_000,
 }: {
   chainId: number;
@@ -56,12 +84,20 @@ export async function trySendEip5792AtomicBatch({
   provider?: Eip1193LikeProvider | null;
   pollTimeoutMs?: number;
 }): Promise<AtomicBatchResult> {
-  if (!provider || calls.length < 2) return { supported: false };
+  const usingInjectedProvider = provider === undefined;
+  const activeProvider = usingInjectedProvider ? getInjectedProvider() : provider;
+  if (!activeProvider || calls.length < 2) return { supported: false };
+
+  if (usingInjectedProvider) {
+    const aligned = await isInjectedProviderAligned(activeProvider, from, chainId);
+    if (!aligned) return { supported: false };
+  }
+
   const chainIdHex = toHex(chainId);
 
   let capabilities: unknown;
   try {
-    capabilities = await provider.request({
+    capabilities = await activeProvider.request({
       method: "wallet_getCapabilities",
       params: [from, [chainIdHex]],
     });
@@ -74,7 +110,7 @@ export async function trySendEip5792AtomicBatch({
 
   let sendResult: unknown;
   try {
-    sendResult = await provider.request({
+    sendResult = await activeProvider.request({
       method: "wallet_sendCalls",
       params: [
         {
@@ -92,11 +128,7 @@ export async function trySendEip5792AtomicBatch({
     });
   } catch (error) {
     if (isUserRejection(error)) throw error;
-    const code = (error as { code?: unknown } | null)?.code;
-    if (code === -32601 || code === 5710 || code === 5720 || code === 5740) {
-      return { supported: false };
-    }
-    throw error;
+    return { supported: false };
   }
 
   const batchId =
@@ -110,7 +142,7 @@ export async function trySendEip5792AtomicBatch({
   const deadline = Date.now() + pollTimeoutMs;
   while (Date.now() < deadline) {
     try {
-      const statusRaw = (await provider.request({
+      const statusRaw = (await activeProvider.request({
         method: "wallet_getCallsStatus",
         params: [batchId],
       })) as {

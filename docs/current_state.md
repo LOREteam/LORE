@@ -1,6 +1,6 @@
 # Current State
 
-Last updated: 2026-12-06.
+Last updated: 2026-12-07.
 
 This file is the current repository truth. Historical detail is retained under
 [`docs/archive/`](archive/). The active queue is
@@ -9,16 +9,15 @@ are in [`testnet-hardening-plan.md`](testnet-hardening-plan.md).
 
 ## Release-candidate snapshot
 
-- Branch: `comprehensive_project_audit_optimization` (uncommitted V11.3 audit &
-  remediation worktree on top of `d3904936b` / `d289dd6ab` V11.1 baseline).
-- Active contract is **LineaOreV11 (V11.4, configurable block-anchored `epochBlocks = 10` on Sepolia)** on Linea Sepolia (`59141`) at
-  `0x935d811157e8d789794f64ec5efcccedef4c2ffb` (deploy block `34069356`, deploy tx
-  `0x7709009f402a59227b251a6a26f4d7c5bf8d4599658ad5c69f65150dcb2c9f56`).
+- Branch: `comprehensive_project_audit_optimization` (synced with `main` / `origin/main` at V11.5 baseline `15f11f819` plus final UI/hook polish).
+- Active contract is **LineaOreV11 (V11.5, configurable block-anchored `epochBlocks = 10` on Sepolia, packed bet/standing-order selectors + EIP-2612 `depositWithPermit`)** on Linea Sepolia (`59141`) at
+  `0xb5a2ef4521b47654f2c7939465af0514a7a8916f` (deploy block `34073689`, deploy tx
+  `0x296c2a530d2000c79d5081e0f661149807cb80e5d8231f11a4d508b513828190`).
   `contracts/LineaOreV11.compilation.json` and `scripts/check-contract-compilation-provenance.mjs --target=v11`
-  verify `runtimeBytecodeBytes: 23981`, `executableRuntimeBytes: 23928`, `eip170Limit: 24576` (`595` B EIP-170 headroom),
+  verify `runtimeBytecodeBytes: 24490`, `executableRuntimeBytes: 24437`, `eip170Limit: 24576` (`86` B EIP-170 headroom),
   `MAX_STANDING_EPOCHS = 1000` with `MAX_AUTO_SETTLE_EPOCHS = 250` chunking and overwrite protection, `uint16` schedule-delta overflow check, single-pass `getTileData`, `0` applicable solc `0.8.36` advisories, and
-  `normalizedExecutableRuntimeSha256: d5d31572241e7d73f5e89525b9af65d328a7d8ab5abb59be1f181889b5195329`.
-  Prior Sepolia V11.3 (`0x7ac83443b19c1673358ee994ad3e945757c43647`, block `33999512`) is archived in `historicalContractAddresses`.
+  `normalizedExecutableRuntimeSha256: 3ec5aba30935b1e27185cc400462839d7a7825413f21ad64bd87a9d3d4301a32`.
+  Prior Sepolia V11.4 (`0x935d811157e8d789794f64ec5efcccedef4c2ffb`, block `34069356`) and V11.3 (`0x7ac83443b19c1673358ee994ad3e945757c43647`, block `33999512`) are archived in `historicalContractAddresses`.
   Previous Sepolia deployments (`0xf38f9bfafbf03eb6ae9ba35e905d6d947de98fba`,
   `0x985c71613bb73fac5653c253a8ba37cd0ec8ab9a`, `0x9fd7501d426c72fd8eeb6cc4f765547877e05e82`,
   V11.1 `0x04ea2a646699ca02dfc87bf3aece1900687b0ee0`, V11.2 30-block `0x427a8bf3661d9786b16630061675b28f1c454515`,

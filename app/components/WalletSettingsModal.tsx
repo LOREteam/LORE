@@ -139,7 +139,7 @@ export const WalletSettingsModal = React.memo(function WalletSettingsModal({
         type="button"
         onClick={() => setAdvancedOpen((prev) => !prev)}
         aria-expanded={showAdvancedDiagnostics}
-        aria-controls="wallet-settings-advanced-diagnostics"
+        aria-controls={showAdvancedDiagnostics ? "wallet-settings-advanced-diagnostics" : undefined}
         className={cn(
           "flex min-h-11 w-full items-center justify-between gap-3 rounded-xl px-3.5 py-2.5 text-left transition-colors duration-150",
           uiTokens.focusRing,

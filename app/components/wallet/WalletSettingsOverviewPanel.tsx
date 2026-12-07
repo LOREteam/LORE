@@ -165,7 +165,7 @@ export function WalletSettingsOverviewPanel({
               size="xs"
               data-testid="settings-test-sound"
               onClick={() => previewSound("myWin")}
-              className="min-h-8 px-2.5 text-xs font-semibold"
+              className="min-h-8 max-[899px]:min-h-11 px-2.5 text-xs font-semibold touch-manipulation"
             >
               Test sound
             </UiButton>
@@ -176,7 +176,7 @@ export function WalletSettingsOverviewPanel({
               return (
                 <label
                   key={name}
-                  className={`flex min-h-9 cursor-pointer items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 transition-colors group ${
+                  className={`flex min-h-9 max-[899px]:min-h-11 cursor-pointer items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 transition-colors touch-manipulation group ${
                     checked
                       ? "border-violet-400/35 bg-violet-500/[0.10] hover:border-violet-400/50"
                       : "border-white/[0.08] bg-[#0b0c15] hover:border-white/16"
@@ -233,7 +233,7 @@ export function WalletSettingsOverviewPanel({
               aria-checked={animationEnabled}
               aria-label={animationEnabled ? "Disable animation effects" : "Enable animation effects"}
               onClick={() => onReducedMotionChange(animationEnabled)}
-              className={`mt-0.5 flex h-7 w-12 shrink-0 items-center rounded-full border p-0.5 transition-colors duration-150 touch-manipulation select-none ${uiTokens.focusRing} ${
+              className={`relative mt-0.5 flex h-7 w-12 shrink-0 items-center rounded-full border p-0.5 transition-colors duration-150 touch-manipulation select-none after:content-[''] after:absolute after:-inset-x-1 after:-inset-y-2 ${uiTokens.focusRing} ${
                 animationEnabled
                   ? "border-emerald-400/55 bg-emerald-500/30"
                   : "border-white/20 bg-[#151724]"
@@ -263,7 +263,7 @@ export function WalletSettingsOverviewPanel({
                 size="xs"
                 data-testid="settings-demo-reset"
                 onClick={resetDemoBalance}
-                className="min-h-9 text-xs"
+                className="min-h-9 max-[899px]:min-h-11 text-xs touch-manipulation"
               >
                 Reset 1,000 Virtual LINEA
               </UiButton>
@@ -278,7 +278,7 @@ export function WalletSettingsOverviewPanel({
                     window.dispatchEvent(new CustomEvent(DEMO_REOPEN_TUTORIAL_EVENT));
                   }
                 }}
-                className="min-h-9 text-xs"
+                className="min-h-9 max-[899px]:min-h-11 text-xs touch-manipulation"
               >
                 Replay 3-Step Guide
               </UiButton>
@@ -291,7 +291,7 @@ export function WalletSettingsOverviewPanel({
             aria-checked={demoState.enabled}
             aria-label={demoState.enabled ? "Disable Demo Mode" : "Enable Demo Mode"}
             onClick={() => setDemoEnabled(!demoState.enabled)}
-            className={`mt-0.5 flex h-7 w-12 shrink-0 items-center rounded-full border p-0.5 transition-colors duration-150 touch-manipulation select-none ${uiTokens.focusRing} ${
+            className={`relative mt-0.5 flex h-7 w-12 shrink-0 items-center rounded-full border p-0.5 transition-colors duration-150 touch-manipulation select-none after:content-[''] after:absolute after:-inset-x-1 after:-inset-y-2 ${uiTokens.focusRing} ${
               demoState.enabled
                 ? "border-cyan-400/55 bg-cyan-500/30"
                 : "border-white/20 bg-[#151724]"

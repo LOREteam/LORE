@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import { LEGAL_LINK_CLASS, LegalScrollLayout, LegalSection } from "../components/LegalScrollLayout";
 
 export const metadata: Metadata = {
-  title: "Terms of Play - LORE",
+  title: "Terms of Play | LORE",
   description: "Terms of Play for LORE - Linea Mining Game. Player responsibilities, risk, fees, and on-chain rules.",
   alternates: { canonical: "/terms" },
   openGraph: {

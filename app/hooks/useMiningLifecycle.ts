@@ -162,9 +162,8 @@ export function useMiningLifecycle({
     if (restoreAttemptedRef.current) return;
     if (!hasPreferredActor || !publicClientReady) return;
 
-    restoreAttemptedRef.current = true;
-
     const timeoutId = setTimeout(() => {
+      restoreAttemptedRef.current = true;
       void restoreSavedSession();
     }, 1000);
 

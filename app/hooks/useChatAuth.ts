@@ -3,7 +3,11 @@
 import { useSignMessage, useWallets } from "@privy-io/react-auth";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { normalizeChatAuthAddress } from "../lib/chatAuth";
-import { createChatAuthProof, requestChatAuthSession } from "../lib/chatAuthRuntime";
+import {
+  createChatAuthProof,
+  getLastVerifiedChatSessionAddress,
+  requestChatAuthSession,
+} from "../lib/chatAuthRuntime";
 import {
   buildFallbackChatAuthSession,
   CHAT_AUTH_SESSION_EVENT,
@@ -20,6 +24,7 @@ export function useChatAuth(walletAddress: string | null, uiTitle = "Verify wall
   const [authReady, setAuthReady] = useState(false);
   const [sessionExpiresAt, setSessionExpiresAt] = useState<number | null>(null);
   const sessionRef = useRef<ChatAuthSession | null>(null);
+  const activeWalletRef = useRef<string | null>(null);
   const authInFlightRef = useRef<Promise<boolean> | null>(null);
   const authInFlightForRef = useRef<string | null>(null);
   const refreshInFlightRef = useRef<Promise<boolean> | null>(null);
@@ -28,6 +33,7 @@ export function useChatAuth(walletAddress: string | null, uiTitle = "Verify wall
 
   useEffect(() => {
     const normalizedWallet = normalizeChatAuthAddress(walletAddress);
+    activeWalletRef.current = normalizedWallet;
     if (!normalizedWallet) {
       sessionRef.current = null;
       authInFlightRef.current = null;
@@ -54,6 +60,7 @@ export function useChatAuth(walletAddress: string | null, uiTitle = "Verify wall
     syncAuthState();
     authInFlightRef.current = null;
     authInFlightForRef.current = null;
+    refreshInFlightRef.current = null;
 
     const onStorage = (event: StorageEvent) => {
       if (!event.key || event.key.endsWith(normalizedWallet)) {
@@ -83,7 +90,8 @@ export function useChatAuth(walletAddress: string | null, uiTitle = "Verify wall
       return authInFlightRef.current;
     }
 
-    const task = (async () => {
+    let task: Promise<boolean> | null = null;
+    task = (async () => {
       try {
         const proof = await createChatAuthProof({
           walletAddress: normalizedWallet,
@@ -98,8 +106,9 @@ export function useChatAuth(walletAddress: string | null, uiTitle = "Verify wall
           },
           uiTitle,
         });
-        if (!proof) return false;
+        if (!proof || activeWalletRef.current !== normalizedWallet) return false;
         const expiresAt = await requestChatAuthSession("POST", proof);
+        if (activeWalletRef.current !== normalizedWallet) return false;
         const fallbackSession = buildFallbackChatAuthSession(normalizedWallet);
         const nextSession: ChatAuthSession = {
           address: normalizedWallet,
@@ -113,8 +122,10 @@ export function useChatAuth(walletAddress: string | null, uiTitle = "Verify wall
       } catch {
         return false;
       } finally {
-        authInFlightRef.current = null;
-        authInFlightForRef.current = null;
+        if (authInFlightRef.current === task) {
+          authInFlightRef.current = null;
+          authInFlightForRef.current = null;
+        }
       }
     })();
 
@@ -139,9 +150,19 @@ export function useChatAuth(walletAddress: string | null, uiTitle = "Verify wall
 
     const normalizedWallet = normalizeChatAuthAddress(walletAddress);
     if (!normalizedWallet) return false;
-    const task = (async () => {
+    let task: Promise<boolean> | null = null;
+    task = (async () => {
       try {
         const expiresAt = await requestChatAuthSession("GET");
+        if (activeWalletRef.current !== normalizedWallet) return false;
+        const serverSessionAddress = getLastVerifiedChatSessionAddress();
+        if (serverSessionAddress && serverSessionAddress !== normalizedWallet) {
+          clearChatAuthSession(normalizedWallet);
+          sessionRef.current = null;
+          setAuthReady(false);
+          setSessionExpiresAt(null);
+          return false;
+        }
         const nextSession: ChatAuthSession = {
           address: normalizedWallet,
           expiresAt: expiresAt ?? buildFallbackChatAuthSession(normalizedWallet).expiresAt,
@@ -154,7 +175,9 @@ export function useChatAuth(walletAddress: string | null, uiTitle = "Verify wall
       } catch {
         return false;
       } finally {
-        refreshInFlightRef.current = null;
+        if (refreshInFlightRef.current === task) {
+          refreshInFlightRef.current = null;
+        }
       }
     })();
 

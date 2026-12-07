@@ -45,6 +45,7 @@ export function useChatProfile(walletAddress: string | null, auth?: ChatAuthCont
   const lastSyncedProfileRef = useRef<string | null>(null);
 
   useEffect(() => {
+    lastSyncedProfileRef.current = null;
     setProfile(loadProfile(normalizedWallet));
   }, [normalizedWallet]);
 
@@ -130,7 +131,7 @@ export function useChatProfile(walletAddress: string | null, auth?: ChatAuthCont
     }
     setProfile(next);
     saveProfile(normalizedWallet, next);
-    if (normalizedWallet && hasMeaningfulChatProfile(next)) {
+    if (normalizedWallet && (hasMeaningfulChatProfile(next) || hasMeaningfulChatProfile(profile))) {
       void (async () => {
         if (await ensureChatAuth()) {
           await persistRemoteProfile(next);

@@ -64,11 +64,18 @@ export async function createChatAuthProof({
   };
 }
 
+let lastVerifiedChatSessionAddress: string | null = null;
+
+export function getLastVerifiedChatSessionAddress(): string | null {
+  return lastVerifiedChatSessionAddress;
+}
+
 export async function requestChatAuthSession(
   method: "GET" | "POST",
   payload?: Record<string, unknown>,
   fetcher: typeof fetchWithTimeout = fetchWithTimeout,
 ): Promise<number | null> {
+  lastVerifiedChatSessionAddress = null;
   const response = await fetcher("/api/chat/auth", {
     method,
     ...(method === "POST"
@@ -83,5 +90,7 @@ export async function requestChatAuthSession(
   if (!response.ok || json?.error) {
     throw new Error(json?.error || `Chat auth HTTP ${response.status}`);
   }
+  lastVerifiedChatSessionAddress =
+    normalizeChatAuthAddress(response.headers.get("x-chat-session-address")) || null;
   return normalizeChatAuthSessionExpiresAt(response.headers.get("x-chat-session-expires-at"));
 }

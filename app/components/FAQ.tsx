@@ -400,7 +400,8 @@ export const FAQ = React.memo(function FAQ({ initialCategory, initialOpenIndex }
         <div className="space-y-2.5">
           {filteredFaq.map((item, i) => {
             const isOpen = openIdx === i;
-            const panelId = `faq-panel-${activeCategory}-${i}`;
+            const categorySlug = activeCategory.replace(/[^A-Za-z0-9_-]+/g, "-").replace(/^-|-$/g, "");
+            const panelId = `faq-panel-${categorySlug}-${i}`;
             return (
               <UiPanel
                 key={`${activeCategory}-${i}`}

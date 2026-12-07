@@ -189,7 +189,7 @@ export const WalletSettingsTransferPanels = React.memo(function WalletSettingsTr
                 setPendingWithdrawConfirm(null);
                 setUseCustomRecipient((prev) => !prev);
               }}
-              className={`min-h-8 rounded px-1.5 text-xs font-semibold text-violet-300 hover:text-violet-200 underline underline-offset-2 transition-colors touch-manipulation select-none ${uiTokens.focusRing}`}
+              className={`min-h-8 max-[899px]:min-h-11 rounded px-1.5 text-xs font-semibold text-violet-300 hover:text-violet-200 underline underline-offset-2 transition-colors touch-manipulation select-none ${uiTokens.focusRing}`}
             >
               {useCustomRecipient ? "Use connected wallet" : "Custom address"}
             </button>

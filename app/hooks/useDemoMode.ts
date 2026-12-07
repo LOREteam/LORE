@@ -243,6 +243,10 @@ export function useDemoHubSimulation(options?: { passive?: boolean }) {
 
   const betsRef = useRef(bets);
   betsRef.current = bets;
+  const selectedTilesRef = useRef(selectedTiles);
+  selectedTilesRef.current = selectedTiles;
+  const demoBalanceRef = useRef(demoState.balance);
+  demoBalanceRef.current = demoState.balance;
   const basePoolsRef = useRef(basePools);
   basePoolsRef.current = basePools;
   const roundRef = useRef(demoState.round);
@@ -374,6 +378,7 @@ export function useDemoHubSimulation(options?: { passive?: boolean }) {
 
   const handleResetDemoBalance = useCallback(() => {
     setDemoNotice(null);
+    demoBalanceRef.current = DEFAULT_DEMO_BALANCE;
     resetDemoBalance();
   }, [resetDemoBalance]);
 
@@ -384,7 +389,8 @@ export function useDemoHubSimulation(options?: { passive?: boolean }) {
         setDemoNotice("Round is revealing — wait for the next demo round.");
         return false;
       }
-      if (selectedTiles.length === 0) {
+      const tilesToBet = selectedTilesRef.current;
+      if (tilesToBet.length === 0) {
         setDemoNotice("Select at least 1 tile on the grid first.");
         return false;
       }
@@ -393,14 +399,17 @@ export function useDemoHubSimulation(options?: { passive?: boolean }) {
         setDemoNotice(`Minimum demo bet is ${MIN_BET_PER_TILE_LINEA} LINEA per tile.`);
         return false;
       }
-      const totalCost = Number((amount * selectedTiles.length).toFixed(4));
-      if (totalCost > demoState.balance) {
+      const totalCost = Number((amount * tilesToBet.length).toFixed(4));
+      const availableBalance = demoBalanceRef.current;
+      if (totalCost > availableBalance) {
         setDemoNotice(
-          `Not enough demo balance (${demoState.balance.toFixed(2)} LINEA). Click Reset 1,000 to refill.`,
+          `Not enough demo balance (${availableBalance.toFixed(2)} LINEA). Click Reset 1,000 to refill.`,
         );
         return false;
       }
 
+      demoBalanceRef.current = Number(Math.max(0, availableBalance - totalCost).toFixed(4));
+      selectedTilesRef.current = [];
       setDemoNotice(null);
       commitDemoState((prev) => ({
         ...prev,
@@ -408,7 +417,7 @@ export function useDemoHubSimulation(options?: { passive?: boolean }) {
       }));
       setBets((prev) => {
         const next = { ...prev };
-        for (const tileId of selectedTiles) {
+        for (const tileId of tilesToBet) {
           const index = tileId - 1;
           next[index] = Number(((next[index] ?? 0) + amount).toFixed(4));
         }
@@ -417,7 +426,7 @@ export function useDemoHubSimulation(options?: { passive?: boolean }) {
       setSelectedTiles([]);
       return true;
     },
-    [commitDemoState, demoState.balance, demoState.enabled, selectedTiles],
+    [commitDemoState, demoState.enabled],
   );
 
   const tileViewData = useMemo(

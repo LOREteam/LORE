@@ -260,7 +260,7 @@ export const VaultCompactBar = React.memo(function VaultCompactBar({
                   writeTokenApprovalMode(next);
                 }}
                 className={cn(
-                  "rounded border border-[#454a54]/60 bg-[#1a1d23] px-2 py-0.5 text-xs font-semibold text-[#efe5d5] transition-colors duration-150 hover:border-amber-300/50 touch-manipulation",
+                  "rounded border border-[#454a54]/60 bg-[#1a1d23] px-2 py-0.5 max-[899px]:min-h-11 max-[899px]:px-3 text-xs font-semibold text-[#efe5d5] transition-colors duration-150 hover:border-amber-300/50 touch-manipulation",
                   uiTokens.focusRing,
                 )}
               >
@@ -405,7 +405,7 @@ export const BatchOrderPanel = React.memo(function BatchOrderPanel({
         vaultProps={vaultProps}
         walletBalanceWei={walletBalanceWei}
         walletConnected={walletConnected}
-        disabled={isPending || isAutoMining}
+        disabled={!liveStateReady || isPending || isAutoMining || Boolean(readOnlyReason)}
       />
 
       {hasOngoingOrder && activeOrder ? (
@@ -563,12 +563,12 @@ export const BatchOrderPanel = React.memo(function BatchOrderPanel({
               <div>
                 <label htmlFor="batch-num-epochs" className="mb-0.5 flex items-center justify-between px-0.5 text-xs font-semibold text-[#cbbda9]">
                   <span>Rounds (2–{maxEpochs})</span>
-                  {maxEpochs === 100 && (
+                  {maxEpochs > 2 && (
                     <span
                       className="text-xs font-medium text-[#9e9689]"
-                      title="Contract enforces a maximum of 100 rounds per Batch order"
+                      title={`Contract enforces a maximum of ${maxEpochs} rounds per Batch order`}
                     >
-                      cap 100
+                      cap {maxEpochs}
                     </span>
                   )}
                 </label>
@@ -634,7 +634,7 @@ export const BatchOrderPanel = React.memo(function BatchOrderPanel({
             <div className="mt-1.5 flex items-center justify-between gap-1.5 px-0.5">
               <label
                 className={cn(
-                  "flex items-center gap-1.5 text-xs text-[#cbbda9]",
+                  "flex items-center gap-1.5 text-xs text-[#cbbda9] max-[899px]:min-h-11 touch-manipulation",
                   demoMode ? "cursor-not-allowed opacity-70" : "cursor-pointer",
                 )}
               >

@@ -576,7 +576,7 @@ export const HeaderWalletCard = React.memo(function HeaderWalletCard({
             <div className="grid w-full grid-cols-2 gap-1.5">
               <div className="relative flex min-w-0 flex-col justify-center rounded-md border border-[#454a54]/45 bg-[#1b1d21]/92 px-2.5 py-1 shadow-[inset_0_1px_2px_rgba(0,0,0,0.55)]">
                 <span className="lore-display text-[11px] font-bold uppercase tracking-[0.05em] text-[#b4bcc8] leading-none">
-                  Vault
+                  LINEA
                 </span>
                 <span
                   key={tokenDelta ? `tok-${tokenDelta.key}` : "tok-steady"}

@@ -156,6 +156,7 @@ export async function POST(request: NextRequest) {
       return applyNoStoreHeaders(NextResponse.json({ error: "Chat auth required" }, { status: 401 }), { varyCookie: true });
     }
     response.headers.set("x-chat-session-expires-at", String(expiresAt));
+    response.headers.set("x-chat-session-address", authAddress);
     return response;
   } catch (error) {
     logRouteError("api/chat/auth", error);
@@ -197,6 +198,7 @@ export async function GET(request: NextRequest) {
     return unauthorized;
   }
   response.headers.set("x-chat-session-expires-at", String(expiresAt));
+  response.headers.set("x-chat-session-address", session.address);
   return response;
 }
 

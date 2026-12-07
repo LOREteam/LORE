@@ -152,7 +152,7 @@ export function BackupGate({
         aria-labelledby="backup-gate-title"
         aria-describedby="backup-gate-description"
         tabIndex={-1}
-        className="relative w-full max-w-md rounded-2xl border-2 border-[#8c6b4d]/55 bg-linear-to-b from-[#221b24] to-[#17131c] shadow-[inset_0_1px_0_rgba(255,232,198,0.12),0_24px_64px_rgba(0,0,0,0.82)] overflow-hidden animate-slide-up"
+        className="relative max-h-[calc(100dvh-2rem)] w-full max-w-md overflow-y-auto overscroll-contain rounded-2xl border-2 border-[#8c6b4d]/55 bg-linear-to-b from-[#221b24] to-[#17131c] shadow-[inset_0_1px_0_rgba(255,232,198,0.12),0_24px_64px_rgba(0,0,0,0.82)] animate-slide-up"
       >
         <div className="p-6 sm:p-8 space-y-5">
           <div className="flex items-center justify-center gap-2 text-amber-300">
