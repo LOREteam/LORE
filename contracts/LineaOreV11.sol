@@ -2,6 +2,7 @@
 pragma solidity 0.8.36;
 
 import "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import "@openzeppelin/contracts/token/ERC20/extensions/IERC20Permit.sol";
 import "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import "@openzeppelin/contracts/access/Ownable2Step.sol";
 import "@openzeppelin/contracts/utils/ReentrancyGuardTransient.sol";
@@ -9,10 +10,10 @@ import "@openzeppelin/contracts/utils/cryptography/MerkleProof.sol";
 
 /**
  * @title LineaOreV11
- * @notice 5x5 mining grid with V11.3 mainnet-hardened, gas-optimized architecture:
+ * @notice 5x5 mining grid with V11.5 mainnet-hardened, gas-optimized architecture:
  *   - 94.00% Winners (+100% rollover)
- *   -  1.50% Surge Jackpot (active-round uniform roll + 120 active-round pity guarantee, >=2 unique bettors)
- *   -  1.50% Grand Jackpot (active-round uniform roll + 4,320 active-round pity guarantee, >=2 unique bettors)
+ *   -  1.50% Surge Jackpot (constant 1/120 roll per active round, >=2 unique bettors, no pity sniping)
+ *   -  1.50% Grand Jackpot (constant 1/4,320 roll per active round, >=2 unique bettors, no pity sniping)
  *   -  1.00% Treasury
  *   -  0.05% Resolver (full 0.05% on 1-tx resolve; 0.02% commit + 0.03% reveal on >255-block fallback -> vaultBalance)
  *   -  0.95% Near-Miss (orthogonal adjacent tiles, falls back to XP Merkle pool when empty)
@@ -33,8 +34,8 @@ contract LineaOreV11 is Ownable2Step, ReentrancyGuardTransient {
     uint32 private constant FULL_GRID_MASK = uint32((1 << 25) - 1);
     uint256 public constant MIN_BET_PER_TILE = 1 ether;
     uint32 public constant MIN_JACKPOT_UNIQUE_BETTORS = 2;
-    uint32 public constant SURGE_PITY_ROUNDS = 120;
-    uint32 public constant GRAND_PITY_ROUNDS = 4_320;
+    uint32 public constant SURGE_ODDS_DENOMINATOR = 120;
+    uint32 public constant GRAND_ODDS_DENOMINATOR = 4_320;
     uint32 private constant MIN_STANDING_EPOCHS = 2;
     uint32 public constant MAX_STANDING_EPOCHS = 1000;
     uint32 private constant MAX_AUTO_SETTLE_EPOCHS = 250;
@@ -253,6 +254,7 @@ contract LineaOreV11 is Ownable2Step, ReentrancyGuardTransient {
     error InsufficientVaultBalance();
     error InvalidStandingEpochs();
     error StandingOrderAlreadyActive();
+    error UnsettledStandingOrder();
     error SoloStandingEpochCannotResolve();
     error NothingToCancel();
 
@@ -447,6 +449,23 @@ contract LineaOreV11 is Ownable2Step, ReentrancyGuardTransient {
     // -------------------------------------------------------------------------
 
     function deposit(uint256 amount) external nonReentrant {
+        _deposit(amount);
+    }
+
+    function depositWithPermit(
+        uint256 amount,
+        uint256 deadline,
+        uint8 v,
+        bytes32 r,
+        bytes32 s
+    ) external nonReentrant {
+        // Front-run safe EIP-2612 permit: if permit was already executed on-chain,
+        // _safePull below still succeeds via the resulting allowance (or reverts if invalid).
+        try IERC20Permit(address(lineaToken)).permit(msg.sender, address(this), amount, deadline, v, r, s) {} catch {}
+        _deposit(amount);
+    }
+
+    function _deposit(uint256 amount) private {
         if (amount == 0) revert ZeroAmount();
         vaultBalance[msg.sender] += amount;
         _safePull(msg.sender, amount);
@@ -465,11 +484,14 @@ contract LineaOreV11 is Ownable2Step, ReentrancyGuardTransient {
     }
 
     function claimAndWithdraw() external nonReentrant returns (uint256 totalWithdrawn) {
-        _autoSettleActiveBet(msg.sender, true);
-        _settleStandingOrderRange(msg.sender, MAX_AUTO_SETTLE_EPOCHS, true);
+        uint256 activeSettled = _autoSettleActiveBet(msg.sender, true, true);
+        (, uint32 standingEpochsSettled) = _settleStandingOrderRange(msg.sender, MAX_AUTO_SETTLE_EPOCHS, true);
 
         totalWithdrawn = vaultBalance[msg.sender];
-        if (totalWithdrawn == 0) revert NothingToClaim();
+        if (totalWithdrawn == 0) {
+            if (activeSettled == 0 && standingEpochsSettled == 0) revert NothingToClaim();
+            return 0;
+        }
         vaultBalance[msg.sender] = 0;
         _safeSend(msg.sender, totalWithdrawn);
         emit VaultWithdrawn(msg.sender, totalWithdrawn);
@@ -485,6 +507,25 @@ contract LineaOreV11 is Ownable2Step, ReentrancyGuardTransient {
         uint32 tileMask,
         uint256 amount
     ) external nonReentrant {
+        _placeBatchBetsBitmapForEpoch(expectedEpoch, tileMask, amount);
+    }
+
+    /// @notice Compact 1-word calldata betting entrypoint (-64% L1 calldata vs placeBatchBetsBitmapForEpoch).
+    /// Layout: bits [0..63] expectedEpoch (uint64) | [64..95] tileMask (uint32) | [96..223] amountPerTile (uint128).
+    function betPacked(uint256 packed) external nonReentrant {
+        if ((packed >> 224) != 0) revert AmountOverflow();
+        _placeBatchBetsBitmapForEpoch(
+            uint64(packed),
+            uint32(packed >> 64),
+            uint128(packed >> 96)
+        );
+    }
+
+    function _placeBatchBetsBitmapForEpoch(
+        uint256 expectedEpoch,
+        uint32 tileMask,
+        uint256 amount
+    ) private {
         _validateBetInputs(tileMask, amount);
         uint256 epoch = _prepareOpenEpochForBet(expectedEpoch);
         _applyBitmapBets(msg.sender, epoch, tileMask, amount, true);
@@ -506,7 +547,7 @@ contract LineaOreV11 is Ownable2Step, ReentrancyGuardTransient {
         if (totalCost > claimed) {
             _fundCost(msg.sender, totalCost - claimed);
         } else if (claimed > totalCost) {
-            _safeSend(msg.sender, claimed - totalCost);
+            vaultBalance[msg.sender] += claimed - totalCost;
         }
 
         emit BetsReinvested(msg.sender, epoch, claimed, totalCost);
@@ -564,7 +605,7 @@ contract LineaOreV11 is Ownable2Step, ReentrancyGuardTransient {
         if (_hasStandingOrderAtEpoch(player, epoch)) revert AlreadyBetInEpoch();
 
         if (ab.tileMask != 0 && ab.epoch < epoch) {
-            _autoSettleActiveBet(player, true);
+            _autoSettleActiveBet(player, true, false);
         }
 
         totalCost = _popcount25(tileMask) * amount;
@@ -658,7 +699,11 @@ contract LineaOreV11 is Ownable2Step, ReentrancyGuardTransient {
         return (a * b) / c;
     }
 
-    function _autoSettleActiveBet(address player, bool creditToVault) private returns (uint256 settled) {
+    function _autoSettleActiveBet(
+        address player,
+        bool creditToVault,
+        bool markClaimed
+    ) private returns (uint256 settled) {
         ActiveBet storage ab = _activeBets[player];
         if (ab.tileMask == 0) return 0;
         uint256 epNum = ab.epoch;
@@ -673,8 +718,10 @@ contract LineaOreV11 is Ownable2Step, ReentrancyGuardTransient {
             !ab.winClaimed,
             !ab.nearMissClaimed
         );
-        ab.winClaimed = true;
-        ab.nearMissClaimed = true;
+        if (markClaimed) {
+            ab.winClaimed = true;
+            ab.nearMissClaimed = true;
+        }
         settled = winAmt + nearMissAmt;
         if (settled > 0) {
             if (creditToVault) {
@@ -694,6 +741,27 @@ contract LineaOreV11 is Ownable2Step, ReentrancyGuardTransient {
         uint256 amountPerTile,
         uint32 numEpochs
     ) external nonReentrant {
+        _placeStandingOrder(expectedEpoch, tileMask, amountPerTile, numEpochs);
+    }
+
+    /// @notice Compact 1-word calldata standing-order entrypoint (-73% L1 calldata vs placeStandingOrder).
+    /// Layout: [0..63] expectedEpoch (uint64) | [64..95] tileMask (uint32) | [96..111] numEpochs (uint16) | [112..239] amountPerTile (uint128).
+    function standingOrderPacked(uint256 packed) external nonReentrant {
+        if ((packed >> 240) != 0) revert AmountOverflow();
+        _placeStandingOrder(
+            uint64(packed),
+            uint32(packed >> 64),
+            uint128(packed >> 112),
+            uint16(packed >> 96)
+        );
+    }
+
+    function _placeStandingOrder(
+        uint256 expectedEpoch,
+        uint32 tileMask,
+        uint256 amountPerTile,
+        uint32 numEpochs
+    ) private {
         _validateBetInputs(tileMask, amountPerTile);
         if (numEpochs < MIN_STANDING_EPOCHS || numEpochs > MAX_STANDING_EPOCHS) {
             revert InvalidStandingEpochs();
@@ -733,10 +801,10 @@ contract LineaOreV11 is Ownable2Step, ReentrancyGuardTransient {
         if (prev.tileMask != 0) {
             if (prev.endEpoch >= cur) revert StandingOrderAlreadyActive();
             _settleStandingOrderRange(msg.sender, MAX_AUTO_SETTLE_EPOCHS, true);
-            if (prev.tileMask != 0) revert StandingOrderAlreadyActive();
+            if (prev.tileMask != 0) revert UnsettledStandingOrder();
         }
 
-        _autoSettleActiveBet(msg.sender, true);
+        _autoSettleActiveBet(msg.sender, true, true);
         _fundCost(msg.sender, totalCost);
 
         _standingOrders[msg.sender] = StandingOrder({
@@ -1216,10 +1284,9 @@ contract LineaOreV11 is Ownable2Step, ReentrancyGuardTransient {
         uint256 randSeed,
         bool isGrand
     ) private returns (uint256 amt) {
-        uint32 activeRounds = isGrand ? grandActiveRounds : surgeActiveRounds;
-        uint32 pityRounds = isGrand ? GRAND_PITY_ROUNDS : SURGE_PITY_ROUNDS;
+        uint32 oddsDenominator = isGrand ? GRAND_ODDS_DENOMINATOR : SURGE_ODDS_DENOMINATOR;
         bytes memory domain = isGrand ? bytes("GRAND") : bytes("SURGE");
-        if (!_rollActiveRoundJackpot(randSeed, domain, activeRounds, pityRounds)) return 0;
+        if (!_rollActiveRoundJackpot(randSeed, domain, oddsDenominator)) return 0;
 
         amt = isGrand ? _grandJackpotPool : _surgeJackpotPool;
         if (amt == 0) return 0;
@@ -1256,12 +1323,9 @@ contract LineaOreV11 is Ownable2Step, ReentrancyGuardTransient {
     function _rollActiveRoundJackpot(
         uint256 randSeed,
         bytes memory domain,
-        uint32 activeRounds,
-        uint32 pityRounds
+        uint32 oddsDenominator
     ) private pure returns (bool) {
-        if (activeRounds >= pityRounds) return true;
-        uint256 remainingRounds = uint256(pityRounds - activeRounds) + 1;
-        return uint256(keccak256(abi.encode(randSeed, domain))) % remainingRounds == 0;
+        return uint256(keccak256(abi.encode(randSeed, domain))) % uint256(oddsDenominator) == 0;
     }
 
     function _sumAdjacentTileStake(uint256 epoch, uint8 winTile, bool hasSched) private view returns (uint256 sumStake) {
@@ -1404,7 +1468,7 @@ contract LineaOreV11 is Ownable2Step, ReentrancyGuardTransient {
             uint256 epoch = claimEpochs[i];
             if (!activeSettled && abEpoch == epoch) {
                 activeSettled = true;
-                totalClaimed += _autoSettleActiveBet(user, false);
+                totalClaimed += _autoSettleActiveBet(user, false, true);
             } else if (!standingSettled) {
                 StandingOrder storage so = _standingOrders[user];
                 if (

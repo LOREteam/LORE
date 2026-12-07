@@ -3,7 +3,7 @@
 
 import type { Abi } from "viem";
 
-export const LINEA_ORE_V11_ABI_SHA256 = "32f176048dfe9f5786c8b9d127b982581985522c8e6499ddd3448a6409ec46c7" as const;
+export const LINEA_ORE_V11_ABI_SHA256 = "3f51c18b36add95c669021236b4d71dc01b554218dcdff434db23b2dd79fe54b" as const;
 
 export const LINEA_ORE_V11_ABI = [
   {
@@ -253,6 +253,11 @@ export const LINEA_ORE_V11_ABI = [
   {
     "inputs": [],
     "name": "UnexpectedEpoch",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "UnsettledStandingOrder",
     "type": "error"
   },
   {
@@ -894,7 +899,7 @@ export const LINEA_ORE_V11_ABI = [
   },
   {
     "inputs": [],
-    "name": "GRAND_PITY_ROUNDS",
+    "name": "GRAND_ODDS_DENOMINATOR",
     "outputs": [
       {
         "internalType": "uint32",
@@ -998,7 +1003,7 @@ export const LINEA_ORE_V11_ABI = [
   },
   {
     "inputs": [],
-    "name": "SURGE_PITY_ROUNDS",
+    "name": "SURGE_ODDS_DENOMINATOR",
     "outputs": [
       {
         "internalType": "uint32",
@@ -1046,6 +1051,19 @@ export const LINEA_ORE_V11_ABI = [
   {
     "inputs": [],
     "name": "applyTreasuryRecipient",
+    "outputs": [],
+    "stateMutability": "nonpayable",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "uint256",
+        "name": "packed",
+        "type": "uint256"
+      }
+    ],
+    "name": "betPacked",
     "outputs": [],
     "stateMutability": "nonpayable",
     "type": "function"
@@ -1166,6 +1184,39 @@ export const LINEA_ORE_V11_ABI = [
       }
     ],
     "name": "deposit",
+    "outputs": [],
+    "stateMutability": "nonpayable",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "uint256",
+        "name": "amount",
+        "type": "uint256"
+      },
+      {
+        "internalType": "uint256",
+        "name": "deadline",
+        "type": "uint256"
+      },
+      {
+        "internalType": "uint8",
+        "name": "v",
+        "type": "uint8"
+      },
+      {
+        "internalType": "bytes32",
+        "name": "r",
+        "type": "bytes32"
+      },
+      {
+        "internalType": "bytes32",
+        "name": "s",
+        "type": "bytes32"
+      }
+    ],
+    "name": "depositWithPermit",
     "outputs": [],
     "stateMutability": "nonpayable",
     "type": "function"
@@ -2092,6 +2143,19 @@ export const LINEA_ORE_V11_ABI = [
         "type": "uint256"
       }
     ],
+    "stateMutability": "nonpayable",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "uint256",
+        "name": "packed",
+        "type": "uint256"
+      }
+    ],
+    "name": "standingOrderPacked",
+    "outputs": [],
     "stateMutability": "nonpayable",
     "type": "function"
   },
