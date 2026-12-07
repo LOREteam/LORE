@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { resolve } from "node:path";
 import {
   MAX_HOST_EVIDENCE_BYTES,
   hostEvidenceRegularFileStat,
@@ -34,7 +35,7 @@ export function runHostEvidencePolicyTests() {
     "health=ok",
   );
   assert.equal(readCalls.length, 1);
-  assert.equal(readCalls[0].path.replaceAll("\\", "/"), "C:/proof/logs/health.log");
+  assert.equal(readCalls[0].path.replaceAll("\\", "/"), resolve("C:/proof", "logs/health.log").replaceAll("\\", "/"));
   assert.equal(readCalls[0].encoding, "utf8");
   assert.equal(readHostEvidenceLog("load-log", "", { statFile: () => { throw new Error("must not stat"); } }), "");
   assert.throws(

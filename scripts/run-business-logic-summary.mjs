@@ -58,6 +58,20 @@ function countAssertionFailures(text) {
   return count;
 }
 
+function extractRedactedFailureDetail(output) {
+  const lines = String(output ?? "")
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  if (lines.length === 0) return "";
+  const errorLine = lines.find((line) => /\b(?:Error|TypeError|SyntaxError|RangeError):/.test(line)) ?? lines.at(-1) ?? "";
+  return redactProofText(errorLine)
+    .replace(/(?:https?|wss?):\/\/\S+/gi, "<redacted-url>")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 200);
+}
+
 export function parseExecutedBusinessLogicProof(text) {
   const matches = [...String(text ?? "").matchAll(/^Business logic proof: (\{[^\r\n]+\})$/gm)];
   if (matches.length !== 1) return null;
@@ -114,6 +128,9 @@ export function summarizeBusinessLogicResult(result, { durationMs = 0 } = {}) {
   const apiBoundaryProof = jsonNoStoreRoutes && sessionVaryCookie && boundedJsonRoutes && rateLimitNoStore && routeErrorRedaction && depositsRecoveryGlobalBound && authBoundaryProof && replicaRateLimitBoundaryProof;
   const localProof = apiBoundaryProof && browserBaselineCompactPerformance && walletTxStateMachineProof && walletClaimStateMachineProof;
   const pass = result?.status === 0 && businessLogic && localProof && assertionFailures === 0 && !timedOut && !outputTooLarge;
+  const failureDetail = !pass && assertionFailures === 0 && childExitCode !== null && childExitCode !== 0 && !timedOut && !outputTooLarge && !databaseIsolationViolation
+    ? extractRedactedFailureDetail(output)
+    : "";
 
   return {
     status: pass ? "pass" : "fail",
@@ -165,6 +182,7 @@ export function summarizeBusinessLogicResult(result, { durationMs = 0 } = {}) {
         : {}
     ),
     ...(databaseIsolationViolation ? { issue: "business-logic-db-isolation-violation" } : {}),
+    ...(failureDetail ? { failureDetail } : {}),
   };
 }
 
