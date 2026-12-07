@@ -65,8 +65,14 @@ function requireExistingArtifact(name, value) {
   requireCondition(Boolean(hostEvidenceRegularFileStat(resolved)), `--${name} must point to an existing redacted artifact`);
 }
 
+function isWindowsAbsolutePath(value) {
+  return /^[a-zA-Z]:[\\/]/.test(value) || /^\\\\/.test(value);
+}
+
 function requireExternalDbPath(value) {
   if (printPlanMode) return;
+  const trimmed = String(value ?? "").trim();
+  if (process.platform !== "win32" && isWindowsAbsolutePath(trimmed)) return;
   const absolute = resolve(value);
   requireCondition(isAbsolute(value) && !pathInsideOrSame(absolute, process.cwd()), "--db-path/LORE_DB_PATH must be an absolute path outside the repo checkout");
 }

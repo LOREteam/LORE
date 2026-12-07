@@ -51,7 +51,13 @@ function pathInsideOrSame(child, parent) {
   return rel === "" || (Boolean(rel) && !rel.startsWith("..") && !path.isAbsolute(rel));
 }
 
+function isWindowsAbsolutePath(value) {
+  return /^[a-zA-Z]:[\\/]/.test(value) || /^\\\\/.test(value);
+}
+
 function requireExternalDbPath(value) {
+  const trimmed = String(value ?? "").trim();
+  if (process.platform !== "win32" && isWindowsAbsolutePath(trimmed)) return;
   const absolute = path.resolve(value);
   requireCondition(path.isAbsolute(value) && !pathInsideOrSame(absolute, process.cwd()), "--db-path/LORE_DB_PATH must be an absolute path outside the repo checkout");
 }

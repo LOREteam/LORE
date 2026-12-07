@@ -72,6 +72,7 @@ const DRY_RUN_ADMISSION_RUN_ID = "123e4567-e89b-42d3-a456-426614174001";
 const FIXTURE_APPLICATION_GIT_SHA = "c".repeat(40);
 const FIXTURE_SOURCE_STATE_SHA256 = "d".repeat(64);
 const GIT_EXECUTABLE = resolveTrustedGitExecutable();
+const CANONICAL_TMPDIR = realpathSync.native(tmpdir());
 const DEPLOYMENT_MANIFEST = verifyV11SepoliaDeploymentManifest({
   projectRoot: REPO_ROOT,
   verifyGitArtifact: false,
@@ -595,7 +596,7 @@ function runMockedPreview(
     mutateLogOnPreviewRename = false,
   } = {},
 ) {
-  const cwd = mkdtempSync(path.join(tmpdir(), "lore-preview-boundary-"));
+  const cwd = mkdtempSync(path.join(CANONICAL_TMPDIR, "lore-preview-boundary-"));
   const fixtureState = initializeFixtureProjectClone(cwd, { includeGenerator: true });
   unlinkSync(path.join(cwd, "docs", "v10-canary-dry-run-preview.md"));
   const logDir = path.join(cwd, "data", "live-test-runs");
@@ -757,7 +758,7 @@ function rebindPreviewBundleToManifest(markdown, logText, manifest) {
 }
 
 function checkPreviewMarkdown(markdown, { logText = DRY_RUN_LOG_TEXT, args = [], extraEnv = {} } = {}) {
-  const cwd = mkdtempSync(path.join(tmpdir(), "lore-preview-check-"));
+  const cwd = mkdtempSync(path.join(CANONICAL_TMPDIR, "lore-preview-check-"));
   const docsDir = path.join(cwd, "docs");
   const logDir = path.join(cwd, "data", "live-test-runs");
   const requireFreshAuthorization = args.includes("--require-fresh-authorization");
@@ -1020,7 +1021,7 @@ function clearPendingEnv(extraEnv = {}) {
 }
 
 function inspectExecutionWalletBinding({ publicAddresses, signingFile, extraEnv = {} }) {
-  const cwd = mkdtempSync(path.join(tmpdir(), "lore-live-wallet-binding-"));
+  const cwd = mkdtempSync(path.join(CANONICAL_TMPDIR, "lore-live-wallet-binding-"));
   try {
     writeFileSync(
       path.join(cwd, ".env.live-test-addresses"),
@@ -1092,7 +1093,7 @@ function inspectFreshPreviewBinding({
   mutateAfterBinding,
   rebindPreviewShaAfterMutation = false,
 } = {}) {
-  const cwd = mkdtempSync(path.join(tmpdir(), "lore-fresh-preview-binding-"));
+  const cwd = mkdtempSync(path.join(CANONICAL_TMPDIR, "lore-fresh-preview-binding-"));
   try {
     const docsDir = path.join(cwd, "docs");
     const logDir = path.join(cwd, "data", "live-test-runs");
@@ -1176,7 +1177,7 @@ function incrementPreviewSafeWindowTimeout({ previewPath }) {
 }
 
 function inspectClearPendingAddressFile(contents, extraEnv = {}) {
-  const cwd = mkdtempSync(path.join(tmpdir(), "lore-preview-address-env-"));
+  const cwd = mkdtempSync(path.join(CANONICAL_TMPDIR, "lore-preview-address-env-"));
   try {
     writeFileSync(path.join(cwd, ".env.live-test-addresses"), contents, "utf8");
     return spawnSync(process.execPath, [TSX_CLI, CLEAR_PENDING_SCRIPT, "--inspect-public-address-env"], {
@@ -1207,7 +1208,7 @@ function runMockedDependencyAudit(report, {
   args = [],
   extraEnv = {},
 } = {}) {
-  const cwd = mkdtempSync(path.join(tmpdir(), "lore-audit-cwd-"));
+  const cwd = mkdtempSync(path.join(CANONICAL_TMPDIR, "lore-audit-cwd-"));
   const expectedRepoRoot = realpathSync(REPO_ROOT);
   const expectedUserConfig = realpathSync(path.join(REPO_ROOT, ".npmrc"));
   const preloadSource = `
@@ -1671,7 +1672,7 @@ test("read-only planner, matrix, and playtest paths do not preload combined dote
   assert.equal(previewInspection.childEnvKeys.includes("UNRELATED_PREVIEW_ENV_SENTINEL"), false);
   assert.equal(JSON.stringify(previewInspection).includes(dotenvSentinel), false);
 
-  const probeRoot = mkdtempSync(path.join(tmpdir(), "lore-preview-dotenv-boundary-"));
+  const probeRoot = mkdtempSync(path.join(CANONICAL_TMPDIR, "lore-preview-dotenv-boundary-"));
   const fetchGuard = `data:text/javascript,${encodeURIComponent(
     'globalThis.fetch=async()=>{throw new Error("NETWORK_CALL_FORBIDDEN")}',
   )}`;
@@ -2374,7 +2375,7 @@ test("Preview checker rejects admission and envelope challenge cross-splices", (
 test("Preview checker rejects a leaf symlink or reparse docs parent", () => {
   const markdown = makeBoundPreviewMarkdown(DRY_RUN_LOG_TEXT);
 
-  const leafCwd = mkdtempSync(path.join(tmpdir(), "lore-preview-leaf-link-"));
+  const leafCwd = mkdtempSync(path.join(CANONICAL_TMPDIR, "lore-preview-leaf-link-"));
   let leafLinkCreated = false;
   try {
     const docsDir = path.join(leafCwd, "docs");
@@ -2398,8 +2399,8 @@ test("Preview checker rejects a leaf symlink or reparse docs parent", () => {
     rmSync(leafCwd, { recursive: true, force: true });
   }
 
-  const parentCwd = mkdtempSync(path.join(tmpdir(), "lore-preview-parent-link-"));
-  const externalDocs = mkdtempSync(path.join(tmpdir(), "lore-preview-external-docs-"));
+  const parentCwd = mkdtempSync(path.join(CANONICAL_TMPDIR, "lore-preview-parent-link-"));
+  const externalDocs = mkdtempSync(path.join(CANONICAL_TMPDIR, "lore-preview-external-docs-"));
   const linkedDocs = path.join(parentCwd, "docs");
   let parentLinkCreated = false;
   try {
