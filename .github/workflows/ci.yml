@@ -168,7 +168,7 @@ jobs:
         run: npm run test:contract:v11:summary
 
       - name: Contract compilation provenance (V11)
-        run: npm run proof:contract-compile:v11:summary
+        run: npm run proof:contract-compile:v11
 
       - name: Indexer storage tests
         run: npm run test:indexer-storage:summary

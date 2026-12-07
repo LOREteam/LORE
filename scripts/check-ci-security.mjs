@@ -183,7 +183,7 @@ export function assessCiSecuritySource(source, initialIssues = []) {
     "test:p1-hardening:summary",
     "perf:p1:self-test",
     "test:contract:v11:summary",
-    "proof:contract-compile:v11:summary",
+    "proof:contract-compile:v11",
     "test:indexer-storage:summary",
     "test:db-operations:summary",
     "test:monitoring:summary",
