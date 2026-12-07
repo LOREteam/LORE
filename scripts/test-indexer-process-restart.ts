@@ -61,6 +61,7 @@ type RpcState = {
   phase: RpcPhase;
   ranges: RpcRange[];
   callsByProvider: Map<string, number>;
+  pendingCrashResponses: ServerResponse[];
 };
 
 type JsonRpcRequest = {
@@ -275,6 +276,17 @@ function createRpcServer(provider: string, state: RpcState) {
     try {
       const raw = await readRequestBody(request);
       const payload = JSON.parse(raw) as JsonRpcRequest | JsonRpcRequest[];
+      const items = Array.isArray(payload) ? payload : [payload];
+      if (
+        state.phase === "crash" &&
+        items.some((item) =>
+          item.method === "eth_getLogs" &&
+          parseBlockTag(((item.params?.[0] ?? {}) as Record<string, unknown>).fromBlock ?? "0x0") > FIRST_CHUNK_END,
+        )
+      ) {
+        state.pendingCrashResponses.push(response);
+        return;
+      }
       const result = Array.isArray(payload)
         ? payload.map((item) => handleRpcCall(item, provider, state))
         : handleRpcCall(payload, provider, state);
@@ -363,7 +375,7 @@ function waitForChild(
       output = appendBounded(output, chunk);
       if (!markerSeen && killAfterMarker && output.includes(killAfterMarker)) {
         markerSeen = true;
-        child.kill();
+        child.kill("SIGKILL");
       }
     };
     child.stdout?.on("data", capture);
@@ -455,6 +467,7 @@ async function main() {
     phase: "crash",
     ranges: [],
     callsByProvider: new Map(),
+    pendingCrashResponses: [],
   };
   const firstServer = createRpcServer("rpc-a", state);
   const secondServer = createRpcServer("rpc-b", state);
@@ -471,6 +484,7 @@ async function main() {
       rpcUrls,
       killAfterMarker: "Chunk 1/3 committed to local SQLite",
     });
+    for (const pending of state.pendingCrashResponses.splice(0)) pending.destroy();
     assert.equal(crashed.timedOut, false, `crash fixture timed out:\n${crashed.output}`);
     assert.equal(crashed.markerSeen, true, `first chunk was not committed before crash:\n${crashed.output}`);
     assert.notEqual(crashed.code, 0, "crash fixture must not exit successfully");
@@ -546,6 +560,7 @@ async function main() {
       forkRows: 0,
     }));
   } finally {
+    for (const pending of state.pendingCrashResponses.splice(0)) pending.destroy();
     await Promise.allSettled([closeServer(firstServer), closeServer(secondServer)]);
     rmSync(testDir, { recursive: true, force: true });
   }
