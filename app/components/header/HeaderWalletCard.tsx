@@ -17,6 +17,7 @@ import {
 import { UiButton } from "../ui/UiButton";
 import { UI_ASSETS } from "../../../config/uiAssets";
 import { RasterLayer } from "../ui/RasterAsset";
+import { uiTokens } from "../ui/tokens";
 
 const BTN_STONE_RED_SRC = "/assets/ui/btn-stone-red.webp";
 const LOW_ETH_GAS_THRESHOLD = 0.0005;
@@ -67,7 +68,7 @@ function HeaderWalletUtilityBar({
         aria-pressed={demoEnabled}
         aria-label={demoEnabled ? "Disable Demo Mode" : "Enable Demo Mode"}
         title={demoEnabled ? "Demo Mode ON — click for live chain" : "Practice in Demo Mode (1,000 virtual LINEA)"}
-        className={`lore-pressable inline-flex min-h-11 min-w-11 min-[900px]:min-h-6.5 min-[900px]:min-w-0 min-[900px]:h-6.5 items-center justify-center gap-1 rounded-md border px-1.5 text-[10.5px] font-bold tracking-[0.02em] whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300/80 ${
+        className={`lore-pressable touch-manipulation select-none inline-flex min-h-11 min-w-11 min-[900px]:min-h-6.5 min-[900px]:min-w-0 min-[900px]:h-6.5 items-center justify-center gap-1 rounded-md border px-1.5 text-xs min-[900px]:text-[11px] font-bold tracking-[0.02em] whitespace-nowrap transition-colors ${uiTokens.focusRing} ${
           demoEnabled
             ? "border-amber-400/55 bg-[#2b2216] text-amber-100 shadow-[inset_0_1px_0_rgba(253,230,138,0.2)] hover:bg-[#35291a]"
             : "border-[#454a54]/50 bg-[#1b1d21]/95 text-[#cbbda9] shadow-[inset_0_1px_2px_rgba(0,0,0,0.45)] hover:border-[#5b6270]/65 hover:bg-[#23262c] hover:text-[#f3ece1]"
@@ -91,7 +92,7 @@ function HeaderWalletUtilityBar({
         aria-pressed={!muted}
         aria-label={muted ? "Unmute sounds" : "Mute sounds"}
         title={muted ? "Unmute sounds" : "Mute sounds"}
-        className={`lore-pressable inline-flex min-h-11 min-w-11 min-[900px]:min-h-6.5 min-[900px]:min-w-0 min-[900px]:h-6.5 items-center justify-center gap-1 rounded-md border px-2 text-[10.5px] font-bold tracking-[0.03em] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300/80 ${
+        className={`lore-pressable touch-manipulation select-none inline-flex min-h-11 min-w-11 min-[900px]:min-h-6.5 min-[900px]:min-w-0 min-[900px]:h-6.5 items-center justify-center gap-1 rounded-md border px-2 text-xs min-[900px]:text-[11px] font-bold tracking-[0.03em] transition-colors ${uiTokens.focusRing} ${
           !muted
             ? "border-[#454a54]/65 bg-[#23262c] text-[#f3ece1] shadow-[inset_0_1px_0_rgba(255,255,255,0.08)] hover:border-[#636b7a]/75 hover:bg-[#2a2e36]"
             : "border-[#454a54]/45 bg-[#1b1d21]/95 text-[#a9b0bc] shadow-[inset_0_1px_2px_rgba(0,0,0,0.45)] hover:border-[#5b6270]/65 hover:bg-[#23262c] hover:text-[#f3ece1]"
@@ -117,7 +118,7 @@ function HeaderWalletUtilityBar({
         aria-pressed={!reducedMotion}
         aria-label={reducedMotion ? "Enable motion effects" : "Reduce motion effects"}
         title={reducedMotion ? "Motion effects OFF — click to enable" : "Motion effects ON — click to reduce"}
-        className={`lore-pressable inline-flex min-h-11 min-w-11 min-[900px]:min-h-6.5 min-[900px]:min-w-0 min-[900px]:h-6.5 items-center justify-center gap-1.5 rounded-md border px-2 text-[10.5px] font-bold tracking-[0.03em] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300/80 ${
+        className={`lore-pressable touch-manipulation select-none inline-flex min-h-11 min-w-11 min-[900px]:min-h-6.5 min-[900px]:min-w-0 min-[900px]:h-6.5 items-center justify-center gap-1.5 rounded-md border px-2 text-xs min-[900px]:text-[11px] font-bold tracking-[0.03em] transition-colors ${uiTokens.focusRing} ${
           !reducedMotion
             ? "border-[#454a54]/65 bg-[#23262c] text-[#f3ece1] shadow-[inset_0_1px_0_rgba(255,255,255,0.08)] hover:border-[#636b7a]/75 hover:bg-[#2a2e36]"
             : "border-[#454a54]/45 bg-[#1b1d21]/95 text-[#a9b0bc] shadow-[inset_0_1px_2px_rgba(0,0,0,0.45)] hover:border-[#5b6270]/65 hover:bg-[#23262c] hover:text-[#f3ece1]"
@@ -159,7 +160,7 @@ function HeaderWalletActionPills({
         }}
         aria-label="Settings"
         title="Wallet settings"
-        className="lore-display lore-stone-text lore-pressable relative inline-flex h-11 min-w-11 flex-1 min-[900px]:h-7.5 items-center justify-center gap-1.5 overflow-hidden rounded-md border border-[#454a54]/55 bg-[#23262c] px-3 text-[11px] font-bold uppercase tracking-[0.05em] text-[#f3ece1] shadow-[inset_0_1px_0_rgba(255,255,255,0.1)] hover:brightness-115 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300/80"
+        className={`lore-display lore-stone-text lore-pressable touch-manipulation select-none relative inline-flex h-11 min-w-11 flex-1 min-[900px]:h-7.5 items-center justify-center gap-1.5 overflow-hidden rounded-md border border-[#454a54]/55 bg-[#23262c] px-3 text-xs font-bold uppercase tracking-[0.05em] text-[#f3ece1] shadow-[inset_0_1px_0_rgba(255,255,255,0.1)] hover:brightness-115 ${uiTokens.focusRing}`}
       >
         <RasterLayer src={UI_ASSETS.betPanel.btnChip} fallbackSrc={UI_ASSETS.sidebar.navStone} fit="fill" />
         <svg
@@ -188,7 +189,7 @@ function HeaderWalletActionPills({
         }}
         aria-label={confirmLogout ? "Confirm log out" : "Log out"}
         title={confirmLogout ? "Tap again to confirm log out" : "Log out (tap twice to confirm)"}
-        className={`lore-display lore-pressable relative inline-flex h-11 min-w-11 min-[900px]:h-7.5 min-[900px]:min-w-[4.4rem] items-center justify-center overflow-hidden rounded-md border px-3 text-[11px] font-bold uppercase tracking-[0.05em] transition-[transform,filter,border-color,background-color] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-400 ${
+        className={`lore-display lore-pressable touch-manipulation select-none relative inline-flex h-11 min-w-11 min-[900px]:h-7.5 min-[900px]:min-w-[4.4rem] items-center justify-center overflow-hidden rounded-md border px-3 text-xs font-bold uppercase tracking-[0.05em] transition-[transform,filter,border-color,background-color] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-400 focus-visible:ring-offset-1 focus-visible:ring-offset-[#161114] ${
           confirmLogout
             ? "border-red-300/85 bg-[#5c1d22] text-red-50 ring-1 ring-red-400/45 shadow-[inset_0_1px_0_rgba(254,226,226,0.34)] hover:brightness-115"
             : "border-red-400/55 bg-[#3d171b] text-red-100 shadow-[inset_0_1px_0_rgba(254,202,202,0.22)] hover:border-red-300/75 hover:brightness-112"
@@ -422,18 +423,18 @@ export const HeaderWalletCard = React.memo(function HeaderWalletCard({
                       : "bg-[#6b7280]"
                   }`}
                 />
-                <span className="lore-display truncate text-[11px] font-bold uppercase tracking-[0.06em] text-[#f3ece1]">
+                <span className="lore-display truncate text-xs font-bold uppercase tracking-[0.06em] text-[#f3ece1]">
                   Guest Miner
                 </span>
               </span>
-              <span className="shrink-0 rounded border border-[#454a54]/55 bg-[#1b1d21]/92 px-1.5 py-0.5 text-[10px] font-bold tracking-[0.04em] text-[#cbbda9]">
+              <span className="shrink-0 rounded border border-[#454a54]/55 bg-[#1b1d21]/92 px-1.5 py-0.5 text-xs font-bold tracking-[0.04em] text-[#cbbda9]">
                 Linea L2
               </span>
             </div>
 
             {/* Guest Concise Vault Status + Tactile Stone Login CTA */}
             <div className="flex flex-col items-center justify-center gap-1.5">
-              <p className="w-full min-w-0 truncate text-center text-[10.5px] xl:text-[11px] font-medium leading-tight text-[#dfd4c3]">
+              <p className="w-full min-w-0 truncate text-center text-xs font-medium leading-tight text-[#dfd4c3]">
                 1,000 virtual LINEA in Demo or connect wallet
               </p>
               <UiButton
@@ -478,7 +479,7 @@ export const HeaderWalletCard = React.memo(function HeaderWalletCard({
                       onClick={() => window.location.reload()}
                       aria-label="Reload page to retry wallet login"
                       title="Reload page to retry wallet login"
-                      className="inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg border border-red-400/35 bg-[#34161a] px-2.5 py-1 text-xs font-semibold text-red-100 outline-none transition-colors hover:border-red-300/50 hover:bg-[#451c21] focus-visible:ring-2 focus-visible:ring-red-400"
+                      className="touch-manipulation select-none inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg border border-red-400/35 bg-[#34161a] px-2.5 py-1 text-xs font-semibold text-red-100 outline-none transition-colors hover:border-red-300/50 hover:bg-[#451c21] focus-visible:ring-2 focus-visible:ring-red-400 focus-visible:ring-offset-1 focus-visible:ring-offset-[#161114]"
                     >
                       Reload
                     </button>
@@ -505,7 +506,7 @@ export const HeaderWalletCard = React.memo(function HeaderWalletCard({
                   className="inline-flex shrink-0 items-center gap-1 text-xs font-semibold text-emerald-400"
                   title="Privy wallet active"
                 >
-                  <span className="h-2 w-2 rounded-full bg-emerald-400 shadow-[0_0_6px_rgba(52,211,153,0.75)]" />
+                  <span aria-hidden="true" className="h-2 w-2 rounded-full bg-emerald-400 shadow-[0_0_6px_rgba(52,211,153,0.75)]" />
                   <span className="sr-only">Active</span>
                 </span>
                 <button
@@ -514,18 +515,18 @@ export const HeaderWalletCard = React.memo(function HeaderWalletCard({
                   aria-label={embeddedAddressCopied ? "Privy wallet address copied" : "Copy Privy wallet address"}
                   className={
                     embeddedAddressCopied
-                      ? "group inline-flex min-h-11 min-[900px]:min-h-6 min-w-0 items-center gap-1 rounded px-1 text-[12px] lore-nums font-bold leading-tight text-emerald-200 transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300/80"
-                      : "group inline-flex min-h-11 min-[900px]:min-h-6 min-w-0 items-center gap-1 rounded px-1 text-[12px] lore-nums font-bold leading-tight text-[#f3ece1] transition-colors hover:text-emerald-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300/80"
+                      ? `group touch-manipulation select-none inline-flex min-h-11 min-[900px]:min-h-6 min-w-0 items-center gap-1 rounded px-1 text-xs lore-nums font-bold leading-tight text-emerald-200 transition-colors duration-150 ${uiTokens.focusRing}`
+                      : `group touch-manipulation select-none inline-flex min-h-11 min-[900px]:min-h-6 min-w-0 items-center gap-1 rounded px-1 text-xs lore-nums font-bold leading-tight text-[#f3ece1] transition-colors hover:text-emerald-200 ${uiTokens.focusRing}`
                   }
                   title={embeddedAddressCopied ? "Copied" : "Copy address"}
                 >
                   <span className="truncate">{embeddedAddressCopied ? "Copied" : shortenAddress(embeddedWalletAddress)}</span>
                   {embeddedAddressCopied ? (
-                    <svg className="h-3.5 w-3.5 shrink-0 text-emerald-300" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}>
+                    <svg aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-emerald-300" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}>
                       <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
                     </svg>
                   ) : (
-                    <svg className="h-3.5 w-3.5 shrink-0 text-[#b8bec9] transition-colors group-hover:text-emerald-200" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                    <svg aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-[#b8bec9] transition-colors group-hover:text-emerald-200" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
                       <rect x="9" y="9" width="13" height="13" rx="2" />
                       <path d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1" />
                     </svg>
@@ -536,11 +537,11 @@ export const HeaderWalletCard = React.memo(function HeaderWalletCard({
                     href={explorerAddressUrl}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="inline-flex min-h-11 min-w-11 min-[900px]:min-h-6 min-[900px]:min-w-6 shrink-0 items-center justify-center rounded text-[#b8bec9] transition-colors hover:text-amber-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300/80"
+                    className={`touch-manipulation select-none inline-flex min-h-11 min-w-11 min-[900px]:min-h-6 min-[900px]:min-w-6 shrink-0 items-center justify-center rounded text-[#b8bec9] transition-colors hover:text-amber-200 ${uiTokens.focusRing}`}
                     aria-label="Open Privy wallet address in explorer"
                     title="Open wallet in explorer"
                   >
-                    <svg className="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2}>
+                    <svg aria-hidden="true" className="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2}>
                       <path d="M14 3h7v7" />
                       <path d="M10 14 21 3" />
                       <path d="M21 14v5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5" />
@@ -552,7 +553,7 @@ export const HeaderWalletCard = React.memo(function HeaderWalletCard({
               {hasKnownEthReading ? (
                 <span
                   title={isLowEth ? "Low Linea ETH for gas (< 0.0005 ETH)" : "Linea L2 gas ready"}
-                  className={`inline-flex shrink-0 items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-bold leading-none ${
+                  className={`inline-flex shrink-0 items-center gap-1 rounded border px-1.5 py-0.5 text-xs min-[900px]:text-[11px] font-bold leading-none ${
                     isLowEth
                       ? "border-amber-400/45 bg-[#2b2216] text-amber-200"
                       : "border-emerald-400/35 bg-[#16251f] text-emerald-200"
@@ -565,7 +566,7 @@ export const HeaderWalletCard = React.memo(function HeaderWalletCard({
                   {isLowEth ? "Low ETH" : "Gas OK"}
                 </span>
               ) : (
-                <span className="shrink-0 rounded border border-[#454a54]/55 bg-[#1b1d21]/92 px-1.5 py-0.5 text-[10px] font-bold leading-none text-[#cbbda9]">
+                <span className="shrink-0 rounded border border-[#454a54]/55 bg-[#1b1d21]/92 px-1.5 py-0.5 text-xs min-[900px]:text-[11px] font-bold leading-none text-[#cbbda9]">
                   Linea
                 </span>
               )}
@@ -574,7 +575,7 @@ export const HeaderWalletCard = React.memo(function HeaderWalletCard({
             {/* Middle Strip: Two-Column Recessed Dark-Grey Stone Balance Slots */}
             <div className="grid w-full grid-cols-2 gap-1.5">
               <div className="relative flex min-w-0 flex-col justify-center rounded-md border border-[#454a54]/45 bg-[#1b1d21]/92 px-2.5 py-1 shadow-[inset_0_1px_2px_rgba(0,0,0,0.55)]">
-                <span className="lore-display text-[9.5px] font-bold uppercase tracking-[0.05em] text-[#b4bcc8] leading-none">
+                <span className="lore-display text-[11px] font-bold uppercase tracking-[0.05em] text-[#b4bcc8] leading-none">
                   Vault
                 </span>
                 <span
@@ -595,7 +596,7 @@ export const HeaderWalletCard = React.memo(function HeaderWalletCard({
                   ) : (
                     tokenCompact.compact
                   )}
-                  <span className="lore-display text-[10px] font-bold text-amber-300"> {tokenBalancePresentation.suffix}</span>
+                  <span className="lore-display text-[11px] font-bold text-amber-300"> {tokenBalancePresentation.suffix}</span>
                   {tokenDelta && (
                     <span
                       aria-hidden="true"
@@ -609,13 +610,13 @@ export const HeaderWalletCard = React.memo(function HeaderWalletCard({
                     </span>
                   )}
                   {tokenBalancePresentation.state === "refreshing" && <span className="sr-only">Refreshing</span>}
-                  {tokenBalancePresentation.state === "stale" && <span className="ml-1 text-[10.5px] font-semibold text-amber-200">Stale</span>}
-                  {tokenBalancePresentation.state === "error" && <span className="ml-1 text-[10.5px] font-semibold text-red-200">RPC error</span>}
+                  {tokenBalancePresentation.state === "stale" && <span className="ml-1 text-xs font-semibold text-amber-200">Stale</span>}
+                  {tokenBalancePresentation.state === "error" && <span className="ml-1 text-xs font-semibold text-red-200">RPC error</span>}
                 </span>
               </div>
 
               <div className="relative flex min-w-0 flex-col justify-center rounded-md border border-[#454a54]/45 bg-[#1b1d21]/92 px-2.5 py-1 shadow-[inset_0_1px_2px_rgba(0,0,0,0.55)]">
-                <span className="lore-display text-[9.5px] font-bold uppercase tracking-[0.05em] text-[#b4bcc8] leading-none">
+                <span className="lore-display text-[11px] font-bold uppercase tracking-[0.05em] text-[#b4bcc8] leading-none">
                   Gas
                 </span>
                 <span
@@ -636,7 +637,7 @@ export const HeaderWalletCard = React.memo(function HeaderWalletCard({
                   ) : (
                     ethCompact.compact
                   )}
-                  <span className="text-[10px] font-semibold text-[#cbbda9]"> {ethBalancePresentation.suffix}</span>
+                  <span className="text-[11px] font-semibold text-[#cbbda9]"> {ethBalancePresentation.suffix}</span>
                   {ethDelta && (
                     <span
                       aria-hidden="true"
@@ -650,8 +651,8 @@ export const HeaderWalletCard = React.memo(function HeaderWalletCard({
                     </span>
                   )}
                   {ethBalancePresentation.state === "refreshing" && <span className="sr-only">Refreshing</span>}
-                  {ethBalancePresentation.state === "stale" && <span className="ml-1 text-[10.5px] font-semibold text-amber-200">Stale</span>}
-                  {ethBalancePresentation.state === "error" && <span className="ml-1 text-[10.5px] font-semibold text-red-200">RPC error</span>}
+                  {ethBalancePresentation.state === "stale" && <span className="ml-1 text-xs font-semibold text-amber-200">Stale</span>}
+                  {ethBalancePresentation.state === "error" && <span className="ml-1 text-xs font-semibold text-red-200">RPC error</span>}
                 </span>
               </div>
             </div>
@@ -673,10 +674,10 @@ export const HeaderWalletCard = React.memo(function HeaderWalletCard({
           <div className="flex flex-1 flex-col justify-between gap-1.5">
             <div className="flex items-center justify-between gap-1.5 border-b border-[#454a54]/45 px-0.5 pb-1">
               <span className="inline-flex items-center gap-1.5">
-                <span className="h-1.5 w-1.5 rounded-full bg-amber-300" />
+                <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-amber-300" />
                 <span className="text-xs font-semibold text-amber-200">Syncing</span>
               </span>
-              <span className="rounded border border-[#454a54]/55 bg-[#1b1d21]/92 px-1.5 py-0.5 text-[10px] font-bold text-[#cbbda9]">
+              <span className="rounded border border-[#454a54]/55 bg-[#1b1d21]/92 px-1.5 py-0.5 text-xs font-bold text-[#cbbda9]">
                 Linea
               </span>
             </div>
@@ -699,10 +700,10 @@ export const HeaderWalletCard = React.memo(function HeaderWalletCard({
           <div className="flex flex-1 flex-col justify-between gap-1.5">
             <div className="flex items-center justify-between gap-1.5 border-b border-[#454a54]/45 px-0.5 pb-1">
               <span className="inline-flex items-center gap-1.5">
-                <span className="h-1.5 w-1.5 rounded-full bg-amber-400" />
+                <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-amber-400" />
                 <span className="text-xs font-semibold text-amber-300">Not created</span>
               </span>
-              <span className="rounded border border-[#454a54]/55 bg-[#1b1d21]/92 px-1.5 py-0.5 text-[10px] font-bold text-[#cbbda9]">
+              <span className="rounded border border-[#454a54]/55 bg-[#1b1d21]/92 px-1.5 py-0.5 text-xs font-bold text-[#cbbda9]">
                 Linea
               </span>
             </div>

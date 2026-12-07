@@ -360,7 +360,7 @@ export const ChatWindow = React.memo(function ChatWindow({
         <div className="flex items-center gap-1.5 border-b border-[#454a54]/45 px-2 py-0.5">
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-2">
-            <span className="lore-display lore-stone-text text-[12px] font-bold uppercase tracking-[0.05em]">
+            <span className="lore-display lore-stone-text text-xs font-bold uppercase tracking-[0.05em]">
               Miner Chat
             </span>
             <span
@@ -415,9 +415,9 @@ export const ChatWindow = React.memo(function ChatWindow({
           <div ref={listRef} onScroll={handleScroll} className="no-scrollbar h-full overflow-x-hidden overflow-y-auto px-2 py-1">
             {messages.length === 0 ? (
               <div className="flex h-full flex-col items-center justify-center px-2 text-center italic">
-                <div className="space-y-0.5 text-[11.5px] leading-tight text-[#dfd4c3]">
+                <div className="space-y-0.5 text-xs leading-tight text-[#dfd4c3]">
                   <div className="line-clamp-1"><LoreText items={emptyStates.chat} /></div>
-                  <div className="line-clamp-1 text-[10.5px] text-[#cbbda9]"><LoreText items={emptyStates.chatSub} /></div>
+                  <div className="line-clamp-1 text-xs text-[#cbbda9]"><LoreText items={emptyStates.chatSub} /></div>
                 </div>
               </div>
             ) : (
@@ -432,7 +432,7 @@ export const ChatWindow = React.memo(function ChatWindow({
               <button
                 type="button"
                 onClick={handleJumpToLatest}
-                className={`lore-pressable pointer-events-auto inline-flex max-[899px]:min-h-11 min-h-8 items-center gap-1 rounded-full border border-[#454a54]/65 bg-[#1f2227]/96 px-3.5 py-1 text-xs font-semibold text-[#f3ece1] shadow-lg shadow-black/60 transition-colors hover:border-amber-300/60 hover:bg-[#2a2e35] ${uiTokens.focusRing}`}
+                className={`lore-pressable touch-manipulation select-none pointer-events-auto inline-flex max-[899px]:min-h-11 min-h-8 items-center gap-1 rounded-full border border-[#454a54]/65 bg-[#1f2227]/96 px-3.5 py-1 text-xs font-semibold text-[#f3ece1] shadow-lg shadow-black/60 transition-colors hover:border-amber-300/60 hover:bg-[#2a2e35] ${uiTokens.focusRing}`}
               >
                 <svg aria-hidden="true" className="h-3 w-3" viewBox="0 0 12 12" fill="none">
                   <path d="M6 2.5v7M2.5 6.5L6 10l3.5-3.5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
@@ -519,7 +519,7 @@ export const ChatWindow = React.memo(function ChatWindow({
                   aria-live="polite"
                   className={
                     input.length >= 200
-                      ? "flex items-center justify-end gap-2 pt-1 text-[11px] font-semibold"
+                      ? "flex items-center justify-end gap-2 pt-1 text-xs font-semibold"
                       : "sr-only"
                   }
                 >
@@ -533,7 +533,7 @@ export const ChatWindow = React.memo(function ChatWindow({
                   )}
                 </div>
                 {effectiveSendError && (
-                  <p role="alert" className="pt-1 text-[11px] font-medium leading-snug text-rose-200">
+                  <p role="alert" className="pt-1 text-xs font-medium leading-snug text-rose-200">
                     {effectiveSendError}
                   </p>
                 )}
@@ -554,7 +554,7 @@ export const ChatWindow = React.memo(function ChatWindow({
                   Verify wallet to chat
                 </UiButton>
                 {verifyError && (
-                  <p role="alert" className="text-center text-[11px] text-rose-200">{verifyError}</p>
+                  <p role="alert" className="text-center text-xs text-rose-200">{verifyError}</p>
                 )}
               </div>
             )
@@ -652,7 +652,7 @@ export const ChatWindow = React.memo(function ChatWindow({
 });
 
 const CHIP_BTN_BASE_CLASS =
-  "lore-pressable lore-nums relative inline-flex min-h-11 min-[900px]:min-h-0 min-[900px]:h-7 shrink-0 items-center justify-center overflow-hidden rounded-md border border-[#454a54]/55 bg-[#1f2227]/95 px-2 min-[900px]:px-1.5 text-[10.5px] font-bold leading-none text-[#f3ece1] hover:border-[#68707e]/80 hover:bg-[#2a2e35] hover:brightness-110 disabled:pointer-events-none disabled:opacity-45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300/85";
+  `lore-pressable lore-nums touch-manipulation select-none relative inline-flex min-h-11 min-[900px]:min-h-0 min-[900px]:h-7 shrink-0 items-center justify-center overflow-hidden rounded-md border border-[#454a54]/55 bg-[#1f2227]/95 px-2 min-[900px]:px-1.5 text-xs min-[900px]:text-[11px] font-bold leading-none text-[#f3ece1] hover:border-[#68707e]/80 hover:bg-[#2a2e35] hover:brightness-110 disabled:pointer-events-none disabled:opacity-45 ${uiTokens.focusRing}`;
 
 const ChatQuickBetRow = React.memo(function ChatQuickBetRow({
   quickBet,
@@ -771,7 +771,8 @@ const ChatQuickBetRow = React.memo(function ChatQuickBetRow({
           disabled={betInputDisabled}
           maxLength={20}
           className={cn(
-            "console-input lore-nums h-9 min-[900px]:h-7 w-full min-w-0 box-border rounded-md border pl-2 pr-9.5 text-[12px] font-bold text-[#f3ece1] shadow-[inset_0_1px_4px_rgba(0,0,0,0.82)] outline-none transition-colors focus-visible:ring-2 focus-visible:ring-amber-300/75 disabled:cursor-not-allowed disabled:opacity-55",
+            "console-input lore-nums h-11 min-[900px]:h-7 w-full min-w-0 box-border rounded-md border pl-2 pr-11 text-xs font-bold text-[#f3ece1] shadow-[inset_0_1px_4px_rgba(0,0,0,0.82)] transition-colors disabled:cursor-not-allowed disabled:opacity-55",
+            uiTokens.focusRing,
             form.betAmountError || form.manualInsufficient
               ? "border-red-400/60 focus:border-red-300"
               : "border-[#454a54]/55 focus:border-[#78808f]",
@@ -779,7 +780,7 @@ const ChatQuickBetRow = React.memo(function ChatQuickBetRow({
         />
         <span
           aria-hidden="true"
-          className="lore-display pointer-events-none absolute right-1.5 top-1/2 -translate-y-1/2 text-[8.5px] font-bold tracking-[0.04em] text-amber-300/90"
+          className="lore-display pointer-events-none absolute right-1.5 top-1/2 -translate-y-1/2 text-[10px] font-bold tracking-[0.04em] text-amber-300/90"
         >
           LINEA
         </span>
@@ -885,7 +886,8 @@ const ChatQuickBetRow = React.memo(function ChatQuickBetRow({
             title={actionTitle}
             aria-label={actionTitle}
             className={cn(
-              "lore-display lore-pressable relative inline-flex min-h-11 min-[900px]:min-h-0 min-[900px]:h-7 shrink-0 items-center justify-center overflow-visible rounded-md border-0 bg-transparent px-3 min-[900px]:px-2.5 text-[10.5px] font-bold uppercase tracking-[0.04em] drop-shadow-[0_2px_6px_rgba(0,0,0,0.6)] transition-[filter,transform] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300/85 disabled:cursor-not-allowed disabled:opacity-65",
+              "lore-display lore-pressable touch-manipulation select-none relative inline-flex min-h-11 min-[900px]:min-h-0 min-[900px]:h-7 shrink-0 items-center justify-center overflow-visible rounded-md border-0 bg-transparent px-3 min-[900px]:px-2.5 text-xs min-[900px]:text-[11px] font-bold uppercase tracking-[0.04em] drop-shadow-[0_2px_6px_rgba(0,0,0,0.6)] transition-[filter,transform] disabled:cursor-not-allowed disabled:opacity-65",
+              uiTokens.focusRing,
               isPrimaryActionable
                 ? "text-[#fff9ef] hover:brightness-112"
                 : "text-[#cbbda9]",

@@ -54,14 +54,14 @@ export const ChatMessageRow = memo(function ChatMessageRow({ message, isOwn }: P
         className="shrink-0 mt-0.5"
       />
       <div className={`min-w-0 flex-1 flex flex-col ${isOwn ? "items-end" : "items-start"}`}>
-        <div className={`mb-1 flex max-w-full items-baseline gap-1.5 text-[10px] ${isOwn ? "flex-row-reverse" : ""}`}>
+        <div className={`mb-1 flex max-w-full items-baseline gap-1.5 text-xs ${isOwn ? "flex-row-reverse" : ""}`}>
           <span className={`font-medium truncate ${isBot ? "text-amber-300 font-bold" : isOwn ? "text-violet-300" : "text-slate-300"}`}>
             {name}
           </span>
           {isBot && (
             <span
               data-testid="chat-bot-badge"
-              className="shrink-0 rounded-full border border-amber-400/35 bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-bold uppercase leading-none tracking-wider text-amber-200"
+              className="shrink-0 rounded-full border border-amber-400/35 bg-amber-500/15 px-1.5 py-0.5 text-xs font-bold uppercase leading-none tracking-wider text-amber-200"
             >
               BOT
             </span>
@@ -69,7 +69,7 @@ export const ChatMessageRow = memo(function ChatMessageRow({ message, isOwn }: P
           {chatBadge && (
             <span
               data-testid="chat-achievement-badge"
-              className={`inline-flex shrink-0 items-center gap-1 rounded-full border border-white/10 bg-[#1c1f26]/90 px-1.5 py-0.5 text-[10px] font-bold uppercase leading-none tracking-wider ${rarityTextColor[chatBadge.rarity]}`}
+              className={`inline-flex shrink-0 items-center gap-1 rounded-full border border-white/10 bg-[#1c1f26]/90 px-1.5 py-0.5 text-xs font-bold uppercase leading-none tracking-wider ${rarityTextColor[chatBadge.rarity]}`}
               title={`Unlocked achievement: ${chatBadge.title}`}
             >
               <RasterIcon
@@ -103,7 +103,7 @@ export const ChatMessageRow = memo(function ChatMessageRow({ message, isOwn }: P
               type="button"
               data-testid="chat-copy-bet"
               onClick={() => dispatchCopyBet(copyTiles)}
-              className={`mt-2 inline-flex min-h-10 items-center gap-1.5 rounded-lg border border-cyan-400/35 bg-cyan-500/15 px-3 py-1.5 text-[10px] font-bold uppercase tracking-wider text-cyan-200 transition-colors hover:bg-cyan-500/25 ${uiTokens.focusRing}`}
+              className={`lore-pressable touch-manipulation select-none mt-2 inline-flex max-[899px]:min-h-11 min-h-9 items-center gap-1.5 rounded-lg border border-cyan-400/35 bg-cyan-500/15 px-3 py-1.5 text-xs font-bold uppercase tracking-wider text-cyan-200 transition-colors hover:bg-cyan-500/25 ${uiTokens.focusRing}`}
             >
               Copy Bet ({copyTiles.map((tile) => `#${tile}`).join(", ")})
             </button>

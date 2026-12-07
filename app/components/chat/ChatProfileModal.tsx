@@ -160,7 +160,7 @@ export function ChatProfileModal({ profile, walletAddress, onSave, onClose }: Pr
         </p>
         <div className="flex items-center justify-between border-b border-[#454a54]/55 bg-[#202329]/90 px-4 py-3">
           <div className="flex items-center gap-2.5">
-            <div className="h-4 w-1.5 rounded-full bg-amber-400/80 shadow-[0_0_8px_rgba(251,191,36,0.4)]" />
+            <div aria-hidden="true" className="h-4 w-1.5 rounded-full bg-amber-400/80 shadow-[0_0_8px_rgba(251,191,36,0.4)]" />
             <span id={titleId} className="lore-display text-sm font-bold tracking-[0.04em] text-[#f3ece1]">
               Profile Settings
             </span>
@@ -187,7 +187,7 @@ export function ChatProfileModal({ profile, walletAddress, onSave, onClose }: Pr
           <div>
             <label
               htmlFor="profile-name"
-              className="mb-1.5 block text-[11px] font-bold uppercase tracking-wider text-[#d8cab6]"
+              className="mb-1.5 block text-xs font-bold uppercase tracking-wider text-[#d8cab6]"
             >
               Display Name
             </label>
@@ -210,7 +210,7 @@ export function ChatProfileModal({ profile, walletAddress, onSave, onClose }: Pr
           <div>
             <label
               htmlFor={customAvatarInputId}
-              className="mb-2 block text-[11px] font-bold uppercase tracking-wider text-[#d8cab6]"
+              className="mb-2 block text-xs font-bold uppercase tracking-wider text-[#d8cab6]"
             >
               Custom Avatar
             </label>
@@ -234,11 +234,11 @@ export function ChatProfileModal({ profile, walletAddress, onSave, onClose }: Pr
                 <div className="text-xs font-semibold text-[#f3ece1]">
                   {customAvatar ? "Custom avatar selected" : "Upload your own image"}
                 </div>
-                <p className="mt-1 text-[11px] leading-relaxed text-[#cbbda9]">
+                <p className="mt-1 text-xs leading-relaxed text-[#cbbda9]">
                   JPG, PNG, GIF, or WEBP up to 5 MB. Cropped to a crisp square portrait.
                 </p>
                 {uploadError ? (
-                  <p className="mt-1 text-[11px] font-medium text-rose-300" role="alert">
+                  <p className="mt-1 text-xs font-medium text-rose-300" role="alert">
                     {uploadError}
                   </p>
                 ) : null}
@@ -251,7 +251,7 @@ export function ChatProfileModal({ profile, walletAddress, onSave, onClose }: Pr
                 disabled={uploading}
                 variant="secondary"
                 size="sm"
-                className="min-h-10 border-[#525864]/65 bg-[#25282f] text-xs text-[#f3ece1] hover:bg-[#2d313a]"
+                className="max-[899px]:min-h-11 min-h-10 border-[#525864]/65 bg-[#25282f] text-xs text-[#f3ece1] hover:bg-[#2d313a]"
               >
                 {uploading ? "Processing..." : customAvatar ? "Change image" : "Upload image"}
               </UiButton>
@@ -261,7 +261,7 @@ export function ChatProfileModal({ profile, walletAddress, onSave, onClose }: Pr
                   disabled={uploading}
                   variant="ghost"
                   size="sm"
-                  className="min-h-10 text-xs text-[#cbbda9] hover:bg-white/6 hover:text-[#f3ece1]"
+                  className="max-[899px]:min-h-11 min-h-10 text-xs text-[#cbbda9] hover:bg-white/6 hover:text-[#f3ece1]"
                 >
                   Remove
                 </UiButton>
@@ -279,7 +279,7 @@ export function ChatProfileModal({ profile, walletAddress, onSave, onClose }: Pr
           </div>
 
           <div>
-            <span id={avatarLabelId} className="mb-2 block text-[11px] font-bold uppercase tracking-wider text-[#d8cab6]">
+            <span id={avatarLabelId} className="mb-2 block text-xs font-bold uppercase tracking-wider text-[#d8cab6]">
               LORE Portraits
             </span>
             <div role="group" aria-labelledby={avatarLabelId} className="grid grid-cols-4 gap-2">
@@ -289,7 +289,7 @@ export function ChatProfileModal({ profile, walletAddress, onSave, onClose }: Pr
                 title="Wallet identity"
                 aria-label="Use wallet identity avatar"
                 aria-pressed={!avatar && !customAvatar}
-                className={`group flex h-[4.5rem] flex-col items-center justify-center gap-1 border transition-colors duration-150 ${uiTokens.radius.md} ${uiTokens.focusRing} ${
+                className={`lore-pressable touch-manipulation select-none group flex h-[4.5rem] flex-col items-center justify-center gap-1 border transition-colors duration-150 ${uiTokens.radius.md} ${uiTokens.focusRing} ${
                   !avatar && !customAvatar
                     ? "border-amber-400/80 bg-[#2b2720] shadow-[inset_0_1px_0_rgba(254,243,199,0.2),0_0_16px_rgba(245,158,11,0.2)]"
                     : "border-[#454a54]/55 bg-[#1d2025] hover:border-[#8c6b4d]/65 hover:bg-[#252830]"
@@ -308,7 +308,7 @@ export function ChatProfileModal({ profile, walletAddress, onSave, onClose }: Pr
                   title={AVATAR_LABELS[id]}
                   aria-label={`Select ${id} avatar`}
                   aria-pressed={avatar === id && !customAvatar}
-                  className={`group flex h-[4.5rem] flex-col items-center justify-center gap-1 border transition-colors duration-150 ${uiTokens.radius.md} ${uiTokens.focusRing} ${
+                  className={`lore-pressable touch-manipulation select-none group flex h-[4.5rem] flex-col items-center justify-center gap-1 border transition-colors duration-150 ${uiTokens.radius.md} ${uiTokens.focusRing} ${
                     avatar === id && !customAvatar
                       ? "border-amber-400/80 bg-[#2b2720] shadow-[inset_0_1px_0_rgba(254,243,199,0.2),0_0_16px_rgba(245,158,11,0.2)]"
                       : "border-[#454a54]/55 bg-[#1d2025] hover:border-[#8c6b4d]/65 hover:bg-[#252830]"
