@@ -1,6 +1,6 @@
-import { NextRequest, NextResponse } from "next/server";
+import { NextRequest } from "next/server";
 import { getAddress } from "viem";
-import { applyNoStoreHeaders } from "../_lib/responseHeaders";
+import { applyNoStoreHeaders, jsonNoStore } from "../_lib/responseHeaders";
 import { enforceSharedRateLimit } from "../_lib/sharedRateLimit";
 import { parseBoundedPositiveIntegerParam } from "../_lib/queryParams";
 import { decodeUserActivityCursor, getUserActivityPage } from "../../../server/storage";
@@ -8,10 +8,6 @@ import { logRouteError } from "../_lib/routeError";
 
 const DEFAULT_LIMIT = 32;
 const MAX_LIMIT = 64;
-
-function jsonNoStore(payload: Record<string, unknown>, status = 200) {
-  return applyNoStoreHeaders(NextResponse.json(payload, { status }));
-}
 
 /**
  * Read-only indexed user activity. The ledger has no implicit chain scan or

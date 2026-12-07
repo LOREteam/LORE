@@ -1,6 +1,5 @@
-import { NextResponse } from "next/server";
-import { readJackpotPayload, type JackpotPayload } from "../_lib/jackpotsService";
-import { applyNoStoreHeaders } from "../_lib/responseHeaders";
+import { readJackpotPayload } from "../_lib/jackpotsService";
+import { applyNoStoreHeaders, jsonNoStore } from "../_lib/responseHeaders";
 import {
   beginRouteMetric,
   failRouteMetric,
@@ -16,10 +15,6 @@ import {
 } from "../_lib/jackpotRouteRuntime";
 
 const ROUTE_METRIC_KEY = "api/jackpots";
-
-function jsonNoStore(payload: JackpotPayload, status = 200) {
-  return applyNoStoreHeaders(NextResponse.json(payload, { status }));
-}
 
 export async function GET(request: Request) {
   const rateLimited = await enforceSharedRateLimit(request, {

@@ -7,8 +7,21 @@ type AssetAvailability = "ok" | "missing";
 
 const assetStatusCache = new Map<string, AssetAvailability>();
 const pendingAssetProbes = new Map<string, Promise<AssetAvailability>>();
-// Keep decoded sprite references alive so state transitions (e.g. tile click -> tile-selected.png) paint in <1ms
+const MAX_DECODED_SPRITES = 48;
+// Keep decoded sprite references alive (bounded LRU) so state transitions paint in <1ms without unbounded memory growth
 const decodedSpriteKeepAlive = new Map<string, HTMLImageElement>();
+
+function rememberDecodedSprite(src: string, img: HTMLImageElement) {
+  if (decodedSpriteKeepAlive.has(src)) {
+    decodedSpriteKeepAlive.delete(src);
+  }
+  decodedSpriteKeepAlive.set(src, img);
+  while (decodedSpriteKeepAlive.size > MAX_DECODED_SPRITES) {
+    const oldestKey = decodedSpriteKeepAlive.keys().next().value;
+    if (oldestKey === undefined) break;
+    decodedSpriteKeepAlive.delete(oldestKey);
+  }
+}
 
 function probeRasterAsset(src: string): Promise<AssetAvailability> {
   const cached = assetStatusCache.get(src);
@@ -30,7 +43,7 @@ function probeRasterAsset(src: string): Promise<AssetAvailability> {
         const status: AssetAvailability = img.naturalWidth > 0 ? "ok" : "missing";
         assetStatusCache.set(src, status);
         if (status === "ok") {
-          decodedSpriteKeepAlive.set(src, img);
+          rememberDecodedSprite(src, img);
         }
         pendingAssetProbes.delete(src);
         resolve(status);
@@ -82,7 +95,7 @@ function useResilientRasterSrc(src: string, fallbackSrc?: string): {
       ? fallbackSrc
       : null;
 
-  const onError = () => {
+  const onError = React.useCallback(() => {
     if (!failedPrimary) {
       assetStatusCache.set(src, "missing");
       setFailedPrimary(true);
@@ -90,7 +103,7 @@ function useResilientRasterSrc(src: string, fallbackSrc?: string): {
       assetStatusCache.set(fallbackSrc, "missing");
       setFailedFallback(true);
     }
-  };
+  }, [failedPrimary, fallbackSrc, src]);
 
   return { activeSrc, onError };
 }
@@ -105,11 +118,17 @@ export const RasterLayer = React.memo(function RasterLayer({
   fallbackSrc,
   fit = "fill",
   className,
+  width,
+  height,
+  fetchPriority,
 }: {
   src: string;
   fallbackSrc?: string;
   fit?: "cover" | "contain" | "fill";
   className?: string;
+  width?: number;
+  height?: number;
+  fetchPriority?: "high" | "low" | "auto";
 }) {
   const { activeSrc, onError } = useResilientRasterSrc(src, fallbackSrc);
 
@@ -128,7 +147,11 @@ export const RasterLayer = React.memo(function RasterLayer({
       src={activeSrc}
       alt=""
       aria-hidden="true"
+      decoding="async"
       draggable={false}
+      width={width}
+      height={height}
+      fetchPriority={fetchPriority}
       onError={onError}
       className={cn(
         "pointer-events-none absolute inset-0 z-0 h-full w-full select-none",
@@ -144,11 +167,17 @@ export const RasterIcon = React.memo(function RasterIcon({
   alt,
   className,
   fallback,
+  width,
+  height,
+  fetchPriority,
 }: {
   src: string;
   alt: string;
   className?: string;
   fallback?: React.ReactNode;
+  width?: number;
+  height?: number;
+  fetchPriority?: "high" | "low" | "auto";
 }) {
   const { activeSrc, onError } = useResilientRasterSrc(src);
 
@@ -161,7 +190,11 @@ export const RasterIcon = React.memo(function RasterIcon({
     <img
       src={activeSrc}
       alt={alt}
+      decoding="async"
       draggable={false}
+      width={width}
+      height={height}
+      fetchPriority={fetchPriority}
       onError={onError}
       className={cn("select-none object-contain", className)}
     />

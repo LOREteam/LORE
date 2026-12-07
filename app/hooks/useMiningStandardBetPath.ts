@@ -1,13 +1,14 @@
 "use client";
 
 import { useCallback, useMemo } from "react";
-import { encodeFunctionData, maxUint256 } from "viem";
+import { encodeFunctionData } from "viem";
 import type { PublicClient } from "viem";
 import {
   APP_CHAIN_ID,
   CONTRACT_ADDRESS,
   GAME_ABI,
 } from "../lib/constants";
+import { resolvePreferredApprovalAmount } from "../lib/approvalPolicy";
 import {
   assertNormalFeeBudget,
   hasCompleteFeeOverrides,
@@ -223,6 +224,29 @@ export function useMiningStandardBetPath({
   onBetStageChange,
 }: UseMiningStandardBetPathOptions) {
   const agreementClients = useMemo(() => createPendingMiningAgreementClients(), []);
+
+  const readVaultBalanceSafe = useCallback(
+    async (actor: string | null) => {
+      const client = readPublicClient();
+      if (!client || !actor) return 0n;
+      try {
+        const bal = await withMiningRpcTimeout(
+          client.readContract({
+            address: CONTRACT_ADDRESS,
+            abi: GAME_ABI,
+            functionName: "vaultBalance",
+            args: [actor as `0x${string}`],
+          }),
+          "bet.vaultBalanceBeforeApprove",
+          4_000,
+        );
+        return typeof bal === "bigint" && bal > 0n ? bal : 0n;
+      } catch {
+        return 0n;
+      }
+    },
+    [readPublicClient],
+  );
 
   const readCurrentEpoch = useCallback(
     async () => {
@@ -455,9 +479,23 @@ export function useMiningStandardBetPath({
       });
       const targetEpoch = await epochWriteGuard.establish();
       const totalAmountRaw = singleAmountRaw * BigInt(normalizedTiles.length);
-      await ensureAllowance(totalAmountRaw, epochWriteGuard.assertBeforeWalletWrite, maxUint256);
-      await assertSufficientAllowance(totalAmountRaw);
+      const vaultBalanceWei = await readVaultBalanceSafe(getActorAddress());
+      const walletPullNeeded = totalAmountRaw > vaultBalanceWei ? totalAmountRaw - vaultBalanceWei : 0n;
+      if (walletPullNeeded > 0n) {
+        await ensureAllowance(
+          walletPullNeeded,
+          epochWriteGuard.assertBeforeWalletWrite,
+          resolvePreferredApprovalAmount(walletPullNeeded),
+        );
+        await assertSufficientAllowance(walletPullNeeded);
+      }
       onBetStageChange?.("signing", null);
+      const tileMask = tileIdsToMask(normalizedTiles);
+      const gas = await estimateGas(
+        "placeBatchBetsBitmapForEpoch",
+        [targetEpoch, tileMask, singleAmountRaw],
+        25_000n,
+      );
       const resolvedFees = hasCompleteFeeOverrides(gasOverrides)
         ? undefined
         : await getBumpedFees();
@@ -496,12 +534,6 @@ export function useMiningStandardBetPath({
         );
         return { hash, pendingState };
       };
-      const tileMask = tileIdsToMask(normalizedTiles);
-      const gas = await estimateGas(
-        "placeBatchBetsBitmapForEpoch",
-        [targetEpoch, tileMask, singleAmountRaw],
-        25_000n,
-      );
       await assertNativeGasBalance(gas, overrides);
       const calldata = encodeFunctionData({
         abi: GAME_ABI,
@@ -535,6 +567,7 @@ export function useMiningStandardBetPath({
       readWriteContractAsync,
       readCanSettleExpiredToExpectedEpoch,
       readCurrentEpoch,
+      readVaultBalanceSafe,
       reserveSubmission,
       shouldShortCircuitRecoveredBet,
       waitReceipt,
@@ -603,8 +636,16 @@ export function useMiningStandardBetPath({
       });
       const targetEpoch = await epochWriteGuard.establish();
       const totalAmountRaw = singleAmountRaw * BigInt(normalizedTiles.length);
-      await ensureAllowance(totalAmountRaw, epochWriteGuard.assertBeforeWalletWrite, maxUint256);
-      await assertSufficientAllowance(totalAmountRaw);
+      const vaultBalanceWei = await readVaultBalanceSafe(getActorAddress());
+      const walletPullNeeded = totalAmountRaw > vaultBalanceWei ? totalAmountRaw - vaultBalanceWei : 0n;
+      if (walletPullNeeded > 0n) {
+        await ensureAllowance(
+          walletPullNeeded,
+          epochWriteGuard.assertBeforeWalletWrite,
+          resolvePreferredApprovalAmount(walletPullNeeded),
+        );
+        await assertSufficientAllowance(walletPullNeeded);
+      }
       onBetStageChange?.("signing", null);
 
       const tileMask = tileIdsToMask(normalizedTiles);
@@ -613,13 +654,17 @@ export function useMiningStandardBetPath({
         [targetEpoch, tileMask, singleAmountRaw],
         35_000n,
       );
+      const resolvedSilentFees = hasCompleteFeeOverrides(gasOverrides)
+        ? undefined
+        : await getBumpedFees();
+      const effectiveSilentOverrides = mergeFeeOverrides(resolvedSilentFees, gasOverrides);
       const data = encodeFunctionData({
         abi: GAME_ABI,
         functionName: "placeBatchBetsBitmapForEpoch",
         args: [targetEpoch, tileMask, singleAmountRaw],
       });
 
-      await assertNativeGasBalance(gas, gasOverrides);
+      await assertNativeGasBalance(gas, effectiveSilentOverrides);
 
       const actor = getActorAddress();
       if (!actor) throw new Error("Wallet actor is unavailable before mining submission.");
@@ -650,7 +695,7 @@ export function useMiningStandardBetPath({
                   gas,
                   nonce: pendingState.nonce,
                 },
-                gasOverrides,
+                effectiveSilentOverrides,
               ),
             };
           } catch (error) {
@@ -691,6 +736,7 @@ export function useMiningStandardBetPath({
       readCanSettleExpiredToExpectedEpoch,
       readCurrentEpoch,
       readSilentSend,
+      readVaultBalanceSafe,
       recoverTrackedPending,
       reserveSubmission,
       shouldShortCircuitRecoveredBet,

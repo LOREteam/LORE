@@ -1,17 +1,13 @@
-import { NextRequest, NextResponse } from "next/server";
+import { NextRequest } from "next/server";
 import { getAddress } from "viem";
 import { getUserParticipatingEpochPage } from "../../../server/storage";
 import { enforceSharedRateLimit } from "../_lib/sharedRateLimit";
-import { applyNoStoreHeaders } from "../_lib/responseHeaders";
+import { applyNoStoreHeaders, jsonNoStore } from "../_lib/responseHeaders";
 import { parseBoundedPositiveIntegerParam, parsePositiveIntegerParam } from "../_lib/queryParams";
 import { logRouteError } from "../_lib/routeError";
 
 const DEFAULT_PAGE_SIZE = 200;
 const MAX_PAGE_SIZE = 400;
-
-function jsonNoStore(payload: Record<string, unknown>, status = 200) {
-  return applyNoStoreHeaders(NextResponse.json(payload, { status }));
-}
 
 export async function GET(request: NextRequest) {
   const rateLimited = await enforceSharedRateLimit(request, {

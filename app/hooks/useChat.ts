@@ -23,6 +23,7 @@ import { reconcileChatSendAttempt } from "../lib/chatSendState";
 import { fetchWithTimeout } from "../lib/fetchWithTimeout";
 import { log } from "../lib/logger";
 import { readJsonResponse } from "../lib/readJsonResponse";
+import { readWalletChatBadge } from "../components/analytics/analyticsAchievements";
 import { type ChatAuthControls, useChatAuth } from "./useChatAuth";
 
 export type { ChatMessage } from "../lib/chatMessages";
@@ -53,6 +54,7 @@ function areMessagesEqual(a: ChatMessage[], b: ChatMessage[]): boolean {
       left.sender !== right.sender ||
       left.senderName !== right.senderName ||
       left.senderAvatar !== right.senderAvatar ||
+      (left.senderBadgeId ?? null) !== (right.senderBadgeId ?? null) ||
       left.timestamp !== right.timestamp
     ) {
       return false;
@@ -282,12 +284,15 @@ export function useChat(walletAddress: string | null, options?: { open?: boolean
       if (senderName) payload.senderName = senderName;
       const normalizedAvatar = normalizeChatMessageAvatar(senderAvatar);
       if (normalizedAvatar) payload.senderAvatar = normalizedAvatar;
+      const localBadgeId = readWalletChatBadge(normalizedWallet)?.id ?? null;
+      if (localBadgeId) payload.senderBadgeId = localBadgeId;
       const optimisticMessage: ChatMessage = {
         id: createOptimisticMessageId(now),
         text: trimmed,
         sender: normalizedWallet,
         senderName: senderName || null,
         senderAvatar: normalizedAvatar || null,
+        ...(localBadgeId ? { senderBadgeId: localBadgeId } : {}),
         timestamp: now,
       };
       const addOptimisticMessage = () => {

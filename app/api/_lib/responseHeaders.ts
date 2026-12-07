@@ -36,3 +36,12 @@ export function applyNoStoreHeaders(response: NextResponse, options?: { varyCook
   }
   return response;
 }
+
+export function jsonNoStore(
+  payload: unknown,
+  statusOrInit: number | ResponseInit = 200,
+  options?: { varyCookie?: boolean },
+) {
+  const init = typeof statusOrInit === "number" ? { status: statusOrInit } : statusOrInit;
+  return applyNoStoreHeaders(NextResponse.json(payload, init), options);
+}

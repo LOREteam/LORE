@@ -121,7 +121,7 @@ export const WhitePaper = React.memo(function WhitePaper() {
             by the smart contract from public on-chain inputs. If your bet is on the winning tile, you take a proportional share of the entire round&apos;s reward pool.
           </P>
           <P>
-            On top of the base reward, V11.2 features a <B>dual active-round pity-guaranteed jackpot system</B>: a <Accent>Surge Jackpot</Accent> (1.50%, 120 active multi-player rounds pity) and a <Accent>Grand Jackpot</Accent> (1.50%, 4,320 active multi-player rounds pity), both requiring <Code>&gt;= 2</Code> unique bettors in the round.
+            On top of the base reward, V11.5 features a <B>dual constant-odds active-round jackpot system</B>: a <Accent>Surge Jackpot</Accent> (1.50%, constant 1/120 odds per active multi-player round) and a <Accent>Grand Jackpot</Accent> (1.50%, constant 1/4,320 odds per active multi-player round), both requiring <Code>&gt;= 2</Code> unique bettors in the round — eliminating deterministic pity-sniping exploits.
             Every active round also funds <Accent>Near-Miss</Accent> consolation (0.95% for orthogonal neighbor tiles) and the <Accent>Weekly Season XP</Accent> pool (1.00%), with a <B>1 LINEA minimum bet per tile</B>.
           </P>
           <P>
@@ -131,13 +131,13 @@ export const WhitePaper = React.memo(function WhitePaper() {
               : "The current deployment is running on Linea Sepolia while preparing for Linea Mainnet deployment."}
           </P>
           <InfoBox title="How Randomness Is Generated (Block-Anchored, 1-Tx Settlement)">
-            V11.2 runs on configurable block-based rounds (<Code>epochBlocks</Code>, timelocked between 5 and 600 blocks via <Code>queueEpochBlocks</Code> / <Code>applyEpochBlocks</Code>). Betting closes at <Code>epochEndBlock</Code> and the winning tile is derived from <Code>keccak256(blockhash(epochEndBlock + 1), epoch, totalPool, address(this))</Code>.
+            V11.5 runs on configurable block-based rounds (<Code>epochBlocks</Code>, timelocked between 5 and 600 blocks via <Code>queueEpochBlocks</Code> / <Code>applyEpochBlocks</Code>). Betting closes at <Code>epochEndBlock</Code> and the winning tile is derived from <Code>keccak256(blockhash(epochEndBlock + 1), epoch, totalPool, address(this))</Code>.
             That entropy block is strictly after the last possible bet and unknown while betting is open, so no bettor can preview or reroll the outcome with late bets.
             <br /><br />
-            Once block <Code>epochEndBlock + 1</Code> is mined (~1 block), the next player&apos;s bet targeting <Code>epoch + 1</Code> (or any caller of <Code>resolveEpoch</Code>) settles the round in a single transaction. If a funded round sits dormant past 255 blocks, <Code>commitResolve</Code> / <Code>recommitResolve</Code> / <Code>revealResolve</Code> re-anchor a fresh future block so rounds never deadlock, while empty epochs sleep at zero gas until woken by a bet.
+            Once block <Code>epochEndBlock + 1</Code> is mined (~1 block), the next player&apos;s bet targeting <Code>epoch + 1</Code> (or any caller of <Code>resolveEpoch</Code>) settles the round in a single transaction and earns a <B>0.05% resolver gas rebate</B> directly in Vault. If a funded round sits dormant past 255 blocks, <Code>commitResolve</Code> / <Code>recommitResolve</Code> / <Code>revealResolve</Code> re-anchor a fresh future block so rounds never deadlock, while empty epochs sleep at zero gas until woken by a bet.
           </InfoBox>
           <InfoBox title="Core Idea">
-            Place your LINEA tokens on tiles you believe will win (one bitmap batch bet of 1–25 tiles per wallet per round, minimum 1 LINEA per tile). The more you stake on a winning tile, the bigger your share of the prize pool — and orthogonal neighbors receive Near-Miss consolation.
+            Place your LINEA tokens on tiles you believe will win (one bitmap batch bet of 1–25 tiles per wallet per round, minimum 1 LINEA per tile), or prepay up to 1,000 rounds in a single transaction with Batch Standing Orders. The more you stake on a winning tile, the bigger your share of the prize pool — and orthogonal neighbors receive Near-Miss consolation.
             And if you&apos;re in a winning multi-player jackpot round, you share the accumulated <Accent>Surge</Accent> or <Accent>Grand</Accent> pool too.
           </InfoBox>
         </Section>
@@ -145,12 +145,12 @@ export const WhitePaper = React.memo(function WhitePaper() {
         <Section id="how" badge="02" title="How It Works" icon={GearIcon} delay={0.05}>
           <Timeline items={[
             { step: "1", title: "Epoch Starts", desc: "A new round begins with a fresh 5×5 grid. Empty rounds sleep in AFK mode at zero keeper gas until woken by a bet." },
-            { step: "2", title: "Place Bets", desc: "Select 1–25 tiles (minimum 1 LINEA per tile) and stake once per round via epoch-bound bitmap batch bets." },
+            { step: "2", title: "Place Bets", desc: "Select 1–25 tiles (minimum 1 LINEA per tile) and stake once per round via epoch-bound bitmap batch bets (Vault-first to save gas) or prepaid Batch Orders (2–1,000 rounds in 1 tx)." },
             { step: "3", title: "Betting Closes", desc: "At the fixed epochEndBlock (epochBlocks blocks after start), betting closes permanently; the entropy block is epochEndBlock + 1, strictly after the last possible bet." },
             { step: "4", title: "Winner Revealed", desc: "Once block.number passes epochEndBlock + 1 (1 block after close), the next player's bet targeting epoch + 1 (or resolveEpoch) settles the round in 1 tx: winning tile 1–25 from blockhash(epochEndBlock + 1), epoch, totalPool, and contract address." },
-            { step: "5", title: "Fees Split", desc: "Fresh stake is split: 94.00% to winners, 1.50% Surge Jackpot, 1.50% Grand Jackpot, 0.95% Near-Miss orthogonal neighbors, 1.00% Season XP Merkle pool, 1.00% treasury, and 0.05% resolver (paid to the settling bettor)." },
-            { step: "6", title: "Jackpot Check", desc: "If the round has at least 2 unique players and a winner on the winning tile, the contract evaluates Surge (120 active-round pity) and Grand (4,320 active-round pity) triggers and adds the full pool on hit." },
-            { step: "7", title: "Claim or Reinvest", desc: "Winners claim winning + Near-Miss rewards together via claimAll() or compound directly into the live round (or epoch + 1 once committed & reveal-ready) via reinvestBetsBitmapForEpoch()." },
+            { step: "5", title: "Fees Split", desc: "Fresh stake is split: 94.00% to winners, 1.50% Surge Jackpot, 1.50% Grand Jackpot, 0.95% Near-Miss orthogonal neighbors, 1.00% Season XP Merkle pool, 1.00% treasury, and 0.05% resolver gas rebate (credited to Vault)." },
+            { step: "6", title: "Jackpot Check", desc: "If the round has at least 2 unique players and a winner on the winning tile, the contract rolls constant independent odds for Surge (1/120) and Grand (1/4,320) and adds the full pool on hit." },
+            { step: "7", title: "Vault Auto-Settle, Claim or Reinvest", desc: "Placing your next manual bet auto-settles prior winnings into your internal Vault at zero extra claim tx. You can also withdraw everything in 1 tx via claimAndWithdraw() or compound directly via reinvestBetsBitmapForEpoch() (with any surplus credited to Vault to save gas)." },
           ]} />
         </Section>
 
@@ -162,28 +162,27 @@ export const WhitePaper = React.memo(function WhitePaper() {
           </P>
           <Grid2>
             <StatCard label="Winners" value="94.00%" sub="of fresh stake, plus 100% of rollover" color="emerald" />
-            <StatCard label="Surge + Grand Jackpots" value="3.00%" sub="1.50% Surge (120 rounds) + 1.50% Grand (4,320 rounds)" color="amber" />
+            <StatCard label="Surge + Grand Jackpots" value="3.00%" sub="1.50% Surge (1/120 odds) + 1.50% Grand (1/4,320 odds)" color="amber" />
             <StatCard label="Near-Miss + Season XP" value="1.95%" sub="0.95% orthogonal Near-Miss + 1.00% Weekly XP" color="sky" />
-            <StatCard label="Treasury + Resolver" value="1.05%" sub="1.00% timelocked treasury + 0.05% resolver (0% burn)" color="violet" />
+            <StatCard label="Treasury + Resolver" value="1.05%" sub="1.00% timelocked treasury + 0.05% resolver rebate (0% burn)" color="violet" />
           </Grid2>
-          <InfoBox title="Dual Active-Round Pity-Guaranteed Jackpot System">
+          <InfoBox title="Dual Constant-Odds Active-Round Jackpot System">
             Every round, 1.50% feeds the <Accent>Surge Jackpot</Accent> pool and 1.50% feeds the <Accent>Grand Jackpot</Accent> pool.
             These pools accumulate across all rounds until a jackpot triggers on an eligible multi-player round (<Code>uniqueBettors &gt;= 2</Code>).
             <br /><br />
-            <B>Surge Jackpot</B> - tracks active multi-player rounds (<Code>SURGE_PITY_ROUNDS = 120</Code> active <Code>epochBlocks</Code> rounds with <Code>uniqueBettors &gt;= 2</Code>) with a pity guarantee: once 120 active rounds elapse, the next eligible winning round awards the <B>entire accumulated Surge pool</B> on top of the 94% base reward.
+            <B>Surge Jackpot</B> - rolls a constant independent <Code>1 / 120</Code> (<Code>SURGE_ODDS_DENOMINATOR = 120</Code>, ~0.833%) chance on every eligible multi-player winning round, awarding the <B>entire accumulated Surge pool</B> on top of the 94% base reward.
             <br /><br />
-            <B>Grand Jackpot</B> - tracks active multi-player rounds (<Code>GRAND_PITY_ROUNDS = 4,320</Code> active <Code>epochBlocks</Code> rounds with <Code>uniqueBettors &gt;= 2</Code>) with the same anti-AFK pity guarantee for the larger Grand pool.
+            <B>Grand Jackpot</B> - rolls a constant independent <Code>1 / 4,320</Code> (<Code>GRAND_ODDS_DENOMINATOR = 4,320</Code>, ~0.023%) chance on every eligible multi-player winning round for the larger Grand pool.
             <br /><br />
-            Idle AFK hours and solo-player rounds never increment pity counters or release jackpots, and if nobody bet on the winning tile, the 94% base reward rolls over while jackpot pools keep growing.
+            Because every active round has identical independent odds with no deterministic pity cliff, whales and bots cannot snipe a guaranteed jackpot round. Idle AFK hours and solo-player rounds never roll or release jackpots, and if nobody bet on the winning tile, the 94% base reward rolls over while jackpot pools keep growing.
           </InfoBox>
           <InfoBox title="Near-Miss, Season XP & Protocol Fee">
             0.95% of fresh stake funds the round&apos;s <B>Near-Miss pool</B>, divided proportionally among players on tiles orthogonally adjacent (up/down/left/right) to the winning tile (if none hit adjacent tiles, it goes into the Season XP Merkle pool).
-            1.00% feeds the <B>Weekly Season XP Merkle pool</B> (<Code>xpMerklePool</Code>), 1.00% accrues to the timelocked treasury recipient, and 0.05% rewards the resolver (the bettor whose next-epoch bet settles the round in 1 tx, or the <Code>resolveEpoch</Code> caller; split 0.02%/0.03% only in the &gt;255-block <Code>commitResolve</Code> / <Code>revealResolve</Code> fallback). There is 0% token burn.
+            1.00% feeds the <B>Weekly Season XP Merkle pool</B> (<Code>xpMerklePool</Code>), 1.00% accrues to the timelocked treasury recipient, and 0.05% rewards the resolver into <Code>vaultBalance</Code> (the bettor whose next-epoch bet settles the round in 1 tx, or the <Code>resolveEpoch</Code> caller; split 0.02%/0.03% only in the &gt;255-block <Code>commitResolve</Code> / <Code>revealResolve</Code> fallback). There is 0% token burn.
           </InfoBox>
           <P>
             No one can print new tokens, freeze transfers, or blacklist your wallet - the token is simple and predictable.
-            When you play, you only grant the game permission to spend; your tokens stay in your wallet until you actually
-            place a bet. The contract takes exactly that amount - nothing more, and nothing in advance.
+            Manual wallet bets pull only the exact round stake after applying any internal <B>Vault</B> balance first; optional <B>Vault deposits</B> and <B>Batch Standing Orders</B> (2–1,000 prepaid rounds) can be withdrawn or cancelled anytime for a 100% refund of unplayed rounds.
           </P>
         </Section>
 
@@ -271,13 +270,13 @@ export const WhitePaper = React.memo(function WhitePaper() {
               name="Game Contract (configured deployment)"
               address={shortenAddress(CONTRACT_ADDRESS)}
               explorerUrl={getExplorerAddressUrl(CONTRACT_ADDRESS)}
-              functions={["placeBatchBetsBitmapForEpoch()", "reinvestBetsBitmapForEpoch()", "resolveEpoch()", "commitResolve()", "revealResolve()", "recommitResolve()", "claimAll()", "claimSeasonReward()", "getClaimableSummary()", "claimTreasury()", "claimResolverRewards()"]}
+              functions={["placeBatchBetsBitmapForEpoch()", "betPacked()", "reinvestBetsBitmapForEpoch()", "deposit()", "depositWithPermit()", "withdraw()", "claimAndWithdraw()", "placeStandingOrder()", "standingOrderPacked()", "cancelStandingOrder()", "settleStandingOrder()", "resolveEpoch()", "commitResolve()", "revealResolve()", "recommitResolve()", "claimAll()", "claimSeasonReward()", "getTotalClaimable()", "claimTreasury()"]}
             />
             <ContractCard
               name="LINEA Token"
               address={shortenAddress(LINEA_TOKEN_ADDRESS)}
               explorerUrl={getExplorerAddressUrl(LINEA_TOKEN_ADDRESS)}
-              functions={["approve()", "transfer()", "balanceOf()", "allowance()"]}
+              functions={["approve()", "permit()", "transfer()", "balanceOf()", "allowance()"]}
             />
           </div>
           <P>
@@ -289,14 +288,14 @@ export const WhitePaper = React.memo(function WhitePaper() {
               No arbitrary owner withdrawal of player rewards, Near-Miss pools, rollover, or jackpot balances. Treasury and epoch-duration changes use timelocks, and expired unclaimed Season XP budgets recycle strictly back into <Code>xpMerklePool</Code>.
             </Li>
             <Li><Code>getTileData()</Code> returns all 25 tile stake totals on-chain (paired with indexed live player counts per tile)</Li>
-            <Li>One bitmap bet per wallet per epoch (<Code>placeBatchBetsBitmapForEpoch</Code>, minimum 1 LINEA per tile) plus post-commit next-bet auto-reveal prevent duplicate-bet bloat, dust sweeps, and stale-epoch bets</Li>
-            <Li>Surge (120 active-round pity) and Grand (4,320 active-round pity) jackpot triggers gated on <Code>&gt;= 2</Code> unique players per round</Li>
+            <Li>One bitmap bet per wallet per epoch (<Code>placeBatchBetsBitmapForEpoch</Code>, minimum 1 LINEA per tile), internal Vault auto-settlement, and prepaid Batch Standing Orders (up to 1,000 rounds in 1 tx) with Solo/AFK Guard</Li>
+            <Li>Constant-odds Surge (<Code>1/120</Code>) and Grand (<Code>1/4,320</Code>) jackpot rolls gated on <Code>&gt;= 2</Code> unique players per round (no pity sniping)</Li>
             <Li>Rollover: if nobody hit the winning tile, the 94% base reward flows into <Code>rolloverPool</Code>, inflating the next round</Li>
-            <Li>Reentrancy protection on all state-changing functions; SafeERC20 for all token transfers</Li>
+            <Li>Transient-storage reentrancy protection (EIP-1153) on all state-changing functions; SafeERC20 for all token transfers</Li>
             <Li>Weekly Season XP rewards verified on-chain via OpenZeppelin Merkle proofs (<Code>claimSeasonReward</Code>)</Li>
           </ul>
           <InfoBox title="Transparent Block-Anchored Entropy">
-            V11.2 resolves winning tiles and jackpot checks deterministically from <Code>blockhash(epochEndBlock + 1)</Code>, a block strictly after betting closes — settled in 1 tx inside the next player&apos;s bet on <Code>epoch + 1</Code> (with <Code>commitResolve</Code> / <Code>recommitResolve</Code> / <Code>revealResolve</Code> recovery past 255 blocks).
+            V11.5 resolves winning tiles and jackpot checks deterministically from <Code>blockhash(epochEndBlock + 1)</Code>, a block strictly after betting closes — settled in 1 tx inside the next player&apos;s bet on <Code>epoch + 1</Code> (with <Code>commitResolve</Code> / <Code>recommitResolve</Code> / <Code>revealResolve</Code> recovery past 255 blocks).
             This prevents bettor outcome-rerolling, though it relies on chain blockhashes/sequencer ordering rather than an external VRF oracle; future VRF hardening remains a separate protocol decision.
           </InfoBox>
         </Section>
@@ -319,20 +318,20 @@ export const WhitePaper = React.memo(function WhitePaper() {
             With 25 tiles and uniform betting, each tile has a ~4% chance of winning.
             Strategic players can analyze tile distribution (via Analytics) and concentrate
             bets on underpopulated tiles for better odds and higher payouts.
-            The jackpot adds an extra layer: every winning round has a chance to also trigger the jackpot.
+            The jackpot adds an extra layer: every eligible multi-player winning round has an equal independent chance to also trigger Surge (1/120) or Grand (1/4,320).
             More eligible winning rounds create more chances to be present when a jackpot triggers, but no result is guaranteed.
           </InfoBox>
         </Section>
 
         <Section id="analytics" badge="10" title="Analytics Module" icon={ChartIcon} delay={0.45}>
           <P>
-            The <B>Analytics</B> tab includes Overview, Round History (last 40 rounds), Jackpot Feed, Deposits &amp; Ledger, and Personal Stats:
+            The <B>Analytics</B> tab includes Deposits (Won / Near-Miss / Lost / Pending), Achievements, Jackpot History, Unified Activity Ledger, and Chain History (up to 120 recent rounds):
           </P>
           <ul className="mb-6 ml-1 space-y-2">
-            <Li>Round ID, status (Done / Pending), and winning tile number</Li>
-            <Li>Total pool size for each round</Li>
-            <Li>Personal win indicator – see which rounds YOU won</Li>
-            <Li>Last 40 rounds are loaded automatically</Li>
+            <Li>Round ID, status (Done / Pending), winning tile number, and Near-Miss payout badges</Li>
+            <Li>Total pool size, jackpot feed, and verified on-chain payout history</Li>
+            <Li>Personal achievements synced to chat badges and unified bet/claim/transfer activity ledger</Li>
+            <Li>Recent rounds and protocol stats loaded automatically</Li>
           </ul>
           <P>
             Use this data to identify patterns, track your win rate, and optimize your strategy.

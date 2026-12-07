@@ -59,8 +59,8 @@ function JackpotCard({
 
   const bannerAsset = kind === "daily" ? UI_ASSETS.header.bannerForge : UI_ASSETS.header.bannerMoon;
   const isForge = kind === "daily";
-  const isPityReady = !isAwardedWindow && (meterPct >= 99.5 || window.leftLabel.toLowerCase().includes("ready"));
-  const compactWindow = isForge ? "2H" : "72H";
+  const isPityReady = false;
+  const compactWindow = isForge ? "1/120" : "1/4,320";
   const extendedWindow = isForge ? "SURGE" : "GRAND";
   const clampedPct = clampMeterPct(meterPct);
   const progressTitle = isAwardedWindow ? `Next in ${window.leftLabel}` : window.leftLabel;
@@ -459,10 +459,7 @@ export const HeaderJackpots = React.memo(function HeaderJackpots({
       const rounds = Math.max(0, Math.floor(jackpotInfo.surgeActiveRounds));
       return {
         pct: Math.min(100, (rounds / SURGE_PITY_ROUNDS) * 100),
-        leftLabel:
-          rounds >= SURGE_PITY_ROUNDS
-            ? "Pity ready · 120+"
-            : `${ROUND_FORMATTER.format(rounds)} / 120 rounds`,
+        leftLabel: `${ROUND_FORMATTER.format(rounds)} active rnd · 1/120`,
       };
     }
     // Legacy fallback: V11 stores surgeWindowStart (Unix timestamp seconds >= 1e9), V10 stores UTC day index (< 1e9).
@@ -491,10 +488,7 @@ export const HeaderJackpots = React.memo(function HeaderJackpots({
       const rounds = Math.max(0, Math.floor(jackpotInfo.grandActiveRounds));
       return {
         pct: Math.min(100, (rounds / GRAND_PITY_ROUNDS) * 100),
-        leftLabel:
-          rounds >= GRAND_PITY_ROUNDS
-            ? "Pity ready · 4,320+"
-            : `${ROUND_FORMATTER.format(rounds)} / 4,320 rounds`,
+        leftLabel: `${ROUND_FORMATTER.format(rounds)} active rnd · 1/4,320`,
       };
     }
     // Legacy fallback: V11 stores grandWindowStart (Unix timestamp seconds >= 1e9, 3-day / 72h window), V10 stores UTC week index.
@@ -576,15 +570,6 @@ export const HeaderJackpots = React.memo(function HeaderJackpots({
             (nowMs >= jackpotInfo.lastWeeklyWeek * 1000 - 60_000 &&
               nowMs - jackpotInfo.lastWeeklyWeek * 1000 < JACKPOT_NOTICE_MS))
         : jackpotInfo.lastWeeklyWeek === weeklyNowIdx;
-
-  if (
-    jackpotInfo.dailyPool <= 0 &&
-    jackpotInfo.weeklyPool <= 0 &&
-    !dailyAwardedToday &&
-    !weeklyAwardedThisWeek
-  ) {
-    return null;
-  }
 
   return (
     <div data-testid="header-jackpots-row" className="grid grid-cols-1 sm:grid-cols-2 gap-3">

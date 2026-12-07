@@ -1,10 +1,10 @@
-import { NextRequest, NextResponse } from "next/server";
+import { NextRequest } from "next/server";
 import { decodeEventLog, encodeEventTopics, formatUnits, getAbiItem, getAddress } from "viem";
 import {
   GAME_ABI as CURRENT_EPOCH_ABI,
   GAME_EVENTS_ABI as EVENTS_ABI,
 } from "../../../config/generated/lineaOreV11Abi";
-import { applyNoStoreHeaders } from "../_lib/responseHeaders";
+import { applyNoStoreHeaders, jsonNoStore } from "../_lib/responseHeaders";
 import { parseIndexerFinalityBlocks } from "../../lib/indexerFinality";
 import { formatLineaWeiDisplayNumber, normalizeTileAmounts, parseLineaAmountWei } from "../../lib/tokenAmountMath";
 import {
@@ -16,6 +16,7 @@ import {
   markRouteStaleServed,
 } from "../_lib/runtimeMetrics";
 import { loadRewardMapsForUserEpochs } from "../_lib/rewardSummary";
+import * as storageModule from "../../../server/storage";
 import { getCanonicalLastIndexedBlock, getMetaBigInt, getMetaNumber, getUserBetsMap } from "../../../server/storage";
 import {
   CONTRACT_ADDRESS,
@@ -104,6 +105,7 @@ type DepositsSuccessPayload = {
   epochs?: Record<string, EpochInfoRow>;
   rewards?: Record<string, RewardInfoRow>;
   rewardsStatus?: "available" | "unavailable";
+  firstBetWon?: boolean;
 };
 
 type DepositsErrorPayload = {
@@ -461,10 +463,6 @@ async function resolveFreshCurrentEpochNumber(options: { preferOnChain?: boolean
   return readCurrentEpochFromChain(null);
 }
 
-function jsonNoStore(payload: DepositsPayload, status = 200) {
-  return applyNoStoreHeaders(NextResponse.json(payload, { status }));
-}
-
 function readIndexedDeposits(user: string, currentEpochNum: number | null) {
   const raw = getUserBetsMap(user, 5000) as Record<string, DepositRow>;
   if (!raw || typeof raw !== "object") {
@@ -568,10 +566,15 @@ async function buildDepositsPayload(
   }
 
   deposits = sortDepositsDesc(deposits).slice(0, 5000);
+  const firstBetWon =
+    deposits.length > 0 && typeof storageModule.getUserEarliestBetWon === "function"
+      ? storageModule.getUserEarliestBetWon(user)
+      : false;
+  const firstBetWonField = firstBetWon ? { firstBetWon: true } : {};
 
   if (!includeRewards || deposits.length === 0) {
     return {
-      payload: { deposits, ...provenance },
+      payload: { deposits, ...provenance, ...firstBetWonField },
       recoveryNeeded: shouldAttemptRecovery,
     };
   }
@@ -599,6 +602,7 @@ async function buildDepositsPayload(
         payload: {
           deposits,
           ...provenance,
+          ...firstBetWonField,
           epochs: {},
           rewards: {},
           rewardsStatus: "unavailable",
@@ -610,6 +614,7 @@ async function buildDepositsPayload(
       payload: {
         deposits,
         ...provenance,
+        ...firstBetWonField,
         epochs: rewardSummary.epochs,
         rewards: rewardSummary.rewards,
         rewardsStatus: "available",
@@ -622,6 +627,7 @@ async function buildDepositsPayload(
       payload: {
         deposits,
         ...provenance,
+        ...firstBetWonField,
         epochs: {},
         rewards: {},
         rewardsStatus: "unavailable",

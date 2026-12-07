@@ -28,14 +28,13 @@ import {
   getJackpotSyncSummary,
   getMetaJson,
   getRecentRewardClaims,
-  getStoredEpochIdsUpTo,
+  getStoredEpochCoverageUpTo,
 } from "../../../../server/storage";
 import {
   getIndexerFinalityTargetBlock,
   getIndexerTargetLagBlocks,
   parseIndexerFinalityBlocks,
 } from "../../../lib/indexerFinality";
-import { summarizeEpochCoverage } from "./epochCoverage";
 import {
   ageMs,
   bigintToNonNegativeSafeNumber,
@@ -414,16 +413,13 @@ async function buildDataSyncHealthPayload() {
   const lagToFinalityTargetBlocks = getIndexerTargetLagBlocks(dbLastIndexedBlock, finalityTargetBlock);
 
   const maxEpochToCheck = chainCurrentEpoch !== null ? Math.max(0, chainCurrentEpoch - 1) : 0;
-  const presentEpochs = new Set<number>(
-    maxEpochToCheck > 0 ? getStoredEpochIdsUpTo(maxEpochToCheck) : [],
-  );
-
   const {
+    storedCount: storedEpochCount,
     missingCount: missingEpochCount,
     latestStoredEpoch,
     highestContiguousEpoch,
     missingLatest: missingLatestEpochs,
-  } = summarizeEpochCoverage(presentEpochs, maxEpochToCheck);
+  } = getStoredEpochCoverageUpTo(maxEpochToCheck);
 
   const jackpotSummary = getJackpotSyncSummary();
   const latestDailyRow = jackpotSummary.latestDaily;
@@ -472,7 +468,7 @@ async function buildDataSyncHealthPayload() {
       : 100;
   const epochCoveragePct =
     maxEpochToCheck > 0
-      ? clampPercent((presentEpochs.size / maxEpochToCheck) * 100)
+      ? clampPercent((storedEpochCount / maxEpochToCheck) * 100)
       : 100;
   const contiguousEpochCoveragePct =
     maxEpochToCheck > 0
@@ -488,7 +484,7 @@ async function buildDataSyncHealthPayload() {
   if (previousSample && previousSample.lastIndexedBlock !== null && dbLastIndexedBlock !== null) {
     const elapsedMs = now - previousSample.ts;
     const deltaBlocks = safeNonNegativeBigintDelta(dbLastIndexedBlock, previousSample.lastIndexedBlock);
-    const deltaEpochs = presentEpochs.size - previousSample.storedEpochCount;
+    const deltaEpochs = storedEpochCount - previousSample.storedEpochCount;
     if (elapsedMs >= 5_000 && deltaBlocks !== null && deltaBlocks > 0) {
       blockRatePerMinute = Number(((deltaBlocks * 60_000) / elapsedMs).toFixed(2));
       epochRatePerMinute = Number(((deltaEpochs * 60_000) / elapsedMs).toFixed(2));
@@ -503,7 +499,7 @@ async function buildDataSyncHealthPayload() {
     ts: now,
     headBlock: head,
     lastIndexedBlock: dbLastIndexedBlock,
-    storedEpochCount: presentEpochs.size,
+    storedEpochCount,
     lagBlocks,
   };
   const trendHistory = trendStore.__loreDataSyncTrendHistory ?? [];
@@ -511,7 +507,7 @@ async function buildDataSyncHealthPayload() {
     ts: now,
     headBlock: head,
     lastIndexedBlock: dbLastIndexedBlock,
-    storedEpochCount: presentEpochs.size,
+    storedEpochCount,
     lagBlocks,
   });
   trendStore.__loreDataSyncTrendHistory = trendHistory.slice(-8);
@@ -617,7 +613,7 @@ async function buildDataSyncHealthPayload() {
       },
       epochs: {
         expectedResolvedRange: maxEpochToCheck > 0 ? `1..${maxEpochToCheck}` : "none",
-        storedCount: presentEpochs.size,
+        storedCount: storedEpochCount,
         missingCount: missingEpochCount,
         latestStoredEpoch,
         highestContiguousEpoch,
@@ -730,9 +726,14 @@ async function buildDataSyncHealthPayload() {
     } satisfies DataSyncHealthResponse;
 }
 
-function toHealthResponse(authorized: boolean, payload: DataSyncHealthResponse) {
+function toHealthResponse(
+  authorized: boolean,
+  payload: DataSyncHealthResponse,
+  strictStatus = false,
+) {
+  const status = strictStatus && payload.status !== "ok" ? 503 : 200;
   return applyNoStoreHeaders(
-    NextResponse.json(authorized ? payload : redactHealthResponse(payload)),
+    NextResponse.json(authorized ? payload : redactHealthResponse(payload), { status }),
   );
 }
 
@@ -780,16 +781,18 @@ export async function GET(request: NextRequest) {
   });
   if (rateLimited) return applyNoStoreHeaders(rateLimited);
   const authorized = await isAuthorizedHealthDiagnosticsRequest(request);
+  const searchParams = request.nextUrl?.searchParams ?? new URL(request.url).searchParams;
+  const strictStatus = searchParams.get("strictStatus") === "1";
 
   const fresh = dataSyncHealthCache.getFresh(DATA_SYNC_CACHE_KEY);
   if (fresh) {
-    return toHealthResponse(authorized, fresh);
+    return toHealthResponse(authorized, fresh, strictStatus);
   }
 
   const inflight = dataSyncHealthCache.getInflight(DATA_SYNC_CACHE_KEY);
   if (inflight) {
     try {
-      return toHealthResponse(authorized, await inflight);
+      return toHealthResponse(authorized, await inflight, strictStatus);
     } catch (err) {
       logRouteError("api/health/data-sync", err);
       return toHealthErrorResponse(authorized, err);
@@ -810,12 +813,12 @@ export async function GET(request: NextRequest) {
   dataSyncHealthCache.setInflight(DATA_SYNC_CACHE_KEY, requestPromise);
 
   try {
-    return toHealthResponse(authorized, await requestPromise);
+    return toHealthResponse(authorized, await requestPromise, strictStatus);
   } catch (err) {
     logRouteError("api/health/data-sync", err);
     if (stale) {
       scheduleDataSyncRefresh();
-      return toHealthResponse(authorized, stale);
+      return toHealthResponse(authorized, stale, strictStatus);
     }
     return toHealthErrorResponse(authorized, err);
   }

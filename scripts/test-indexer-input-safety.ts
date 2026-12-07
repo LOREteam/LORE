@@ -1116,7 +1116,12 @@ assert.equal(
   "the planned epoch cursor may advance only after every sequential target was processed",
 );
 
-const indexerSource = readFileSync("scripts/indexer.ts", "utf8");
+const indexerSource = [
+  "scripts/indexer.ts",
+  "scripts/indexer/indexerRpc.ts",
+  "scripts/indexer/indexerLogProcessor.ts",
+  "scripts/indexer/indexerMaintenance.ts",
+].map((file) => readFileSync(file, "utf8")).join("\n");
 const ecosystemSource = readFileSync("ecosystem.config.cjs", "utf8");
 const dataSyncHealthSource = readFileSync("app/api/health/data-sync/route.ts", "utf8");
 const ecosystemModule: { exports: unknown } = { exports: {} };

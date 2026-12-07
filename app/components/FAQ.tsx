@@ -68,7 +68,7 @@ const faqData: FAQItem[] = [
     q: "How do the Surge and Grand Jackpots work?",
     a: [
       "Every non-empty round allocates 1.50% of fresh stake into the Surge Jackpot and 1.50% into the Grand Jackpot. Both pools grow continuously until won.",
-      "Surge (120 active multi-player rounds pity) and Grand (4,320 active multi-player rounds pity) only count and release on rounds with at least 2 unique players and a winner on the winning tile — idle AFK time or solo rounds can never drain either pool.",
+      "Surge (constant 1/120 odds per active round) and Grand (constant 1/4,320 odds per active round) only roll and release on rounds with at least 2 unique players and a winner on the winning tile — idle AFK time, solo rounds, or pity-sniping bots can never drain either pool.",
     ],
   },
   {
@@ -76,7 +76,7 @@ const faqData: FAQItem[] = [
     q: "When exactly does a jackpot trigger?",
     a: [
       "The contract checks jackpots only when an epoch is resolved with at least 2 unique players in the round and at least one winner on the winning tile.",
-      "Triggers use deterministic V11.2 block-anchored randomness: each round runs for configurable epochBlocks (timelocked 5-600 blocks; 10 blocks on Linea Sepolia testnet) until epochEndBlock, and the entropy block is epochEndBlock + 1, strictly after the last possible bet. If neither jackpot triggers on an eligible round, both pools keep accumulating.",
+      "Triggers use deterministic V11.5 block-anchored randomness: each round runs for configurable epochBlocks (timelocked 5-600 blocks; 30 blocks on Linea Mainnet, 10 blocks on Linea Sepolia testnet) until epochEndBlock, and the entropy block is epochEndBlock + 1, strictly after the last possible bet. Every eligible round rolls the same independent odds (1/120 Surge, 1/4,320 Grand); if neither hits, both pools keep accumulating.",
     ],
   },
   {
@@ -93,7 +93,7 @@ const faqData: FAQItem[] = [
     category: "Jackpots",
     q: "How should I think about randomness risk?",
     a: [
-      "LineaOreV11 (V11.2) uses block-anchored post-expiry randomness: betting closes at a fixed block (epochEndBlock) and the winning tile is derived from blockhash(epochEndBlock + 1), epoch number, totalPool, and contract address. That block is strictly after the last possible bet and unknown while betting is open, so nobody can preview or reroll the outcome with late bets. Once it is mined, the next player's bet targeting epoch + 1 settles the round in a single transaction; if a round stays dormant past 255 blocks it falls back to commitResolve -> revealResolve (with recommitResolve recovery).",
+      "LineaOreV11 (V11.5) uses block-anchored post-expiry randomness: betting closes at a fixed block (epochEndBlock) and the winning tile is derived from blockhash(epochEndBlock + 1), epoch number, totalPool, and contract address. That block is strictly after the last possible bet and unknown while betting is open, so nobody can preview or reroll the outcome with late bets. Once it is mined, the next player's bet targeting epoch + 1 settles the round in a single transaction; if a round stays dormant past 255 blocks it falls back to commitResolve -> revealResolve (with recommitResolve recovery).",
       "Entropy still relies on Linea blockhashes and sequencer ordering rather than an external VRF oracle.",
     ],
   },
@@ -145,11 +145,11 @@ const faqData: FAQItem[] = [
     q: "What's the fee breakdown on each round?",
     a: [
       "94.00% of fresh stake - base reward for winning-tile players, plus 100% of any rollover and any triggered jackpot",
-      "1.50% - accrues to the Surge Jackpot pool (120 active multi-player rounds pity)",
-      "1.50% - accrues to the Grand Jackpot pool (4,320 active multi-player rounds pity)",
+      "1.50% - accrues to the Surge Jackpot pool (constant 1/120 odds per active multi-player round)",
+      "1.50% - accrues to the Grand Jackpot pool (constant 1/4,320 odds per active multi-player round)",
       "0.95% - Near-Miss pool shared among players on tiles orthogonally adjacent to the winning tile",
       "1.00% - Weekly Season XP Merkle pool distributed via weekly leaderboards",
-      "1.05% - protocol & keeper: 1.00% treasury fee + 0.05% resolver reward (paid to the next-epoch auto-resolve bettor or single-transaction resolver caller; split 0.02%/0.03% during emergency commit-reveal fallback, 0% token burn)",
+      "1.05% - protocol & keeper: 1.00% treasury fee + 0.05% resolver gas rebate (credited to Vault for the next-epoch auto-resolve bettor or single-transaction resolver caller; split 0.02%/0.03% during emergency commit-reveal fallback, 0% token burn)",
     ],
   },
   {
@@ -178,7 +178,7 @@ const faqData: FAQItem[] = [
   {
     category: "Troubleshooting",
     q: "I won but my balance didn't change.",
-    a: "Rewards are not auto-deposited. On mobile, open the Mining Hub's Unclaimed rewards card; on wider screens, use the Rewards panel in the sidebar. After you find a reward, click 'Claim' or 'Claim All'.",
+    a: "Rewards are not auto-sent to your wallet: placing a new manual bet auto-settles your prior round into your internal Vault (saving gas), or you can claim directly. On mobile, open the Mining Hub's Unclaimed rewards card; on wider screens, use the Rewards panel in the sidebar or the Vault bar to click 'Claim' or 'Claim All'.",
   },
   {
     category: "Troubleshooting",
@@ -456,7 +456,7 @@ export const FAQ = React.memo(function FAQ({ initialCategory, initialOpenIndex }
                   role="region"
                   aria-hidden={!isOpen}
                   className={cn(
-                    "grid transition-[grid-template-rows,opacity] duration-200 ease-out",
+                    "grid transition-opacity duration-150 ease-out",
                     isOpen ? "grid-rows-[1fr] opacity-100" : "grid-rows-[0fr] opacity-0",
                   )}
                 >

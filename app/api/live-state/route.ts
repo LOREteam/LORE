@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { enforceSharedRateLimit } from "../_lib/sharedRateLimit";
-import { applyNoStoreHeaders } from "../_lib/responseHeaders";
+import { applyNoStoreHeaders, jsonNoStore } from "../_lib/responseHeaders";
 import {
   buildStoredLiveStateBootstrap,
   getSharedLiveStatePayload,
@@ -30,10 +30,6 @@ const LIVE_STATE_CACHE_MAX_KEYS = 2;
 const ROUTE_METRIC_KEY = "api/live-state";
 const CACHE_KEY = "latest";
 const liveStateRouteCache = createRouteCache<LiveStatePayload>(LIVE_STATE_CACHE_MAX_KEYS);
-
-function jsonNoStore(payload: LiveStatePayload, status = 200) {
-  return applyNoStoreHeaders(NextResponse.json(payload, { status }));
-}
 
 function startLiveStateRefresh() {
   startVersionedBackgroundRefresh({

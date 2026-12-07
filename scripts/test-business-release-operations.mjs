@@ -4156,7 +4156,12 @@ export function runReleaseOperationsTests() {
     "live canary must classify confirmed receipt reverts without preserving raw provider errors",
   );
 
-  const indexerSource = readFileSync("scripts/indexer.ts", "utf8");
+  const indexerSource = [
+    "scripts/indexer.ts",
+    "scripts/indexer/indexerRpc.ts",
+    "scripts/indexer/indexerLogProcessor.ts",
+    "scripts/indexer/indexerMaintenance.ts",
+  ].map((file) => readFileSync(file, "utf8")).join("\n");
   assert.match(
     indexerSource,
     /function filterLogsByTopics[\s\S]*topics\.every/,
@@ -4226,8 +4231,8 @@ export function runReleaseOperationsTests() {
   );
   assert.equal(
     indexerSource.match(/buildNormalizedEventIdForLog\(log\)/g)?.length,
-    10,
-    "all ten V11.4 normalized indexer event branches must use the shared log adapter",
+    11,
+    "all eleven V11.5 normalized indexer event branches must use the shared log adapter",
   );
   assert.doesNotMatch(
     indexerSource,
@@ -4456,7 +4461,12 @@ export function runReleaseOperationsTests() {
     "ResolverRewardAccrued",
     "TreasuryClaimed",
   ];
-  const indexerAbiSource = readFileSync("scripts/indexer.ts", "utf8");
+  const indexerAbiSource = [
+    "scripts/indexer.ts",
+    "scripts/indexer/indexerRpc.ts",
+    "scripts/indexer/indexerLogProcessor.ts",
+    "scripts/indexer/indexerMaintenance.ts",
+  ].map((file) => readFileSync(file, "utf8")).join("\n");
   for (const eventName of activeV11IndexedFinancialEvents) {
     assert.equal(
       sharedGameEvents.has(eventName),

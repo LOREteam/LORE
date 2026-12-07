@@ -145,7 +145,7 @@ export function ChatProfileModal({ profile, walletAddress, onSave, onClose }: Pr
 
   const modalNode = (
     <div className="fixed inset-0 z-[310] flex items-center justify-center p-3 animate-fade-in sm:p-4">
-      <div className="absolute inset-0 bg-black/78 backdrop-blur-md" onClick={onClose} aria-hidden="true" />
+      <div className="absolute inset-0 bg-black/82" onClick={onClose} aria-hidden="true" />
       <div
         ref={dialogRef}
         role="dialog"

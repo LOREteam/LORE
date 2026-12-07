@@ -61,6 +61,7 @@ interface UseAnalyticsAchievementsOptions<TRarity extends string> {
   walletAddress?: string;
   deposits: DepositEntry[] | null;
   totalDeposited: number;
+  serverFirstBetWon?: boolean;
   definitions: AchievementDefinition[];
   rarityById: Record<string, TRarity>;
   defaultRarity: TRarity;
@@ -189,6 +190,7 @@ export function useAnalyticsAchievements<TRarity extends string>({
   walletAddress,
   deposits,
   totalDeposited,
+  serverFirstBetWon = false,
   definitions,
   rarityById,
   defaultRarity,
@@ -201,6 +203,7 @@ export function useAnalyticsAchievements<TRarity extends string>({
     const list = deposits ?? [];
     const tileSet = new Set<number>();
     const epochSet = new Set<string>();
+    const resolvedEpochSet = new Set<string>();
     const epochUniqueTiles = new Map<string, Set<number>>();
     const epochSpend = new Map<string, number>();
     const epochWon = new Set<string>();
@@ -212,6 +215,9 @@ export function useAnalyticsAchievements<TRarity extends string>({
 
     for (const deposit of list) {
       epochSet.add(deposit.epoch);
+      if (deposit.winningTile !== null) {
+        resolvedEpochSet.add(deposit.epoch);
+      }
 
       const depositAmounts =
         Array.isArray(deposit.amounts) && deposit.amounts.length > 0
@@ -236,11 +242,13 @@ export function useAnalyticsAchievements<TRarity extends string>({
       for (const tileId of deposit.tileIds) epochTiles.add(tileId);
       epochUniqueTiles.set(deposit.epoch, epochTiles);
 
-      if (deposit.winningTile !== null && deposit.tileIds.includes(deposit.winningTile)) {
+      const isWinningDeposit = deposit.winningTile !== null && deposit.tileIds.includes(deposit.winningTile);
+      if (isWinningDeposit) {
         epochWon.add(deposit.epoch);
-      }
-      if (deposit.reward !== null && deposit.reward > 0) {
-        epochReward.set(deposit.epoch, Math.max(epochReward.get(deposit.epoch) ?? 0, deposit.reward));
+        // Only attribute win payouts to win/multiplier achievements; Near-Miss rebates on losing tiles stay excluded.
+        if (deposit.reward !== null && deposit.reward > 0) {
+          epochReward.set(deposit.epoch, Math.max(epochReward.get(deposit.epoch) ?? 0, deposit.reward));
+        }
       }
     }
 
@@ -255,12 +263,17 @@ export function useAnalyticsAchievements<TRarity extends string>({
     }
 
     const winsCount = epochWon.size;
-    const lossesCount = Math.max(0, epochSet.size - winsCount);
+    let lossesCount = 0;
+    for (const epoch of resolvedEpochSet) {
+      if (!epochWon.has(epoch)) lossesCount += 1;
+    }
 
     const sortedEpochs = [...epochSet].sort(compareAchievementEpochs);
     let maxWinStreak = 0;
     let currentStreak = 0;
     for (const epoch of sortedEpochs) {
+      // Skip unresolved/live epochs so an in-progress round does not break an active win streak.
+      if (!resolvedEpochSet.has(epoch)) continue;
       const uniqueTilesInEpoch = epochUniqueTiles.get(epoch)?.size ?? 0;
       const isPrecisionRound = uniqueTilesInEpoch > 0 && uniqueTilesInEpoch <= 4;
       if (isPrecisionRound && epochWon.has(epoch)) {
@@ -273,9 +286,10 @@ export function useAnalyticsAchievements<TRarity extends string>({
 
     const earliestDeposit = list.toSorted(compareAchievementDepositOrder)[0];
     const firstBetWon = Boolean(
-      earliestDeposit
-      && earliestDeposit.winningTile !== null
-      && earliestDeposit.tileIds.includes(earliestDeposit.winningTile),
+      serverFirstBetWon ||
+      (earliestDeposit
+        && earliestDeposit.winningTile !== null
+        && earliestDeposit.tileIds.includes(earliestDeposit.winningTile)),
     );
 
     return {
@@ -294,7 +308,7 @@ export function useAnalyticsAchievements<TRarity extends string>({
       firstBetWon,
       maxRewardToEpochBetRatio,
     };
-  }, [deposits, totalDeposited]);
+  }, [deposits, serverFirstBetWon, totalDeposited]);
 
   const persisted = useMemo(
     () => loadPersistedAchievements(walletAddress),
@@ -319,11 +333,11 @@ export function useAnalyticsAchievements<TRarity extends string>({
         progressLabel,
         progressCurrent: progress.current,
         progressTarget: progress.target,
-        progressPct: unlocked ? 100 : progress.percent,
+        progressPct: unlocked ? 100 : Math.min(99, progress.percent),
       };
     });
 
-    return cards.toSorted((left, right) => (left.unlocked === right.unlocked ? 0 : left.unlocked ? 1 : -1));
+    return cards.toSorted((left, right) => (left.unlocked === right.unlocked ? 0 : left.unlocked ? -1 : 1));
   }, [defaultRarity, definitions, persisted, rarityById, stats]);
 
   const unlockedCount = useMemo(
@@ -349,9 +363,21 @@ export function useAnalyticsAchievements<TRarity extends string>({
       if (bestBadge) {
         saveWalletChatBadge(walletAddress, bestBadge);
       }
-      if (typeof window !== "undefined" && newlyUnlocked.length > 0 && newlyUnlocked.length <= 3) {
-        for (const unlockedItem of newlyUnlocked) {
-          window.dispatchEvent(new CustomEvent(ACHIEVEMENT_UNLOCKED_EVENT, { detail: unlockedItem }));
+      if (typeof window !== "undefined" && newlyUnlocked.length > 0) {
+        if (newlyUnlocked.length <= 3) {
+          for (const unlockedItem of newlyUnlocked) {
+            window.dispatchEvent(new CustomEvent(ACHIEVEMENT_UNLOCKED_EVENT, { detail: unlockedItem }));
+          }
+        } else {
+          const topItem = newlyUnlocked[newlyUnlocked.length - 1]!;
+          window.dispatchEvent(
+            new CustomEvent(ACHIEVEMENT_UNLOCKED_EVENT, {
+              detail: {
+                ...topItem,
+                title: `${newlyUnlocked.length} Achievements Unlocked!`,
+              },
+            }),
+          );
         }
       }
     }

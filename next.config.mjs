@@ -23,9 +23,13 @@ const nextConfig = {
   typescript: {
     tsconfigPath: process.env.NEXT_TSCONFIG_PATH?.trim() || "tsconfig.json",
   },
+  poweredByHeader: false,
   allowedDevOrigins: ["localhost", "127.0.0.1"],
   reactStrictMode: true,
   reactProductionProfiling,
+  experimental: {
+    optimizePackageImports: ["motion/react", "viem", "wagmi", "@tanstack/react-query"],
+  },
   outputFileTracingRoot: projectRoot,
   webpack(config, { dev }) {
     config.context = projectRoot;
@@ -111,6 +115,12 @@ const sentryConfig = {
   sourcemaps: {
     disable: !canUploadSentrySourcemaps,
     deleteSourcemapsAfterUpload: true,
+  },
+  bundleSizeOptimizations: {
+    excludeDebugStatements: true,
+    excludeReplayShadowDom: true,
+    excludeReplayIframe: true,
+    excludeReplayWorker: true,
   },
 };
 

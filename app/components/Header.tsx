@@ -26,10 +26,13 @@ import { UI_ASSETS } from "../../config/uiAssets";
 import { preloadRasterAssets, RasterIcon, RasterLayer } from "./ui/RasterAsset";
 
 const MAX_BROWSER_TIMEOUT_MS = 2_147_483_647;
-const STATUS_MINING_SRC = "/assets/ui/status-mining.webp";
-const STATUS_SEALING_SRC = "/assets/ui/status-sealing.webp";
-const STATUS_KEEPER_SRC = "/assets/ui/status-keeper.webp";
-const BTN_STONE_RED_SRC = "/assets/ui/btn-stone-red.webp";
+const UTC_HMS_FORMATTER = new Intl.DateTimeFormat("en-GB", {
+  hour: "2-digit",
+  minute: "2-digit",
+  second: "2-digit",
+  hour12: false,
+  timeZone: "UTC",
+});
 // Exact measured inner crystal slanted edges [topPct, botPct] for solid timer-bar-*.webp (640x104)
 const TIMER_BAR_LEFT_EDGE: readonly [number, number] = [15.85, 1.65];
 const TIMER_BAR_RIGHT_EDGE: readonly [number, number] = [98.1, 84.25];
@@ -186,10 +189,9 @@ export const Header = React.memo(function Header({
       UI_ASSETS.header.timerBarUrgent,
       UI_ASSETS.header.panelStone,
       UI_ASSETS.header.panelWallet,
-      STATUS_MINING_SRC,
-      STATUS_SEALING_SRC,
-      STATUS_KEEPER_SRC,
-      BTN_STONE_RED_SRC,
+      UI_ASSETS.header.statusMining,
+      UI_ASSETS.header.statusSealing,
+      UI_ASSETS.header.statusKeeper,
     ]);
     return () => {
       mountedRef.current = false;
@@ -288,24 +290,12 @@ export const Header = React.memo(function Header({
   const epochDurationEta = epochDurationChange?.eta ?? null;
   const epochDurationEtaLabel = useMemo(() => {
     if (!epochDurationEta) return null;
-    return `${new Intl.DateTimeFormat("en-GB", {
-      hour: "2-digit",
-      minute: "2-digit",
-      second: "2-digit",
-      hour12: false,
-      timeZone: "UTC",
-    }).format(new Date(epochDurationEta * 1000))} UTC`;
+    return `${UTC_HMS_FORMATTER.format(new Date(epochDurationEta * 1000))} UTC`;
   }, [epochDurationEta]);
   const epochBlocksEta = epochBlocksChange?.eta ?? null;
   const epochBlocksEtaLabel = useMemo(() => {
     if (!epochBlocksEta) return null;
-    return `${new Intl.DateTimeFormat("en-GB", {
-      hour: "2-digit",
-      minute: "2-digit",
-      second: "2-digit",
-      hour12: false,
-      timeZone: "UTC",
-    }).format(new Date(epochBlocksEta * 1000))} UTC`;
+    return `${UTC_HMS_FORMATTER.format(new Date(epochBlocksEta * 1000))} UTC`;
   }, [epochBlocksEta]);
   const showBlockCountdown =
     isDemoRoundActive ||
@@ -356,6 +346,7 @@ export const Header = React.memo(function Header({
   }, [embeddedWalletAddress]);
   const isHubTab = !activeTab || activeTab === "hub";
   const isNonHubTab = Boolean(activeTab && activeTab !== "hub");
+  const activeJackpotInfo = isDemoRoundActive ? DEMO_JACKPOT_INFO : jackpotInfo;
 
   const statusVisualKind: StatusMedallionKind = isDemoRoundActive
     ? demoRound!.isRevealing
@@ -387,9 +378,9 @@ export const Header = React.memo(function Header({
         {isHubTab && <h1 className="sr-only">LORE Mining Hub</h1>}
         <div className="min-[900px]:col-span-8 flex flex-col gap-1.5 sm:gap-2 min-w-0">
           <div className={isNonHubTab ? "max-[899px]:hidden" : undefined}>
-            {(jackpotInfo ?? (isDemoRoundActive ? DEMO_JACKPOT_INFO : null)) ? (
+            {activeJackpotInfo ? (
               <HeaderJackpots
-                jackpotInfo={jackpotInfo ?? DEMO_JACKPOT_INFO}
+                jackpotInfo={activeJackpotInfo}
                 historyReady={hydrated}
                 initialNowMs={initialNowMs}
                 isPageVisible={isPageVisible}
@@ -657,7 +648,7 @@ const CrystalFuseTimerBar = React.memo(function CrystalFuseTimerBar({
 
   const [seamTop, seamBot] = interpolateTimerSeam(ratio);
   const clipPath = !isActive
-    ? `polygon(${TIMER_BAR_LEFT_EDGE[0]}% 0%, ${TIMER_BAR_LEFT_EDGE[0]}% 0%, ${TIMER_BAR_LEFT_EDGE[1]}% 100%, ${TIMER_BAR_LEFT_EDGE[1]}% 100%)`
+    ? `polygon(0% 0%, ${TIMER_BAR_LEFT_EDGE[0]}% 0%, ${TIMER_BAR_LEFT_EDGE[1]}% 100%, 0% 100%)`
     : ratio >= 1
       ? "polygon(0% 0%, 100% 0%, 100% 100%, 0% 100%)"
       : `polygon(0% 0%, ${seamTop}% 0%, ${seamBot}% 100%, 0% 100%)`;
@@ -693,7 +684,7 @@ const CrystalFuseTimerBar = React.memo(function CrystalFuseTimerBar({
       title={title}
     >
       <div
-        className={`relative aspect-[640/104] w-full max-w-[23.5rem] max-h-[2.55rem] select-none overflow-visible transition-[filter] duration-500 ${
+        className={`relative aspect-[640/104] w-full max-w-[23.5rem] max-h-[2.55rem] select-none overflow-visible ${
           isSealing
             ? "drop-shadow-[0_0_10px_rgba(251,191,36,0.52)]"
             : "drop-shadow-[0_4px_7px_rgba(0,0,0,0.82)]"
@@ -708,15 +699,10 @@ const CrystalFuseTimerBar = React.memo(function CrystalFuseTimerBar({
 
         {/* Pixel-identical hand-painted lit crystal fill clipped along the exact slanted frontier (drains cleanly to 0) */}
         <div
-          className={`pointer-events-none absolute inset-0 origin-left overflow-hidden ${
-            !reducedMotion ? "transition-[transform,opacity] duration-700 ease-linear" : ""
-          } ${isActive ? "opacity-100" : "opacity-0"}`}
-          style={{
-            clipPath: isActive
-              ? "polygon(0% 0%, 100% 0%, 100% 100%, 0% 100%)"
-              : clipPath,
-            transform: `scaleX(${isActive ? Math.max(0.03, ratio) : 0})`,
-          }}
+          className={`pointer-events-none absolute inset-0 overflow-hidden transition-opacity duration-300 ${
+            isActive ? "opacity-100" : "opacity-0"
+          }`}
+          style={{ clipPath }}
         >
           <RasterLayer src={activeSpriteSrc} fit="fill" />
         </div>
@@ -791,7 +777,22 @@ const CrystalFuseTimerBar = React.memo(function CrystalFuseTimerBar({
 type StatusMedallionKind = "mining" | "sealing" | "keeper";
 type StatusMedallionTone = "emerald" | "amber" | "danger" | "muted";
 
-function RoundStatusMedallion({
+const MEDALLION_PULSE_ANIMATE: Record<StatusMedallionKind, { scale: number[] }> = {
+  sealing: { scale: [1, 1.06, 1] },
+  mining: { scale: [1, 1.04, 1] },
+  keeper: { scale: [1, 1.03, 1] },
+};
+const MEDALLION_PULSE_TRANSITION = {
+  sealing: { duration: 1.5, repeat: Infinity, ease: "easeInOut" as const },
+  default: { duration: 2.3, repeat: Infinity, ease: "easeInOut" as const },
+};
+const MEDALLION_ORBIT_ANIMATE = { rotate: 360 } as const;
+const MEDALLION_ORBIT_TRANSITION = {
+  sealing: { duration: 3.2, repeat: Infinity, ease: "linear" as const },
+  default: { duration: 6.5, repeat: Infinity, ease: "linear" as const },
+};
+
+const RoundStatusMedallion = React.memo(function RoundStatusMedallion({
   kind,
   tone,
   animate,
@@ -802,10 +803,10 @@ function RoundStatusMedallion({
 }) {
   const spriteSrc =
     kind === "mining"
-      ? STATUS_MINING_SRC
+      ? UI_ASSETS.header.statusMining
       : kind === "sealing"
-        ? STATUS_SEALING_SRC
-        : STATUS_KEEPER_SRC;
+        ? UI_ASSETS.header.statusSealing
+        : UI_ASSETS.header.statusKeeper;
 
   const ringClass =
     tone === "danger"
@@ -848,28 +849,14 @@ function RoundStatusMedallion({
   return (
     <m.div
       aria-hidden="true"
-      animate={
-        kind === "sealing"
-          ? { scale: [1, 1.06, 1] }
-          : kind === "mining"
-            ? { scale: [1, 1.04, 1] }
-            : { scale: [1, 1.03, 1] }
-      }
-      transition={{
-        duration: kind === "sealing" ? 1.5 : 2.3,
-        repeat: Infinity,
-        ease: "easeInOut",
-      }}
+      animate={MEDALLION_PULSE_ANIMATE[kind]}
+      transition={kind === "sealing" ? MEDALLION_PULSE_TRANSITION.sealing : MEDALLION_PULSE_TRANSITION.default}
       className={`relative flex h-7 w-7 sm:h-7.5 sm:w-7.5 shrink-0 items-center justify-center rounded-full border ${ringClass}`}
     >
       <m.span
         aria-hidden="true"
-        animate={{ rotate: 360 }}
-        transition={{
-          duration: kind === "sealing" ? 3.2 : 6.5,
-          repeat: Infinity,
-          ease: "linear",
-        }}
+        animate={MEDALLION_ORBIT_ANIMATE}
+        transition={kind === "sealing" ? MEDALLION_ORBIT_TRANSITION.sealing : MEDALLION_ORBIT_TRANSITION.default}
         className={`pointer-events-none absolute -inset-0.5 rounded-full border border-transparent ${orbitAccentClass}`}
       />
       <RasterIcon
@@ -880,7 +867,7 @@ function RoundStatusMedallion({
       />
     </m.div>
   );
-}
+});
 
 function StatusMedallionVectorFallback({
   kind,

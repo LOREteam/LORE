@@ -14,23 +14,31 @@ import { WinsTicker } from "./WinsTicker";
 
 const TILE_INDICES = Array.from({ length: GRID_SIZE }, (_, i) => i);
 
-export const TILE_VEIN_VARIANTS = Array.from(
-  { length: 10 },
-  (_, idx) => `/assets/ui/tile-veins-${idx + 1}.webp`,
-);
+export const TILE_VEIN_VARIANTS = UI_ASSETS.tiles.veinVariants;
 
 const VEIN_VARIANT_SHADOWS: readonly string[] = [
-  "drop-shadow-[0_0_1.5px_rgba(245,197,94,0.92)] drop-shadow-[0_0_10px_rgba(45,212,191,0.34)] drop-shadow-[0_10px_14px_rgba(0,0,0,0.74)]",
-  "drop-shadow-[0_0_1.5px_rgba(56,217,228,0.88)] drop-shadow-[0_0_10px_rgba(217,162,67,0.32)] drop-shadow-[0_10px_14px_rgba(0,0,0,0.74)]",
-  "drop-shadow-[0_0_1.5px_rgba(240,190,86,0.90)] drop-shadow-[0_0_10px_rgba(45,212,191,0.32)] drop-shadow-[0_10px_14px_rgba(0,0,0,0.74)]",
-  "drop-shadow-[0_0_1.5px_rgba(45,212,191,0.88)] drop-shadow-[0_0_10px_rgba(217,162,67,0.30)] drop-shadow-[0_10px_14px_rgba(0,0,0,0.74)]",
-  "drop-shadow-[0_0_1.5px_rgba(245,197,94,0.92)] drop-shadow-[0_0_10px_rgba(45,212,191,0.34)] drop-shadow-[0_10px_14px_rgba(0,0,0,0.74)]",
-  "drop-shadow-[0_0_1.5px_rgba(56,217,228,0.88)] drop-shadow-[0_0_10px_rgba(217,162,67,0.32)] drop-shadow-[0_10px_14px_rgba(0,0,0,0.74)]",
-  "drop-shadow-[0_0_1.5px_rgba(236,184,82,0.90)] drop-shadow-[0_0_10px_rgba(45,212,191,0.32)] drop-shadow-[0_10px_14px_rgba(0,0,0,0.74)]",
-  "drop-shadow-[0_0_1.5px_rgba(56,217,228,0.88)] drop-shadow-[0_0_10px_rgba(217,162,67,0.32)] drop-shadow-[0_10px_14px_rgba(0,0,0,0.74)]",
-  "drop-shadow-[0_0_1.5px_rgba(245,197,94,0.90)] drop-shadow-[0_0_10px_rgba(45,212,191,0.34)] drop-shadow-[0_10px_14px_rgba(0,0,0,0.74)]",
-  "drop-shadow-[0_0_1.5px_rgba(45,212,191,0.88)] drop-shadow-[0_0_10px_rgba(217,162,67,0.32)] drop-shadow-[0_10px_14px_rgba(0,0,0,0.74)]",
+  "drop-shadow-[0_4px_10px_rgba(245,197,94,0.42)]",
+  "drop-shadow-[0_4px_10px_rgba(56,217,228,0.40)]",
+  "drop-shadow-[0_4px_10px_rgba(240,190,86,0.40)]",
+  "drop-shadow-[0_4px_10px_rgba(45,212,191,0.40)]",
+  "drop-shadow-[0_4px_10px_rgba(245,197,94,0.42)]",
+  "drop-shadow-[0_4px_10px_rgba(56,217,228,0.40)]",
+  "drop-shadow-[0_4px_10px_rgba(236,184,82,0.40)]",
+  "drop-shadow-[0_4px_10px_rgba(56,217,228,0.40)]",
+  "drop-shadow-[0_4px_10px_rgba(245,197,94,0.40)]",
+  "drop-shadow-[0_4px_10px_rgba(45,212,191,0.40)]",
 ];
+
+const TILE_MOTION_IDLE = { scale: 1, y: 0, rotate: 0 } as const;
+const TILE_MOTION_WINNER = { scale: 1.05, y: -3, rotate: 0 } as const;
+const TILE_WHILE_TAP = { scale: 0.96, y: 1 } as const;
+const TILE_DEFAULT_SPRING = { type: "spring" as const, stiffness: 420, damping: 24, mass: 0.78 };
+const TILE_VEIN_SPRINGS = Array.from({ length: 10 }, (_, idx) => ({
+  type: "spring" as const,
+  stiffness: 390 + (idx % 5) * 18,
+  damping: 21 + (idx % 4) * 1.5,
+  mass: 0.78,
+}));
 
 const VEIN_CORNER_TEXT_CONTRAST =
   "text-[#f4feff] [text-shadow:0_1px_2px_rgba(0,0,0,0.98),0_0_5px_rgba(6,10,14,0.96),0_0_10px_rgba(6,10,14,0.84)]";
@@ -464,7 +472,7 @@ function MiningGridView({
   }, [onTileClick]);
 
   return (
-    <div className="ore-board-shell relative mx-auto flex max-[639px]:aspect-[1/1.12] min-h-[23.5rem] flex-col overflow-visible sm:aspect-square sm:min-h-88 min-[900px]:aspect-auto min-[900px]:max-lg:h-[clamp(24rem,calc(100dvh-12.75rem),40rem)] lg:aspect-square lg:h-auto lg:w-full lg:my-auto lg:min-h-[19.5rem] lg:max-w-[calc(100dvh-12.75rem)] lg:max-h-[calc(100dvh-12.75rem)] w-full lg:pb-1">
+    <div className="ore-board-shell relative mx-auto flex max-[639px]:aspect-[1/1.12] min-h-[23.5rem] flex-col overflow-visible sm:aspect-square sm:min-h-88 min-[900px]:aspect-auto min-[900px]:max-lg:h-[clamp(24rem,calc(100dvh-12.75rem),40rem)] lg:aspect-auto lg:h-full lg:w-full lg:max-w-none lg:min-h-[19.5rem] lg:max-h-[calc(100dvh-12.75rem)] w-full lg:pb-1">
       {/* Carved warm walnut & bronze ticker plaque replacing the old black bar */}
       <div className="relative z-10 mb-1.5 flex min-h-12 sm:h-9 shrink-0 items-center justify-between gap-1.5 sm:gap-2 overflow-hidden rounded-full pl-4 sm:pl-9 pr-2 sm:pr-4 py-1 drop-shadow-[0_4px_8px_rgba(0,0,0,0.52)]">
         <RasterLayer src={UI_ASSETS.header.panelTicker} fit="fill" />
@@ -596,27 +604,27 @@ const TILE_VARIANT_ASSET: Record<TileVisualVariant, string> = {
 };
 
 // Restrained, single-axis thermal scale rendered cleanly on bare dark stone (zero rainbow clutter)
-const HEAT_TIER_STYLE: Record<TileHeatTier, { wash: string; barColor: string; barWidth: string }> = {
-  neutral: { wash: "", barColor: "", barWidth: "0%" },
+const HEAT_TIER_STYLE: Record<TileHeatTier, { wash: string; barColor: string; barScale: number }> = {
+  neutral: { wash: "", barColor: "", barScale: 0 },
   cold: {
     wash: "linear-gradient(180deg, rgba(56,189,248,0.14) 0%, rgba(14,116,144,0.22) 100%)",
     barColor: "#38bdf8",
-    barWidth: "24%",
+    barScale: 0.24,
   },
   cool: {
     wash: "linear-gradient(180deg, rgba(129,140,248,0.10) 0%, rgba(79,70,229,0.16) 100%)",
     barColor: "#818cf8",
-    barWidth: "48%",
+    barScale: 0.48,
   },
   warm: {
     wash: "linear-gradient(180deg, rgba(251,191,36,0.14) 0%, rgba(217,119,6,0.24) 100%)",
     barColor: "#f59e0b",
-    barWidth: "74%",
+    barScale: 0.74,
   },
   hot: {
     wash: "linear-gradient(180deg, rgba(249,115,22,0.22) 0%, rgba(194,65,12,0.34) 100%)",
     barColor: "#f97316",
-    barWidth: "96%",
+    barScale: 0.96,
   },
 };
 
@@ -741,7 +749,7 @@ const Tile = React.memo(function Tile({
   const showHeatmapOverlay = heatTier !== "neutral" && !isWinner && !isSelected && !hasMyBet;
 
   let elevationClass = "z-0";
-  let spriteShadowClass = "drop-shadow-[0_6px_8px_rgba(0,0,0,0.7)] group-hover:drop-shadow-[0_11px_15px_rgba(0,0,0,0.82)]";
+  let spriteShadowClass = "drop-shadow-[0_6px_8px_rgba(0,0,0,0.72)]";
   if (isWinner) {
     elevationClass = "z-30";
     spriteShadowClass = isMyWin
@@ -767,24 +775,22 @@ const Tile = React.memo(function Tile({
     : "";
   const disabledClass = !isSelectable ? "cursor-not-allowed" : "cursor-pointer";
 
-  const motionTarget = reducedMotion
-    ? undefined
-    : isWinner
-      ? { scale: 1.05, y: -3, rotate: 0 }
-      : isSelected && !hasMyBet
-        ? { scale: 1.035, y: -3, rotate: selectedTiltDeg }
-        : hasMyBet
-          ? { scale: veinScale, y: veinLiftY, rotate: veinRotateDeg }
-          : { scale: 1, y: 0, rotate: 0 };
+  const motionTarget = useMemo(() => {
+    if (reducedMotion) return undefined;
+    if (isWinner) return TILE_MOTION_WINNER;
+    if (isSelected && !hasMyBet) return { scale: 1.035, y: -3, rotate: selectedTiltDeg };
+    if (hasMyBet) return { scale: veinScale, y: veinLiftY, rotate: veinRotateDeg };
+    return TILE_MOTION_IDLE;
+  }, [reducedMotion, isWinner, isSelected, hasMyBet, selectedTiltDeg, veinScale, veinLiftY, veinRotateDeg]);
+
+  const whileHoverTarget = useMemo(() => {
+    if (reducedMotion || !isSelectable || isWinner) return undefined;
+    return { scale: 1.05, y: -4, rotate: isSelected && !hasMyBet ? selectedTiltDeg * 1.15 : hoverTiltDeg };
+  }, [reducedMotion, isSelectable, isWinner, isSelected, hasMyBet, selectedTiltDeg, hoverTiltDeg]);
 
   const springTransition = hasMyBet && !reducedMotion
-    ? {
-        type: "spring" as const,
-        stiffness: 390 + (veinIdx % 5) * 18,
-        damping: 21 + (veinIdx % 4) * 1.5,
-        mass: 0.78,
-      }
-    : { type: "spring" as const, stiffness: 420, damping: 24, mass: 0.78 };
+    ? (TILE_VEIN_SPRINGS[veinIdx] ?? TILE_DEFAULT_SPRING)
+    : TILE_DEFAULT_SPRING;
 
   return (
     <m.button
@@ -801,12 +807,8 @@ const Tile = React.memo(function Tile({
       aria-label={ariaLabel}
       aria-pressed={isSelected && !isWinner}
       animate={motionTarget}
-      whileHover={
-        !reducedMotion && isSelectable && !isWinner
-          ? { scale: 1.05, y: -4, rotate: isSelected && !hasMyBet ? selectedTiltDeg * 1.15 : hoverTiltDeg }
-          : undefined
-      }
-      whileTap={!reducedMotion && isSelectable ? { scale: 0.96, y: 1 } : undefined}
+      whileHover={whileHoverTarget}
+      whileTap={!reducedMotion && isSelectable ? TILE_WHILE_TAP : undefined}
       transition={springTransition}
       className={`ore-tile relative h-full w-full min-h-0 overflow-visible border-0 bg-transparent group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300/80 focus-visible:ring-offset-1 focus-visible:ring-offset-[#0d0c10] ${elevationClass} ${faded} ${disabledClass}`}
     >
@@ -858,9 +860,9 @@ const Tile = React.memo(function Tile({
           }}
         >
           <span
-            className="absolute bottom-0 left-0 h-[3px] rounded-r-full transition-[width] duration-200"
+            className="absolute bottom-0 left-0 h-[3px] w-full origin-left rounded-r-full transition-transform duration-200"
             style={{
-              width: HEAT_TIER_STYLE[heatTier].barWidth,
+              transform: `scaleX(${HEAT_TIER_STYLE[heatTier].barScale})`,
               backgroundColor: HEAT_TIER_STYLE[heatTier].barColor,
               boxShadow: `0 0 8px ${HEAT_TIER_STYLE[heatTier].barColor}`,
             }}
@@ -875,7 +877,7 @@ const Tile = React.memo(function Tile({
             : "inset-x-1.5 top-1.5 sm:inset-x-4 sm:top-3.5"
         }`}
       >
-        <span className={`lore-nums lore-stone-text flex min-w-0 items-center gap-0.5 text-[9.5px] font-semibold leading-none sm:text-xs ${
+        <span className={`lore-nums lore-stone-text flex min-w-0 items-center gap-0.5 text-[10.5px] font-semibold leading-none sm:text-xs ${
           isMyWin
             ? "text-amber-50 [text-shadow:0_1px_2px_rgba(0,0,0,0.98),0_0_6px_rgba(6,10,14,0.96)]"
             : isNeutralWinner
@@ -895,7 +897,7 @@ const Tile = React.memo(function Tile({
 
         {showUserBadge && (
           <span
-            className={`lore-nums lore-stone-text flex items-center gap-0.5 text-[9.5px] font-semibold leading-none sm:text-xs ${
+            className={`lore-nums lore-stone-text flex items-center gap-0.5 text-[10.5px] font-semibold leading-none sm:text-xs ${
               isMyWin
                 ? "text-amber-50 [text-shadow:0_1px_2px_rgba(0,0,0,0.98),0_0_6px_rgba(6,10,14,0.96)]"
                 : isNeutralWinner
@@ -959,7 +961,7 @@ const Tile = React.memo(function Tile({
         <div className="pointer-events-none absolute inset-x-1 bottom-2 z-10 flex justify-center sm:inset-x-1.5 sm:bottom-2.5">
           <span
             data-testid="tile-winner-badge"
-            className={`lore-display inline-flex max-w-full items-center justify-center truncate whitespace-nowrap rounded-md border px-2 py-0.5 text-[9.5px] font-bold uppercase leading-none tracking-[0.05em] shadow-[0_2px_8px_rgba(0,0,0,0.85)] sm:text-[10.5px] ${
+            className={`lore-display inline-flex max-w-full items-center justify-center truncate whitespace-nowrap rounded-md border px-2 py-0.5 text-[10.5px] font-bold uppercase leading-none tracking-[0.05em] shadow-[0_2px_8px_rgba(0,0,0,0.85)] sm:text-[11px] ${
               isMyWin
                 ? "border-emerald-300/80 bg-[#082419]/92 text-emerald-100"
                 : "border-amber-200/80 bg-[#1a1007]/92 text-amber-100"
@@ -972,7 +974,7 @@ const Tile = React.memo(function Tile({
         <div className="pointer-events-none absolute inset-x-1 bottom-2 z-10 flex justify-center sm:inset-x-1.5 sm:bottom-2.5">
           <span
             data-testid="tile-near-miss-badge"
-            className="lore-display inline-flex max-w-full items-center justify-center truncate whitespace-nowrap rounded-md border border-amber-300/45 bg-amber-950/75 px-1.5 py-0.5 text-[9.5px] font-semibold leading-none tracking-[0.02em] text-amber-100 sm:text-[10.5px]"
+            className="lore-display inline-flex max-w-full items-center justify-center truncate whitespace-nowrap rounded-md border border-amber-300/45 bg-amber-950/75 px-1.5 py-0.5 text-[10.5px] font-semibold leading-none tracking-[0.02em] text-amber-100 sm:text-[11px]"
           >
             Near-miss
           </span>

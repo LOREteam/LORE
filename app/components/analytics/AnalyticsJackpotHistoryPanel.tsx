@@ -5,6 +5,7 @@ import type { JackpotHistoryEntry } from "../../hooks/useJackpotHistory";
 import { getExplorerTxUrl } from "../../lib/explorerLinks";
 import { loadingQuotes } from "../../lib/loreTexts";
 import { LoreText } from "../LoreText";
+import { UI_ASSETS } from "../../../config/uiAssets";
 import { RasterIcon } from "../ui/RasterAsset";
 import { SubPanelHeader } from "../ui/SecondaryPageHeader";
 import { UiBadge } from "../ui/UiBadge";
@@ -161,7 +162,7 @@ export const AnalyticsJackpotHistoryPanel = React.memo(function AnalyticsJackpot
                       {entry.kind === "daily" ? (
                         <UiBadge tone="amber" size="xs" uppercase>
                           <RasterIcon
-                            src="/assets/ui/crest-forge.webp"
+                            src={UI_ASSETS.header.crestForge}
                             alt=""
                             className="h-3.5 w-3.5 shrink-0"
                           />
@@ -170,7 +171,7 @@ export const AnalyticsJackpotHistoryPanel = React.memo(function AnalyticsJackpot
                       ) : (
                         <UiBadge tone="fuchsia" size="xs" uppercase>
                           <RasterIcon
-                            src="/assets/ui/crest-moon.webp"
+                            src={UI_ASSETS.header.crestMoon}
                             alt=""
                             className="h-3.5 w-3.5 shrink-0"
                           />

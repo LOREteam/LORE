@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useRef, useState, useEffect } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 const STORAGE_KEY = "lore:sound-muted";
 const SOUND_SETTINGS_KEY = "lore:sound-settings";

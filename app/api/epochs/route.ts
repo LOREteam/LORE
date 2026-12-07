@@ -1,10 +1,9 @@
-import { NextResponse } from "next/server";
 import { formatUnits } from "viem";
 import { GAME_ABI as READ_ABI } from "../../../config/generated/lineaOreV11Abi";
 import { normalizeV11EpochTuple } from "../../lib/v11Adapters";
 import { DEFAULT_API_EPOCHS_RECONCILE_MAX } from "../../../config/publicConfig";
 import { parseOptionalPositiveIntegerEnv } from "../../../config/envParsing";
-import { applyNoStoreHeaders } from "../_lib/responseHeaders";
+import { applyNoStoreHeaders, jsonNoStore } from "../_lib/responseHeaders";
 import {
   beginRouteMetric,
   failRouteMetric,
@@ -69,10 +68,6 @@ const epochsRouteCache = createRouteCache<EpochPayload>(EPOCHS_ROUTE_CACHE_MAX_K
 let currentEpochCache: { value: number | null; expiresAt: number } | null = null;
 let currentEpochInflight: Promise<number | null> | null = null;
 let currentEpochBackgroundRefresh: Promise<void> | null = null;
-
-function jsonNoStore(payload: EpochPayload, status = 200) {
-  return applyNoStoreHeaders(NextResponse.json(payload, { status }));
-}
 
 function compactEpochRows(rows: Record<string, EpochRow | null>): Record<string, EpochRow> {
   return Object.fromEntries(

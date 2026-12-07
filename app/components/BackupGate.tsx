@@ -144,7 +144,7 @@ export function BackupGate({
   if (!isVisible) return null;
 
   const modalNode = (
-    <div className="fixed inset-0 z-[360] flex items-center justify-center p-4 bg-black/95 backdrop-blur-md animate-fade-in">
+    <div className="fixed inset-0 z-[360] flex items-center justify-center p-4 bg-black/95 animate-fade-in">
       <div
         ref={dialogRef}
         role="dialog"

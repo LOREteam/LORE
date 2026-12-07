@@ -6,20 +6,17 @@ const root = process.cwd();
 const readSource = (path: string) => readFileSync(join(root, path), "utf8");
 
 const confettiSource = readSource("app/components/Confetti.tsx");
-const crystalParticlesSource = readSource("app/components/CrystalParticles.tsx");
 const miningGridSource = readSource("app/components/MiningGrid.tsx");
 const sidebarSource = readSource("app/components/Sidebar.tsx");
 const dialogTrapSource = readSource("app/hooks/useDialogFocusTrap.ts");
 
-for (const source of [confettiSource, crystalParticlesSource]) {
-  assert.match(source, /useReducedMotion\(\)/);
-  assert.match(source, /motionReady/);
-  assert.match(source, /reducedMotion/);
-  assert.match(source, /document\.hidden/);
-  assert.match(source, /IntersectionObserver/);
-  assert.match(source, /visibilitychange/);
-  assert.match(source, /observer\?\.disconnect\(\)/);
-}
+assert.match(confettiSource, /useReducedMotion\(\)/);
+assert.match(confettiSource, /motionReady/);
+assert.match(confettiSource, /reducedMotion/);
+assert.match(confettiSource, /document\.hidden/);
+assert.match(confettiSource, /IntersectionObserver/);
+assert.match(confettiSource, /visibilitychange/);
+assert.match(confettiSource, /observer\?\.disconnect\(\)/);
 
 assert.match(confettiSource, /role="status"/);
 assert.match(confettiSource, /aria-live="polite"/);
@@ -44,7 +41,7 @@ assert.match(dialogTrapSource, /previousFocus\.focus\(\)/);
 
 console.log(JSON.stringify({
   status: "pass",
-  motionCanvases: 2,
+  motionCanvases: 1,
   canvasFallbackAnnouncement: true,
   mobileDialogSemantics: true,
   escapeTrapAndFocusReturn: true,

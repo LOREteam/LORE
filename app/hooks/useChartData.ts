@@ -13,7 +13,8 @@ const LOW_Y = Number((TOP_OFFSET + USABLE_HEIGHT * 0.86).toFixed(2));
 const HIGH_Y = Number((TOP_OFFSET + USABLE_HEIGHT * 0.14).toFixed(2));
 const Y_RANGE = LOW_Y - HIGH_Y;
 const INTERP_TAU_MS = 180;
-const INTERP_EPSILON = 0.0008;
+const INTERP_EPSILON = 0.002;
+const INTERP_FRAME_MIN_MS = 50;
 
 export const EMPTY_POOL_BASELINE_PATH = `M 0,${LOW_Y} C 33.33,${LOW_Y} 66.67,${formatCoord(LOW_Y - 0.28)} 100,${formatCoord(LOW_Y - 0.56)}`;
 
@@ -239,6 +240,7 @@ export function useChartData(
   isPageVisible = true,
   epochKey: string | number | bigint | null = null,
   roundProgress?: number | null,
+  reducedMotion?: boolean,
 ) {
   const normalizedEpochKey = epochKey == null ? "unknown" : String(epochKey);
   const [chartData, setChartData] = useState<number[]>(() => buildRoundHistory(realTotalStaked, roundProgress));
@@ -280,9 +282,12 @@ export function useChartData(
     [chartData, realTotalStaked, roundProgress],
   );
 
-  // Smoothly interpolate renderedData toward targetChartData at 60fps on change, then stop.
+  // Smoothly interpolate renderedData toward targetChartData at <=20fps on change, then stop.
   useEffect(() => {
-    if (typeof window === "undefined" || !isPageVisible) {
+    const isReducedMotion =
+      reducedMotion === true ||
+      (typeof document !== "undefined" && document.documentElement.dataset.motion === "reduced");
+    if (typeof window === "undefined" || !isPageVisible || isReducedMotion) {
       renderedDataRef.current = targetChartData;
       setRenderedData(targetChartData);
       return;
@@ -312,11 +317,17 @@ export function useChartData(
 
     let rafId = 0;
     let lastTime = performance.now();
+    let lastPaintTime = lastTime;
     const current = startValues.slice();
 
     const step = (now: number) => {
-      const dt = Math.min(64, Math.max(4, now - lastTime));
+      if (now - lastPaintTime < INTERP_FRAME_MIN_MS) {
+        rafId = window.requestAnimationFrame(step);
+        return;
+      }
+      const dt = Math.min(120, Math.max(4, now - lastTime));
       lastTime = now;
+      lastPaintTime = now;
       const alpha = 1 - Math.exp(-dt / INTERP_TAU_MS);
       let maxDelta = 0;
 
@@ -343,7 +354,7 @@ export function useChartData(
     return () => {
       if (rafId) window.cancelAnimationFrame(rafId);
     };
-  }, [targetChartData, isPageVisible]);
+  }, [targetChartData, isPageVisible, reducedMotion]);
 
   const linePath = useMemo(
     () => buildPoolChartLinePath(renderedData, roundProgress),

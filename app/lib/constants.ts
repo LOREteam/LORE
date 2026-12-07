@@ -47,7 +47,6 @@ export const GRID_SIZE = 25;
 export const MIN_BET_PER_TILE_LINEA = 1;
 export const MIN_BET_PER_TILE_WEI = 1_000_000_000_000_000_000n;
 export const CHART_HISTORY_LENGTH = 40;
-export const CHART_UPDATE_INTERVAL_MS = 400;
 export const REFETCH_DELAY_MS = 500;
 export const REWARD_SCAN_CHUNK_SIZE = BigInt(200);
 export const HISTORY_DEPTH = 120;

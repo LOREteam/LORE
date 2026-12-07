@@ -63,6 +63,7 @@ export interface HubDemoControls {
   timeLeft: number;
   isRevealing: boolean;
   lastResult: DemoRoundResult | null;
+  notice?: string | null;
   onRevealNow: () => void;
   onResetBalance: () => void;
   onExitDemo: () => void;
@@ -234,7 +235,11 @@ export const HubSidePanel = React.memo(function HubSidePanel({
   }, [autoMinePhase, chatOpen, isAutoMining, requestChatOpenChange]);
 
   const tabsWrapRef = React.useRef<HTMLDivElement | null>(null);
-  const [tabIndicator, setTabIndicator] = React.useState<{ left: number; width: number }>({ left: 0, width: 0 });
+  const [tabIndicator, setTabIndicator] = React.useState<{ left: number; width: number; wrapWidth: number }>({
+    left: 0,
+    width: 0,
+    wrapWidth: 0,
+  });
 
   const canRenderEmbeddedChatSlot = isDesktopRail;
   const isEmbeddedChatActive = chatOpen && canRenderEmbeddedChatSlot;
@@ -248,13 +253,28 @@ export const HubSidePanel = React.memo(function HubSidePanel({
   const batchPanelRef = React.useRef<HTMLDivElement | null>(null);
   const chatSlotRef = React.useRef<HTMLDivElement | null>(null);
   const prevTabRef = React.useRef<ConsoleTabId>(selectedConsoleTab);
-  const lastShellHeightRef = React.useRef<number>(0);
-  const isMorphingShellRef = React.useRef<boolean>(false);
   const activeAnimationsRef = React.useRef<Animation[]>([]);
   const latestChatStateRef = React.useRef({ chatOpen, isDesktopRail });
   latestChatStateRef.current = { chatOpen, isDesktopRail };
 
   const hasOngoingBatch = Boolean(vaultProps?.standingOrder);
+  const [visitedSecondaryModes, setVisitedSecondaryModes] = React.useState<{ auto: boolean; batch: boolean }>(() => ({
+    auto: isAutoMining,
+    batch: hasOngoingBatch,
+  }));
+  React.useEffect(() => {
+    const needAuto = activeMode === "auto" || isAutoMining;
+    const needBatch = activeMode === "batch" || hasOngoingBatch;
+    if (!needAuto && !needBatch) return;
+    setVisitedSecondaryModes((prev) => {
+      const nextAuto = prev.auto || needAuto;
+      const nextBatch = prev.batch || needBatch;
+      if (nextAuto === prev.auto && nextBatch === prev.batch) return prev;
+      return { auto: nextAuto, batch: nextBatch };
+    });
+  }, [activeMode, hasOngoingBatch, isAutoMining]);
+  const shouldMountAutoPanel = activeMode === "auto" || isAutoMining || visitedSecondaryModes.auto;
+  const shouldMountBatchPanel = activeMode === "batch" || hasOngoingBatch || visitedSecondaryModes.batch;
   React.useLayoutEffect(() => {
     const wrapEl = tabsWrapRef.current;
     if (!wrapEl) return;
@@ -263,8 +283,11 @@ export const HubSidePanel = React.memo(function HubSidePanel({
       if (!btn) return;
       const nextLeft = btn.offsetLeft;
       const nextWidth = btn.offsetWidth;
+      const nextWrapWidth = wrapEl.offsetWidth;
       setTabIndicator((prev) =>
-        prev.left === nextLeft && prev.width === nextWidth ? prev : { left: nextLeft, width: nextWidth },
+        prev.left === nextLeft && prev.width === nextWidth && prev.wrapWidth === nextWrapWidth
+          ? prev
+          : { left: nextLeft, width: nextWidth, wrapWidth: nextWrapWidth },
       );
     };
     measure();
@@ -277,21 +300,6 @@ export const HubSidePanel = React.memo(function HubSidePanel({
     return () => ro.disconnect();
   }, [selectedConsoleTab, isAutoMining, hasOngoingBatch]);
 
-  React.useEffect(() => {
-    const shellEl = consoleShellRef.current;
-    if (!shellEl) return;
-    const recordHeight = () => {
-      if (isMorphingShellRef.current) return;
-      const h = shellEl.getBoundingClientRect().height;
-      if (h > 0) lastShellHeightRef.current = h;
-    };
-    recordHeight();
-    if (typeof ResizeObserver === "undefined") return;
-    const ro = new ResizeObserver(recordHeight);
-    ro.observe(shellEl);
-    return () => ro.disconnect();
-  }, []);
-
   React.useLayoutEffect(() => {
     const prevTab = prevTabRef.current;
     if (prevTab === selectedConsoleTab) return;
@@ -301,7 +309,6 @@ export const HubSidePanel = React.memo(function HubSidePanel({
       anim.cancel();
     }
     activeAnimationsRef.current = [];
-    isMorphingShellRef.current = false;
 
     const panelEl =
       selectedConsoleTab === "manual"
@@ -360,7 +367,6 @@ export const HubSidePanel = React.memo(function HubSidePanel({
 
       const shellEl = consoleShellRef.current;
       if (shellEl && typeof shellEl.animate === "function") {
-        const nextHeight = shellEl.getBoundingClientRect().height;
         startedAnimations.push(
           shellEl.animate(
             [
@@ -370,7 +376,6 @@ export const HubSidePanel = React.memo(function HubSidePanel({
             { duration: 240, easing: "cubic-bezier(0.22, 1, 0.36, 1)" },
           ),
         );
-        if (nextHeight > 0) lastShellHeightRef.current = nextHeight;
       }
 
       const sheenBarEl = consoleSheenBarRef.current;
@@ -442,10 +447,6 @@ export const HubSidePanel = React.memo(function HubSidePanel({
 
   const handleConsoleTabChange = React.useCallback(
     (nextTab: "manual" | "auto" | "batch" | "chat") => {
-      if (consoleShellRef.current && !isMorphingShellRef.current) {
-        const h = consoleShellRef.current.getBoundingClientRect().height;
-        if (h > 0) lastShellHeightRef.current = h;
-      }
       if (nextTab === "chat") {
         requestChatOpenChange(true);
         return;
@@ -457,6 +458,10 @@ export const HubSidePanel = React.memo(function HubSidePanel({
     },
     [chatOpen, requestChatOpenChange],
   );
+
+  const handleClearSelectedTiles = React.useCallback(() => {
+    onQuickPickTiles?.([]);
+  }, [onQuickPickTiles]);
 
   const betPanelRef = React.useRef<HTMLDivElement | null>(null);
   const [betPanelInView, setBetPanelInView] = React.useState(false);
@@ -548,7 +553,7 @@ export const HubSidePanel = React.memo(function HubSidePanel({
                 fullWidth
                 value={selectedConsoleTab}
                 onChange={handleConsoleTabChange}
-                className="gap-1 border-0 bg-transparent p-0 [&_[role=tab]]:min-w-0 [&_[role=tab]]:flex-none [&_[role=tab]]:grow [&_[role=tab]]:whitespace-nowrap [&_[role=tab]]:rounded-t-lg [&_[role=tab]]:rounded-b-none [&_[role=tab]]:border-b-0 [&_[role=tab]]:px-1.5 xl:[&_[role=tab]]:px-2 [&_[role=tab]]:py-1.5 [&_[role=tab]]:text-[10.5px] min-[1100px]:[&_[role=tab]]:text-[11px] xl:[&_[role=tab]]:text-[11.5px] [&_[role=tab]]:transition-[background-color,color,box-shadow,transform] [&_[role=tab]]:duration-200 [&_[role=tab]]:active:scale-[0.98] max-[899px]:[&_[role=tab]]:min-h-11 [&_[role=tab][aria-selected=true]]:-translate-y-[1px] [&_[role=tab][aria-selected=true]]:border-[#565c68]/80 [&_[role=tab][aria-selected=true]]:bg-[#2a2e35] [&_[role=tab][aria-selected=true]]:text-[#f3ece1] [&_[role=tab][aria-selected=true]]:shadow-[inset_0_2px_0_rgba(245,158,11,0.75),0_-4px_12px_rgba(0,0,0,0.52)] [&_[role=tab][aria-selected=false]]:border-[#3a3e47]/75 [&_[role=tab][aria-selected=false]]:bg-[#181a1f]/95 [&_[role=tab][aria-selected=false]]:text-[#b0aca4] [&_[role=tab][aria-selected=false]:hover]:bg-[#22252c] [&_[role=tab][aria-selected=false]:hover]:text-[#f3ece1]"
+                className="gap-1 border-0 bg-transparent p-0 [&_[role=tab]]:min-w-0 [&_[role=tab]]:flex-none [&_[role=tab]]:grow [&_[role=tab]]:whitespace-nowrap [&_[role=tab]]:rounded-t-lg [&_[role=tab]]:rounded-b-none [&_[role=tab]]:border-b-0 [&_[role=tab]]:px-1.5 xl:[&_[role=tab]]:px-2 [&_[role=tab]]:py-1.5 [&_[role=tab]]:text-[11px] xl:[&_[role=tab]]:text-[11.5px] [&_[role=tab]]:transition-[background-color,color,transform] [&_[role=tab]]:duration-200 [&_[role=tab]]:active:scale-[0.98] max-[899px]:[&_[role=tab]]:min-h-11 [&_[role=tab][aria-selected=true]]:-translate-y-[1px] [&_[role=tab][aria-selected=true]]:border-[#565c68]/80 [&_[role=tab][aria-selected=true]]:bg-[#2a2e35] [&_[role=tab][aria-selected=true]]:text-[#f3ece1] [&_[role=tab][aria-selected=true]]:shadow-[inset_0_2px_0_rgba(245,158,11,0.75),0_-4px_12px_rgba(0,0,0,0.52)] [&_[role=tab][aria-selected=false]]:border-[#3a3e47]/75 [&_[role=tab][aria-selected=false]]:bg-[#181a1f]/95 [&_[role=tab][aria-selected=false]]:text-[#b0aca4] [&_[role=tab][aria-selected=false]:hover]:bg-[#22252c] [&_[role=tab][aria-selected=false]:hover]:text-[#f3ece1]"
                 items={[
                   { id: "manual", label: "Manual Bet" },
                   {
@@ -579,10 +584,10 @@ export const HubSidePanel = React.memo(function HubSidePanel({
                   style={{ width: tabIndicator.width > 0 ? "100%" : "25%" }}
                   initial={false}
                   animate={
-                    tabIndicator.width > 0 && tabsWrapRef.current && tabsWrapRef.current.offsetWidth > 0
+                    tabIndicator.width > 0 && tabIndicator.wrapWidth > 0
                       ? {
                           x: tabIndicator.left,
-                          scaleX: tabIndicator.width / tabsWrapRef.current.offsetWidth,
+                          scaleX: tabIndicator.width / tabIndicator.wrapWidth,
                         }
                       : { x: `${CONSOLE_TAB_ORDER[selectedConsoleTab] * 100}%`, scaleX: 1 }
                   }
@@ -652,7 +657,7 @@ export const HubSidePanel = React.memo(function HubSidePanel({
                     <button
                       type="button"
                       onClick={() => handleConsoleTabChange("auto")}
-                      className="inline-flex min-h-8 flex-1 items-center justify-between gap-2 rounded-lg border border-cyan-400/45 bg-cyan-500/12 px-2.5 py-1 text-[11px] font-bold text-cyan-100 transition-colors hover:bg-cyan-500/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-300"
+                      className="inline-flex min-h-10 min-[900px]:min-h-8 flex-1 items-center justify-between gap-2 rounded-lg border border-cyan-400/45 bg-cyan-500/12 px-2.5 py-1 text-[11px] font-bold text-cyan-100 transition-colors hover:bg-cyan-500/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-300"
                     >
                       <span className="flex items-center gap-1.5 truncate">
                         <span className="relative flex h-2 w-2 shrink-0">
@@ -661,7 +666,7 @@ export const HubSidePanel = React.memo(function HubSidePanel({
                         </span>
                         <span className="truncate">Auto Bot LIVE</span>
                       </span>
-                      <span className="lore-nums shrink-0 text-[10.5px] font-semibold text-cyan-200">
+                      <span className="lore-nums shrink-0 text-[11px] font-semibold text-cyan-200">
                         {autoMineProgress ?? "Running"}
                       </span>
                     </button>
@@ -671,7 +676,7 @@ export const HubSidePanel = React.memo(function HubSidePanel({
                       type="button"
                       onClick={() => handleConsoleTabChange("batch")}
                       className={cn(
-                        "inline-flex min-h-8 flex-1 items-center justify-between gap-2 rounded-lg border px-2.5 py-1 text-[11px] font-bold transition-colors focus-visible:outline-none focus-visible:ring-2",
+                        "inline-flex min-h-10 min-[900px]:min-h-8 flex-1 items-center justify-between gap-2 rounded-lg border px-2.5 py-1 text-[11px] font-bold transition-colors focus-visible:outline-none focus-visible:ring-2",
                         vaultProps?.isSoloStandingPaused
                           ? "border-amber-400/45 bg-amber-500/12 text-amber-100 hover:bg-amber-500/20 focus-visible:ring-amber-300"
                           : "border-emerald-400/45 bg-emerald-500/12 text-emerald-100 hover:bg-emerald-500/20 focus-visible:ring-emerald-300",
@@ -752,30 +757,32 @@ export const HubSidePanel = React.memo(function HubSidePanel({
                 hidden={isEmbeddedChatActive || activeMode !== "auto"}
                 className={!isEmbeddedChatActive && activeMode === "auto" ? "flex min-w-0 w-full flex-1 flex-col" : "hidden"}
               >
-                <AutoMinerPanel
-                  form={autoMinerForm}
-                  coldBootDefaults={coldBootDefaults}
-                  demoMode={isDemoMode}
-                  isAutoMining={isAutoMining}
-                  isPending={isPending}
-                  isRevealing={isRevealing}
-                  liveStateReady={liveStateReady}
-                  readOnlyReason={readOnlyReason}
-                  autoMinePhase={autoMinePhase}
-                  autoMineProgress={autoMineProgress}
-                  walletAuthenticated={walletAuthenticated}
-                  walletConnected={walletConnected}
-                  embeddedWalletSyncing={embeddedWalletSyncing}
-                  walletSetupCreating={walletSetupCreating}
-                  lowEthForGas={lowEthBalance}
-                  mobileActionDocked={!betPanelInView && !chatOpen && activeMode !== "batch" && (selectedTilesCount > 0 || isAutoMining || isPending)}
-                  hideHeaderTitle
-                  recentWins={recentWins}
-                  walletAddress={walletAddress}
-                  tileViewData={tileViewData}
-                  onToggle={handleAutoAction}
-                  onWalletSetup={handleWalletSetup}
-                />
+                {shouldMountAutoPanel && (
+                  <AutoMinerPanel
+                    form={autoMinerForm}
+                    coldBootDefaults={coldBootDefaults}
+                    demoMode={isDemoMode}
+                    isAutoMining={isAutoMining}
+                    isPending={isPending}
+                    isRevealing={isRevealing}
+                    liveStateReady={liveStateReady}
+                    readOnlyReason={readOnlyReason}
+                    autoMinePhase={autoMinePhase}
+                    autoMineProgress={autoMineProgress}
+                    walletAuthenticated={walletAuthenticated}
+                    walletConnected={walletConnected}
+                    embeddedWalletSyncing={embeddedWalletSyncing}
+                    walletSetupCreating={walletSetupCreating}
+                    lowEthForGas={lowEthBalance}
+                    mobileActionDocked={!betPanelInView && !chatOpen && activeMode !== "batch" && (selectedTilesCount > 0 || isAutoMining || isPending)}
+                    hideHeaderTitle
+                    recentWins={recentWins}
+                    walletAddress={walletAddress}
+                    tileViewData={tileViewData}
+                    onToggle={handleAutoAction}
+                    onWalletSetup={handleWalletSetup}
+                  />
+                )}
               </div>
 
               <div
@@ -786,22 +793,24 @@ export const HubSidePanel = React.memo(function HubSidePanel({
                 hidden={isEmbeddedChatActive || activeMode !== "batch"}
                 className={!isEmbeddedChatActive && activeMode === "batch" ? "flex min-w-0 w-full flex-1 flex-col" : "hidden"}
               >
-                <BatchOrderPanel
-                  selectedTiles={gridSelectedTiles}
-                  formattedBalance={formattedBalance}
-                  demoMode={isDemoMode}
-                  onQuickPickTiles={onQuickPickTiles}
-                  walletConnected={walletConnected}
-                  liveStateReady={liveStateReady}
-                  isPending={isPending}
-                  isAutoMining={isAutoMining}
-                  lowEthForGas={lowEthBalance}
-                  readOnlyReason={readOnlyReason}
-                  alreadyBetInCurrentRound={alreadyBetInCurrentRound}
-                  actualCurrentEpoch={actualCurrentEpoch}
-                  vaultProps={vaultProps}
-                  walletBalanceWei={tokenBalanceWei}
-                />
+                {shouldMountBatchPanel && (
+                  <BatchOrderPanel
+                    selectedTiles={gridSelectedTiles}
+                    formattedBalance={formattedBalance}
+                    demoMode={isDemoMode}
+                    onQuickPickTiles={onQuickPickTiles}
+                    walletConnected={walletConnected}
+                    liveStateReady={liveStateReady}
+                    isPending={isPending}
+                    isAutoMining={isAutoMining}
+                    lowEthForGas={lowEthBalance}
+                    readOnlyReason={readOnlyReason}
+                    alreadyBetInCurrentRound={alreadyBetInCurrentRound}
+                    actualCurrentEpoch={actualCurrentEpoch}
+                    vaultProps={vaultProps}
+                    walletBalanceWei={tokenBalanceWei}
+                  />
+                )}
               </div>
 
               {canRenderEmbeddedChatSlot && (
@@ -894,6 +903,16 @@ export const HubSidePanel = React.memo(function HubSidePanel({
               )}
             </div>
 
+            {demoControls.notice && (
+              <p
+                role="status"
+                aria-live="polite"
+                className="relative z-10 rounded-lg border border-amber-400/35 bg-amber-950/55 px-2.5 py-1.5 text-[11px] font-medium leading-snug text-amber-100"
+              >
+                {demoControls.notice}
+              </p>
+            )}
+
             <div className="relative z-10 grid grid-cols-2 gap-2 pt-0.5">
               <button
                 type="button"
@@ -955,7 +974,7 @@ export const HubSidePanel = React.memo(function HubSidePanel({
         unclaimedRewardCount={unclaimedRewardCount}
         unclaimedRewardAmountDisplay={unclaimedRewardAmountDisplay}
         alreadyBetInCurrentRound={alreadyBetInCurrentRound}
-        onClearTiles={onQuickPickTiles ? () => onQuickPickTiles([]) : undefined}
+        onClearTiles={handleClearSelectedTiles}
         readOnlyReason={readOnlyReason}
         selectedTilesCount={selectedTilesCount}
         walletAuthenticated={walletAuthenticated}

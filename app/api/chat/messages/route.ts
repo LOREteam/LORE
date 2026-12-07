@@ -2,9 +2,11 @@ import { NextRequest, NextResponse } from "next/server";
 import {
   getBetRowsByEpochs,
   getChatMessages,
+  getMetaJsonMap,
   getMetaNumber,
   getRecentEpochs,
   insertChatMessage,
+  patchMetaJsonMap,
   runChatTransaction,
   setMetaNumber,
 } from "../../../../server/storage";
@@ -14,7 +16,7 @@ import {
   evaluateBotEpochAnnouncements,
 } from "../../../lib/chatBotAnnouncements";
 import { clearChatSession, readChatSession } from "../../_lib/chatSession";
-import { applyNoStoreHeaders } from "../../_lib/responseHeaders";
+import { applyNoStoreHeaders, jsonNoStore } from "../../_lib/responseHeaders";
 import { createRouteCache } from "../../_lib/routeCache";
 import { startVersionedInflightBuild } from "../../_lib/versionedRouteCache";
 import {
@@ -40,15 +42,23 @@ const CHAT_MESSAGES_CACHE_MS = 1_000;
 const MAX_CHAT_CACHE_ENTRIES = 4;
 const ROUTE_METRIC_KEY = "api/chat/messages";
 
+const CHAT_BADGES_META_KEY = "chat:badges:v1";
+const VALID_BADGE_ID_RE = /^[a-z0-9_]{3,32}$/;
+
 type ChatMessagePayload = {
   text?: unknown;
   sender?: unknown;
   senderName?: unknown;
   senderAvatar?: unknown;
+  senderBadgeId?: unknown;
+};
+
+type ChatMessageWithBadge = ReturnType<typeof getChatMessages>[number] & {
+  senderBadgeId?: string | null;
 };
 
 type ChatMessagesPayload = {
-  messages: ReturnType<typeof getChatMessages>;
+  messages: ChatMessageWithBadge[];
   error?: string;
 };
 
@@ -78,10 +88,6 @@ function sortChatMessagesAsc<T extends { timestamp: number; id?: string }>(rows:
     if (a.timestamp !== b.timestamp) return a.timestamp - b.timestamp;
     return compareMessageIdAsc(a.id, b.id);
   });
-}
-
-function jsonNoStore(payload: ChatMessagesPayload, status = 200) {
-  return applyNoStoreHeaders(NextResponse.json(payload, { status }));
 }
 
 export async function POST(request: NextRequest) {
@@ -143,6 +149,8 @@ export async function POST(request: NextRequest) {
       return applyNoStoreHeaders(NextResponse.json({ error: "Sender name is too long" }, { status: 400 }), { varyCookie: true });
     }
     const senderAvatar = sanitizeChatAvatarValue(body.senderAvatar, MAX_AVATAR_LENGTH);
+    const rawBadgeId = typeof body.senderBadgeId === "string" ? body.senderBadgeId.trim() : "";
+    const senderBadgeId = VALID_BADGE_ID_RE.test(rawBadgeId) ? rawBadgeId : null;
 
     const message = insertChatMessage({
       sender,
@@ -151,11 +159,17 @@ export async function POST(request: NextRequest) {
       text,
       timestamp: Date.now(),
     });
+    if (senderBadgeId) {
+      patchMetaJsonMap(CHAT_BADGES_META_KEY, { [sender]: senderBadgeId });
+    }
+    const responseMessage: ChatMessageWithBadge = senderBadgeId
+      ? { ...message, senderBadgeId }
+      : message;
 
     invalidateCachedChatMessages(cacheKey);
 
     finishRouteMetric(metric, 200);
-    return applyNoStoreHeaders(NextResponse.json({ ok: true, message } satisfies ChatMessageWritePayload), { varyCookie: true });
+    return applyNoStoreHeaders(NextResponse.json({ ok: true, message: responseMessage } satisfies ChatMessageWritePayload), { varyCookie: true });
   } catch (error) {
     logRouteError(ROUTE_METRIC_KEY, error, { method: "POST" });
     invalidateCachedChatMessages(cacheKey);
@@ -165,8 +179,15 @@ export async function POST(request: NextRequest) {
 }
 
 const CHAT_BOT_ANNOUNCED_EPOCH_META_KEY = "chat:bot:last-announced-epoch:v1";
+const CHAT_BOT_SYNC_MIN_INTERVAL_MS = 10_000;
+let lastBotSyncCheckedAt = 0;
 
 function syncBotChatAnnouncements() {
+  const now = Date.now();
+  if (now - lastBotSyncCheckedAt < CHAT_BOT_SYNC_MIN_INTERVAL_MS) {
+    return;
+  }
+  lastBotSyncCheckedAt = now;
   try {
     const epochs = getRecentEpochs(30);
     const epochKeys = Object.keys(epochs)
@@ -259,7 +280,14 @@ export async function GET(request: NextRequest) {
             ttlMs: CHAT_MESSAGES_CACHE_MS,
             build: async () => {
               syncBotChatAnnouncements();
-              return { messages: sortChatMessagesAsc(getChatMessages()) };
+              const badgesMap = getMetaJsonMap(CHAT_BADGES_META_KEY);
+              const messages: ChatMessageWithBadge[] = sortChatMessagesAsc(getChatMessages()).map((msg) => {
+                const rawBadge = badgesMap[msg.sender.toLowerCase()];
+                return typeof rawBadge === "string" && VALID_BADGE_ID_RE.test(rawBadge)
+                  ? { ...msg, senderBadgeId: rawBadge }
+                  : msg;
+              });
+              return { messages };
             },
             toPayload: (result) => result,
           });

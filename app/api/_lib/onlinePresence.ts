@@ -91,9 +91,3 @@ export function setLiveStreamSubscriberCount(count: number): void {
   const state = getPresenceState();
   state.streamSubscribers = Math.max(0, Math.floor(count));
 }
-
-export function getOnlinePresenceCount(now = Date.now()): number {
-  const state = getPresenceState();
-  pruneExpiredClients(state, now);
-  return Math.max(1, state.clients.size, state.streamSubscribers);
-}

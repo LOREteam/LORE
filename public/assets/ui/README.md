@@ -9,8 +9,6 @@ Drop ready-made WebP artwork into this directory using the filenames configured 
 | `bg-lattice.webp` | Fullscreen background | `1920x1080` (16:9) | Cover backdrop behind entire app |
 | `crest-forge.webp` | Surge Jackpot emblem | `220x220` (1:1) | Transparent WebP |
 | `crest-moon.webp` | Grand Jackpot emblem | `220x220` (1:1) | Transparent WebP |
-| `crystal-on.webp` | Blocks Left active crystal | `120x220` | Transparent WebP, 10-slot row |
-| `crystal-off.webp` | Blocks Left inactive crystal | `120x220` | Transparent WebP, 10-slot row |
 | `tile-base.webp` | 5x5 grid neutral empty tile | `256x256` (1:1) | Default carved stone tile |
 | `tile-veins.webp` | 5x5 grid tile with player bet | `256x256` (1:1) | Stone tile with glowing mineral veins |
 | `tile-selected.webp` | 5x5 grid selected tile | `256x256` (1:1) | Highlighted player tile |
@@ -36,6 +34,4 @@ Drop ready-made WebP artwork into this directory using the filenames configured 
 - `banner-moon.webp` (`960x168`) — Sculpted Grand Jackpot banner with pointed ears
 - `panel-stone.webp` (`900x230`) — Chiseled slate stone HUD bar & Demo panel texture
 - `nav-stone-active.webp` (`480x104`) — Active glowing amethyst sidebar plaque with right crystal (falls back to `nav-stone.webp`)
-- `btn-claim.webp` (`440x120`) — Rewards claim button texture (falls back to `btn-stone.webp`)
 - `btn-chip.webp` (`220x74`) — 3D beveled cream-bone bet preset chip texture
-- `panel-chat.webp` (`560x680`) — Miner Chat stone panel texture

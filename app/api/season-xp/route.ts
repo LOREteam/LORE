@@ -1,12 +1,14 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getAddress } from "viem";
 import {
+  getChatProfiles,
   getMetaJson,
   getPublicReadModelRevision,
   getSeasonXpDataRevision,
   pruneSeasonData,
   setMetaJson,
 } from "../../../server/storage";
+import { sanitizePublicLeaderboardName } from "../_lib/publicReadModelPolicy";
 import { readAdminSession } from "../_lib/adminSession";
 import { readBoundedJsonBody } from "../_lib/boundedJsonBody";
 import { applyNoStoreHeaders } from "../_lib/responseHeaders";
@@ -108,11 +110,19 @@ export async function GET(request: NextRequest) {
     : [];
   const userClaim = userClaims[0] ?? null;
 
+  const leaderboardAddresses = [...new Set(board.leaderboard.map((row) => row.address.toLowerCase()))];
+  const chatProfiles = leaderboardAddresses.length > 0 ? getChatProfiles(leaderboardAddresses) : {};
+  const enrichedLeaderboard = board.leaderboard.map((row) => {
+    const profile = chatProfiles[row.address.toLowerCase()];
+    const safeName = profile ? sanitizePublicLeaderboardName(profile.name) : undefined;
+    return safeName ? { ...row, name: safeName } : row;
+  });
+
   const payload = {
     status: "ok",
     totalXp: board.totalXp,
     activeMiners: board.activeMiners,
-    leaderboard: board.leaderboard,
+    leaderboard: enrichedLeaderboard,
     userSummary: resolveCachedUserSummary(board, normalizedWallet),
     merkleEpoch: snapshot
       ? {

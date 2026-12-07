@@ -626,9 +626,11 @@ export const RewardsXpPanel = React.memo(function RewardsXpPanel({
                         <td className="lore-nums px-3 py-2.5 font-bold tabular-nums text-[#dfd4c3]">
                           #{entry.rank}
                         </td>
-                        <td className="lore-nums px-3 py-2.5 tabular-nums text-amber-200" title={addressLabel}>
+                        <td className="lore-nums px-3 py-2.5 tabular-nums text-amber-200" title={entry.address}>
                           <span className="inline-flex items-center gap-1.5">
-                            <span>{addressLabel}</span>
+                            <span className={entry.name ? "font-semibold text-[#f3ece1]" : undefined}>
+                              {entry.name || addressLabel}
+                            </span>
                             {isCurrentUser && (
                               <UiBadge tone="amber" size="xs">
                                 You

@@ -51,6 +51,10 @@ interface SidebarProps {
   onCreateWallet: () => Promise<void>;
   walletSetupError: string | null;
   onScan: () => void;
+  vaultBalanceWei?: bigint;
+  standingClaimableWei?: bigint;
+  isVaultBusy?: boolean;
+  onClaimAndWithdrawVault?: () => Promise<boolean | void> | void;
   /** Mobile drawer state */
   mobileOpen?: boolean;
   onMobileClose?: () => void;
@@ -93,6 +97,10 @@ export const Sidebar = React.memo(function Sidebar({
   onCreateWallet,
   walletSetupError,
   onScan,
+  vaultBalanceWei = 0n,
+  standingClaimableWei = 0n,
+  isVaultBusy = false,
+  onClaimAndWithdrawVault,
   mobileOpen = false,
   onMobileClose,
 }: SidebarProps) {
@@ -128,6 +136,14 @@ export const Sidebar = React.memo(function Sidebar({
     [totalClaimableWei],
   );
   const hasClaimableRewards = claimableCount > 0;
+  const effectiveVaultWei = rewardsWalletCta === "ready" ? vaultBalanceWei : 0n;
+  const effectiveStandingWei = rewardsWalletCta === "ready" ? standingClaimableWei : 0n;
+  const totalVaultAndStandingWei = effectiveVaultWei + effectiveStandingWei;
+  const hasVaultOrStandingFunds = totalVaultAndStandingWei > 0n;
+  const totalVaultFormatted = useMemo(
+    () => formatCompactNumberString(formatLineaWeiAmountDisplay(totalVaultAndStandingWei, 2)),
+    [totalVaultAndStandingWei],
+  );
 
   const claimAllLabel = isClaiming ? "Reward claim is already pending" : `Claim all ${unclaimedWins.length} rewards`;
   const claimAllTitle =
@@ -199,9 +215,9 @@ export const Sidebar = React.memo(function Sidebar({
           mobileOpen ? "flex translate-x-0" : "hidden lg:flex -translate-x-full lg:translate-x-0",
         )}
       >
-        <h2 id="lore-sidebar-title" className="sr-only">
+        <span id="lore-sidebar-title" className="sr-only">
           LORE navigation menu
-        </h2>
+        </span>
 
         <div className="relative flex min-h-0 flex-1 flex-col">
           {/* Wide carved dark-grey stone & recessed dark-walnut shield frame docked seamlessly beneath Kael's LORE crest */}
@@ -219,6 +235,7 @@ export const Sidebar = React.memo(function Sidebar({
               <RasterIcon
                 src={UI_ASSETS.sidebar.kaelHeader}
                 alt="LORE"
+                fetchPriority="high"
                 className="h-auto max-h-[8.2rem] w-[13.5rem] xl:max-h-[8.6rem] xl:w-[14.25rem] object-contain -mt-1"
                 fallback={
                   <div className="flex h-[6.5rem] w-full items-center justify-center rounded-xl border border-[#454a54]/50 bg-[#1b1d21]/90 px-4">
@@ -528,7 +545,7 @@ export const Sidebar = React.memo(function Sidebar({
                           onClick={onClaimAll}
                           disabled={isClaiming}
                           className={cn(
-                            "lore-pressable group relative flex w-full min-w-0 flex-col items-center overflow-hidden rounded-lg border bg-transparent px-2.5 py-1.5 text-center transition-all hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-65",
+                            "lore-pressable group relative flex w-full min-w-0 flex-col items-center overflow-hidden rounded-lg border bg-transparent px-2.5 py-1.5 text-center transition-[opacity,transform] hover:opacity-95 disabled:cursor-not-allowed disabled:opacity-65",
                             isClaiming
                               ? "border-[#454a54]/45"
                               : "border-amber-300/55 shadow-[0_0_12px_rgba(245,158,11,0.28)]",
@@ -589,13 +606,13 @@ export const Sidebar = React.memo(function Sidebar({
                           isScanning={isScanning}
                         />
                       </>
-                    ) : canConfirmEmptyRewards ? (
+                    ) : canConfirmEmptyRewards && !hasVaultOrStandingFunds ? (
                       <div data-testid="rewards-empty-state" className="py-0.5">
                         <span className="text-[11px] font-semibold leading-tight text-[#1e1610]">
                           No claimable rewards
                         </span>
                       </div>
-                    ) : (
+                    ) : !hasVaultOrStandingFunds ? (
                       <RewardScanStatus
                         status={rewardStatus}
                         onScan={onScan}
@@ -603,6 +620,33 @@ export const Sidebar = React.memo(function Sidebar({
                         isScanning={isScanning}
                         showRetry={showRewardRetry}
                       />
+                    ) : null}
+
+                    {rewardsWalletCta === "ready" && hasVaultOrStandingFunds && (
+                      <div
+                        data-testid="sidebar-vault-rewards"
+                        className="mt-1 space-y-1 border-t border-[#4b392a]/25 pt-1.5"
+                      >
+                        <div className="flex items-baseline justify-between gap-1 text-[11px] font-semibold text-[#2d2117]">
+                          <span>Vault{effectiveStandingWei > 0n ? " + Batch" : ""}</span>
+                          <span className="lore-nums font-bold text-[#1e1610]" title={`${totalVaultFormatted.full} LINEA`}>
+                            {totalVaultFormatted.compact} LINEA
+                          </span>
+                        </div>
+                        {onClaimAndWithdrawVault && (
+                          <button
+                            type="button"
+                            onClick={() => void onClaimAndWithdrawVault()}
+                            disabled={isVaultBusy || isClaiming}
+                            className={cn(
+                              "lore-pressable relative flex w-full items-center justify-center overflow-hidden rounded-md border border-emerald-700/45 bg-[#1b2e26] px-2 py-1 text-[11px] font-bold text-emerald-100 transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-60",
+                              uiTokens.focusRing,
+                            )}
+                          >
+                            {isVaultBusy ? "Settling..." : "Claim & Withdraw"}
+                          </button>
+                        )}
+                      </div>
                     )}
                   </div>
                 </m.div>

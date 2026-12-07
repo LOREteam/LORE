@@ -240,7 +240,6 @@
     "playwright-core": "^1.65.1",
     "postcss": "8.5.33",
     "solc": "0.8.36",
-    "solc-0.8.34": "npm:solc@0.8.34",
     "tailwindcss": "^4.3.5",
     "tsx": "^4.23.15",
     "typescript": "^5",

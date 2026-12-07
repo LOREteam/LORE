@@ -206,26 +206,37 @@ async function fetchOnChainJackpotAmount({
   if (candidateEpochs.length === 0) return null;
 
   const headBlock = await publicClient.getBlockNumber();
-  const rawFromBlock = headBlock > 5000n ? headBlock - 5000n : CONTRACT_DEPLOY_BLOCK;
-  const fromBlock = rawFromBlock > CONTRACT_DEPLOY_BLOCK ? rawFromBlock : CONTRACT_DEPLOY_BLOCK;
+  const windows = [43_200n, 5_000n] as const;
   let total: string | null = null;
 
   for (const candidateEpoch of candidateEpochs) {
     const epochArg = BigInt(candidateEpoch);
-    const logs = await publicClient.getLogs({
-      address: CONTRACT_ADDRESS,
-      event: JACKPOT_WON_EVENT,
-      args: { epoch: epochArg },
-      fromBlock,
-      toBlock: headBlock,
-    });
-    for (const log of logs) {
-      const isGrand = Boolean(log.args.isGrand);
-      if ((isGrand && isWeeklyJackpot) || (!isGrand && isDailyJackpot)) {
-        total = addJackpotAmountText(total, formatJackpotAmountWei(log.args.amount));
+    for (let wIdx = 0; wIdx < windows.length; wIdx += 1) {
+      const span = windows[wIdx];
+      const rawFromBlock = headBlock > span ? headBlock - span : CONTRACT_DEPLOY_BLOCK;
+      const fromBlock = rawFromBlock > CONTRACT_DEPLOY_BLOCK ? rawFromBlock : CONTRACT_DEPLOY_BLOCK;
+      try {
+        const logs = await publicClient.getLogs({
+          address: CONTRACT_ADDRESS,
+          event: JACKPOT_WON_EVENT,
+          args: { epoch: epochArg },
+          fromBlock,
+          toBlock: headBlock,
+        });
+        for (const log of logs) {
+          const isGrand = Boolean(log.args.isGrand);
+          if ((isGrand && isWeeklyJackpot) || (!isGrand && isDailyJackpot)) {
+            total = addJackpotAmountText(total, formatJackpotAmountWei(log.args.amount));
+          }
+        }
+        if (total) return total;
+        break;
+      } catch {
+        if (wIdx === windows.length - 1) {
+          throw new Error(`Failed to fetch JackpotWon logs for epoch ${candidateEpoch}`);
+        }
       }
     }
-    if (total) return total;
   }
 
   return total;
@@ -533,7 +544,7 @@ export const JackpotBanner = React.memo(function JackpotBanner({
         <div className="relative flex h-[min(42rem,calc(100dvh-2rem))] min-h-0 overflow-hidden">
           <div
             className="absolute inset-0 scale-[1.035] bg-cover bg-center"
-            style={{ backgroundImage: `url('${theme.ogArt}')` }}
+            style={{ backgroundImage: `url('${theme.bannerArt}')` }}
           />
           <div className="absolute inset-0 bg-[linear-gradient(180deg,rgba(0,0,0,0.70)_0%,rgba(0,0,0,0.28)_30%,rgba(0,0,0,0.30)_58%,rgba(0,0,0,0.88)_100%)]" />
           <div className="absolute inset-x-0 top-0 h-[26%] bg-[linear-gradient(180deg,rgba(0,0,0,0.72),transparent)]" />

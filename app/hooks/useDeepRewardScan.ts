@@ -797,5 +797,8 @@ export function useDeepRewardScan(
     waitReceipt,
   ]);
 
-  return { wins, scanning, claiming, progress, scan, stop, claimOne, claimAllDeep };
+  return useMemo(
+    () => ({ wins, scanning, claiming, progress, scan, stop, claimOne, claimAllDeep }),
+    [wins, scanning, claiming, progress, scan, stop, claimOne, claimAllDeep],
+  );
 }

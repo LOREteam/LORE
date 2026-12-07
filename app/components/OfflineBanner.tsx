@@ -23,7 +23,7 @@ export function OfflineBanner() {
 
   return (
     <div
-      className="fixed inset-x-0 top-0 z-[210] w-full border-b border-amber-400/50 bg-[#2a1d0f]/95 px-3 py-2 text-center text-xs font-bold uppercase tracking-wider text-amber-100 shadow-lg shadow-black/50 backdrop-blur-sm"
+      className="fixed inset-x-0 top-0 z-[210] w-full border-b border-amber-400/50 bg-[#2a1d0f]/98 px-3 py-2 text-center text-xs font-bold uppercase tracking-wider text-amber-100 shadow-lg shadow-black/50"
       role="status"
       aria-live="polite"
     >

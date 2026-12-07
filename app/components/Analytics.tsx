@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useEffect, useMemo, useRef, useState } from "react";
+import dynamic from "next/dynamic";
 import type { DepositEntry, DepositReadState } from "../hooks/useDepositHistory";
 import type { JackpotHistoryEntry } from "../hooks/useJackpotHistory";
 import type { WalletTransfersSummary } from "../hooks/useWalletTransfers";
@@ -10,11 +11,35 @@ import { SecondaryPageHeader } from "./ui/SecondaryPageHeader";
 import { UiButton } from "./ui/UiButton";
 import { UiPanel } from "./ui/UiPanel";
 import { UiTabs, type UiTabItem } from "./ui/UiTabs";
-import { AnalyticsAchievementsPanel } from "./analytics/AnalyticsAchievementsPanel";
 import { AnalyticsDepositsPanel } from "./analytics/AnalyticsDepositsPanel";
-import { AnalyticsJackpotHistoryPanel } from "./analytics/AnalyticsJackpotHistoryPanel";
-import { AnalyticsBlockchainHistoryPanel } from "./analytics/AnalyticsBlockchainHistoryPanel";
-import { AnalyticsActivityPanel } from "./analytics/AnalyticsActivityPanel";
+
+const AnalyticsPanelFallback = () => (
+  <div
+    role="status"
+    aria-live="polite"
+    aria-busy="true"
+    className="animate-pulse rounded-2xl border border-[#8c6b4d]/30 bg-[#18141d]/80 p-6 text-sm font-semibold text-[#cbbda9]"
+  >
+    Loading panel...
+  </div>
+);
+
+const AnalyticsAchievementsPanel = dynamic(
+  () => import("./analytics/AnalyticsAchievementsPanel").then((mod) => mod.AnalyticsAchievementsPanel),
+  { loading: AnalyticsPanelFallback },
+);
+const AnalyticsJackpotHistoryPanel = dynamic(
+  () => import("./analytics/AnalyticsJackpotHistoryPanel").then((mod) => mod.AnalyticsJackpotHistoryPanel),
+  { loading: AnalyticsPanelFallback },
+);
+const AnalyticsBlockchainHistoryPanel = dynamic(
+  () => import("./analytics/AnalyticsBlockchainHistoryPanel").then((mod) => mod.AnalyticsBlockchainHistoryPanel),
+  { loading: AnalyticsPanelFallback },
+);
+const AnalyticsActivityPanel = dynamic(
+  () => import("./analytics/AnalyticsActivityPanel").then((mod) => mod.AnalyticsActivityPanel),
+  { loading: AnalyticsPanelFallback },
+);
 
 type AnalyticsSubTab = "deposits" | "achievements" | "jackpots" | "activity" | "history";
 
@@ -146,6 +171,7 @@ export const Analytics = React.memo(function Analytics({
     historyViewData,
     deposits: enrichedDeposits,
     totalDeposited,
+    serverFirstBetWon: depositReadState.firstBetWon === true,
   });
 
   const kpiSummary = useMemo(() => {

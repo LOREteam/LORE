@@ -145,15 +145,20 @@ function startManaged(name) {
         );
         return;
       }
+      const cooldownStep = Math.min(meta.consecutiveFastCrashes - MAX_FAST_CRASHES, 2);
+      const cooldownMs = Math.min(300_000, 60_000 * Math.pow(2, cooldownStep));
       console.error(
-        `[bot-supervisor] ${name} crashed ${MAX_FAST_CRASHES} times within ${MIN_UPTIME_MS / 1000}s each. Stopping supervisor.`,
+        `[bot-supervisor] ${name} crashed ${meta.consecutiveFastCrashes} times rapidly (uptime < ${MIN_UPTIME_MS / 1000}s). Entering ${Math.round(cooldownMs / 1000)}s cooldown backoff instead of halting supervisor.`,
       );
       void sendAlert(
-        `${name} crashed ${MAX_FAST_CRASHES} times in a row (uptime < ${Math.round(MIN_UPTIME_MS / 1000)}s). Supervisor stopped.`,
-        `supervisor-fatal-${name}`,
-        60000,
+        `${name} hit ${meta.consecutiveFastCrashes} rapid crashes; retrying after ${Math.round(cooldownMs / 1000)}s cooldown.`,
+        `supervisor-cooldown-${name}`,
+        120000,
       );
-      process.exit(1);
+      setTimeout(() => {
+        if (!stopping) startManaged(name);
+      }, cooldownMs);
+      return;
     }
 
     const ms = nextDelayMs(name);

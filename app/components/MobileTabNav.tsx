@@ -105,7 +105,7 @@ export function MobileTabNav({ activeTab, onTabChange }: MobileTabNavProps) {
       <div className="mobile-hud-nav fixed left-1.5 right-[3.85rem] z-[180] sm:left-4 sm:right-[4.5rem]">
         <nav
           aria-label="Primary sections"
-          className="hud-dock grid w-full grid-cols-6 gap-0.5 rounded-2xl border border-[#8c6b4d]/38 bg-[#120e17]/98 p-1 shadow-[0_-8px_24px_rgba(0,0,0,0.65)] backdrop-blur-md"
+          className="hud-dock grid w-full grid-cols-6 gap-0.5 rounded-2xl border border-[#8c6b4d]/38 bg-[#120e17]/98 p-1 shadow-[0_-8px_24px_rgba(0,0,0,0.65)]"
           style={{
             backgroundColor: "rgba(18, 14, 23, 0.98)",
             borderColor: "rgba(140, 107, 77, 0.38)",

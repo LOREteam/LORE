@@ -21,6 +21,7 @@ interface UseAnalyticsRuntimeOptions {
   historyViewData: AnalyticsHistoryRow[];
   deposits: DepositEntry[] | null;
   totalDeposited: number;
+  serverFirstBetWon?: boolean;
 }
 
 export function useAnalyticsRuntime({
@@ -28,6 +29,7 @@ export function useAnalyticsRuntime({
   historyViewData,
   deposits,
   totalDeposited,
+  serverFirstBetWon = false,
 }: UseAnalyticsRuntimeOptions) {
   const { visibleCount, visibleDeposits, hasMore, showMore } = useAnalyticsDepositWindow(deposits);
   const { newHistoryIds, newDepositIds } = useAnalyticsRowHighlights(historyViewData, deposits);
@@ -35,6 +37,7 @@ export function useAnalyticsRuntime({
     walletAddress,
     deposits,
     totalDeposited,
+    serverFirstBetWon,
     definitions: achievementDefs,
     rarityById: achievementRarity,
     defaultRarity: "common",

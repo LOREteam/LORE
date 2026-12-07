@@ -210,7 +210,7 @@ export const AnalyticsAchievementsPanel = React.memo(function AnalyticsAchieveme
                   <RasterIcon
                     src={achievement.resolvedIconSrc}
                     alt=""
-                    className={`h-10 w-10 transition-all duration-200 ${
+                    className={`h-10 w-10 transition-opacity duration-200 ${
                       achievement.unlocked
                         ? "drop-shadow-[0_2px_6px_rgba(0,0,0,0.65)]"
                         : "grayscale opacity-55 contrast-95"

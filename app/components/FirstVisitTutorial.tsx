@@ -177,7 +177,7 @@ export function FirstVisitTutorial({
   const modalNode = (
     <div className="fixed inset-0 z-[260] flex items-end justify-center px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-[max(0.75rem,env(safe-area-inset-top))] md:items-center md:p-6">
       <div
-        className="absolute inset-0 bg-[#09070d]/78 backdrop-blur-sm"
+        className="absolute inset-0 bg-[#09070d]/84"
         onClick={dismiss}
         aria-hidden="true"
       />

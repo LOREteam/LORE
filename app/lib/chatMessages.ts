@@ -6,6 +6,7 @@ export interface ChatMessage {
   sender: string;
   senderName: string | null;
   senderAvatar: string | null;
+  senderBadgeId?: string | null;
   timestamp: number;
 }
 
@@ -29,12 +30,14 @@ export function normalizeChatMessages(value: unknown): ChatMessage[] {
       .map((item) => {
         const v = (item ?? {}) as Record<string, unknown>;
         const timestamp = typeof v.timestamp === "number" ? v.timestamp : Number(v.timestamp ?? 0);
+        const senderBadgeId = typeof v.senderBadgeId === "string" && v.senderBadgeId.trim() ? v.senderBadgeId.trim() : null;
         return {
           id: typeof v.id === "string" ? v.id : "",
           text: typeof v.text === "string" ? v.text : "",
           sender: typeof v.sender === "string" ? v.sender : "",
           senderName: typeof v.senderName === "string" ? v.senderName : null,
           senderAvatar: normalizeChatMessageAvatar(v.senderAvatar),
+          ...(senderBadgeId ? { senderBadgeId } : {}),
           timestamp: Number.isFinite(timestamp) ? timestamp : Number.NaN,
         } satisfies ChatMessage;
       })

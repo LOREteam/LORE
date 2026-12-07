@@ -1,6 +1,6 @@
 import { lstatSync, mkdirSync, realpathSync } from "node:fs";
 import { dirname, isAbsolute, relative, resolve } from "node:path";
-import { DatabaseSync } from "node:sqlite";
+import { DatabaseSync, type StatementSync } from "node:sqlite";
 import { threadId } from "node:worker_threads";
 import { assertProductionRuntimeConfig } from "../config/productionRuntime";
 
@@ -70,6 +70,9 @@ const shutdownGlobal = globalThis as typeof globalThis & {
   __loreSqliteDbByPath?: Map<string, DatabaseSync>;
 };
 
+const MAX_PREPARED_STATEMENT_CACHE_ENTRIES = 512;
+const preparedStatementCacheByDb = new WeakMap<DatabaseSync, Map<string, StatementSync>>();
+
 function getOrCreateDatabaseConnection(targetPath: string): DatabaseSync {
   const normalizedKey = process.platform === "win32" ? targetPath.toLowerCase() : targetPath;
   const registry =
@@ -84,6 +87,8 @@ function getOrCreateDatabaseConnection(targetPath: string): DatabaseSync {
   const rawClose = typeof closable.close === "function" ? closable.close.bind(instance) : null;
   if (rawClose) {
     closable.close = () => {
+      preparedStatementCacheByDb.get(instance)?.clear();
+      preparedStatementCacheByDb.delete(instance);
       registry.delete(normalizedKey);
       rawClose();
     };
@@ -93,6 +98,30 @@ function getOrCreateDatabaseConnection(targetPath: string): DatabaseSync {
 }
 
 export const db = getOrCreateDatabaseConnection(dbPath);
+
+/**
+ * Returns a cached prepared statement for `sql` scoped to the active `db` handle.
+ */
+export function prepareCached(sql: string): StatementSync {
+  let cache = preparedStatementCacheByDb.get(db);
+  if (!cache) {
+    cache = new Map<string, StatementSync>();
+    preparedStatementCacheByDb.set(db, cache);
+  }
+  const existing = cache.get(sql);
+  if (existing) {
+    return existing;
+  }
+  const stmt = db.prepare(sql);
+  if (cache.size >= MAX_PREPARED_STATEMENT_CACHE_ENTRIES) {
+    const oldestSql = cache.keys().next().value;
+    if (oldestSql !== undefined) {
+      cache.delete(oldestSql);
+    }
+  }
+  cache.set(sql, stmt);
+  return stmt;
+}
 
 export function isDbShuttingDown() {
   return dbShuttingDown;
@@ -371,6 +400,8 @@ function bootstrapSchema() {
       ON scoped_standing_orders(scope, user, start_epoch, end_epoch);
     CREATE INDEX IF NOT EXISTS idx_scoped_standing_orders_scope_range
       ON scoped_standing_orders(scope, start_epoch, end_epoch);
+    CREATE INDEX IF NOT EXISTS idx_scoped_standing_orders_scope_block
+      ON scoped_standing_orders(scope, block_number DESC, log_index DESC);
 
     CREATE TABLE IF NOT EXISTS protocol_fee_flushes (
       id TEXT PRIMARY KEY,
@@ -697,6 +728,22 @@ function bootstrapSchema() {
     );
     CREATE INDEX IF NOT EXISTS idx_scoped_indexer_events_scope_category_block
       ON scoped_indexer_events(scope, category, block_number DESC, id DESC);
+    CREATE INDEX IF NOT EXISTS idx_scoped_indexer_events_scope_block
+      ON scoped_indexer_events(scope, block_number DESC, id DESC);
+    CREATE INDEX IF NOT EXISTS idx_scoped_indexer_events_scope_cat_user
+      ON scoped_indexer_events(scope, category, lower(json_extract(payload_json, '$.user')), block_number DESC, id DESC)
+      WHERE json_valid(payload_json);
+
+    CREATE INDEX IF NOT EXISTS idx_scoped_jackpots_scope_kind_epoch
+      ON scoped_jackpots(scope, kind, epoch DESC, block_number DESC);
+    CREATE INDEX IF NOT EXISTS idx_scoped_standing_orders_scope_end
+      ON scoped_standing_orders(scope, end_epoch, cancelled_from_epoch);
+    CREATE INDEX IF NOT EXISTS idx_scoped_standing_orders_scope_settled
+      ON scoped_standing_orders(scope, settled_block_number);
+    CREATE INDEX IF NOT EXISTS idx_scoped_standing_orders_scope_cancelled
+      ON scoped_standing_orders(scope, cancelled_block_number);
+    CREATE INDEX IF NOT EXISTS idx_scoped_bets_scope_user_epoch_id
+      ON scoped_bets(scope, user, epoch DESC, block_number DESC, id DESC);
 
     CREATE TABLE IF NOT EXISTS scoped_indexer_block_checkpoints (
       scope TEXT NOT NULL,

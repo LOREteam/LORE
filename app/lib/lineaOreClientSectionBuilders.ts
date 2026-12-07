@@ -138,6 +138,10 @@ type BuildSidebarPropsOptions = {
   createEmbeddedWallet: SidebarProps["onCreateWallet"];
   walletSetupError: SidebarProps["walletSetupError"];
   scanRewards: SidebarProps["onScan"];
+  vaultBalanceWei?: SidebarProps["vaultBalanceWei"];
+  standingClaimableWei?: SidebarProps["standingClaimableWei"];
+  isVaultBusy?: SidebarProps["isVaultBusy"];
+  onClaimAndWithdrawVault?: SidebarProps["onClaimAndWithdrawVault"];
 };
 
 export function buildSidebarProps({
@@ -159,6 +163,10 @@ export function buildSidebarProps({
   createEmbeddedWallet,
   walletSetupError,
   scanRewards,
+  vaultBalanceWei,
+  standingClaimableWei,
+  isVaultBusy,
+  onClaimAndWithdrawVault,
 }: BuildSidebarPropsOptions): SidebarProps {
   return stabilizeSidebarProps({
     activeTab,
@@ -179,6 +187,10 @@ export function buildSidebarProps({
     onCreateWallet: createEmbeddedWallet,
     walletSetupError,
     onScan: scanRewards,
+    vaultBalanceWei,
+    standingClaimableWei,
+    isVaultBusy,
+    onClaimAndWithdrawVault,
   });
 }
 

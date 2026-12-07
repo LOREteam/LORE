@@ -262,8 +262,10 @@ export const HubContent = React.memo(function HubContent({
 
   const handlePlaceDemoBetWithSound = React.useCallback(
     async (betAmountStr: string) => {
-      await demo.placeDemoBet(betAmountStr);
-      playDemoSound("bet");
+      const placed = await demo.placeDemoBet(betAmountStr);
+      if (placed) {
+        playDemoSound("bet");
+      }
     },
     [demo, playDemoSound],
   );
@@ -491,6 +493,39 @@ export const HubContent = React.memo(function HubContent({
     return sumWei > 0n ? formatLineaWeiAmountDisplay(sumWei) : null;
   }, [isDemoActive, unclaimedWins]);
 
+  const setDemoEnabled = demo.setDemoEnabled;
+  const handleExitDemo = React.useCallback(() => {
+    setDemoEnabled(false);
+  }, [setDemoEnabled]);
+  const demoControls = React.useMemo(
+    () =>
+      isDemoActive
+        ? {
+            balance: demo.demoState.balance,
+            round: demo.demoState.round,
+            timeLeft: demo.timeLeft,
+            isRevealing: demo.isRevealing,
+            lastResult: demo.lastResult,
+            notice: demo.demoNotice,
+            onRevealNow: demo.triggerReveal,
+            onResetBalance: demo.resetDemoBalance,
+            onExitDemo: handleExitDemo,
+          }
+        : null,
+    [
+      isDemoActive,
+      demo.demoState.balance,
+      demo.demoState.round,
+      demo.timeLeft,
+      demo.isRevealing,
+      demo.lastResult,
+      demo.demoNotice,
+      demo.triggerReveal,
+      demo.resetDemoBalance,
+      handleExitDemo,
+    ],
+  );
+
   return (
     <>
       <section
@@ -551,6 +586,15 @@ export const HubContent = React.memo(function HubContent({
             onScan={onScan}
             onClaim={onClaim}
             onClaimAll={onClaimAll}
+            vaultBalanceWei={isDemoActive ? 0n : vaultProps?.vaultBalanceWei ?? 0n}
+            standingClaimableWei={
+              isDemoActive
+                ? 0n
+                : (vaultProps?.totalClaimable?.standingWin ?? 0n) +
+                  (vaultProps?.totalClaimable?.standingNearMiss ?? 0n)
+            }
+            isVaultBusy={isDemoActive ? false : vaultProps?.isBusy ?? false}
+            onClaimAndWithdrawVault={isDemoActive ? undefined : vaultProps?.onClaimAndWithdrawAll}
             recentWins={isDemoActive ? demo.recentWins : recentWins}
             demoMode={isDemoActive}
             onToggleDemo={handleToggleDemoMode}
@@ -598,20 +642,7 @@ export const HubContent = React.memo(function HubContent({
             vaultProps={isDemoActive ? null : vaultProps}
             actualCurrentEpoch={actualCurrentEpoch}
             tokenBalanceWei={isDemoActive ? null : tokenBalanceWei}
-            demoControls={
-              isDemoActive
-                ? {
-                    balance: demo.demoState.balance,
-                    round: demo.demoState.round,
-                    timeLeft: demo.timeLeft,
-                    isRevealing: demo.isRevealing,
-                    lastResult: demo.lastResult,
-                    onRevealNow: demo.triggerReveal,
-                    onResetBalance: demo.resetDemoBalance,
-                    onExitDemo: () => demo.setDemoEnabled(false),
-                  }
-                : null
-            }
+            demoControls={demoControls}
           />
         </div>
       </section>

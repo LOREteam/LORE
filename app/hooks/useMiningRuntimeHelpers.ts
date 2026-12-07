@@ -263,7 +263,10 @@ export function useMiningRuntimeHelpers({
               } as FeeEstimate,
             };
           }
-          return getBufferedMiningGasLimit(lineaEst.gasLimit, minGas, bufferExtra);
+          // Trust accurate Linea node simulations with a sane 95k EVM floor instead of
+          // clamping up to the conservative V10-era fallback floor.
+          const simulationFloor = minGas < 95_000n ? minGas : 95_000n;
+          return getBufferedMiningGasLimit(lineaEst.gasLimit, simulationFloor, bufferExtra);
         }
       }
 

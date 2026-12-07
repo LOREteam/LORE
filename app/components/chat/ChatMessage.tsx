@@ -14,6 +14,7 @@ import {
   getAchievementIconSrc,
   rarityTextColor,
   readWalletChatBadge,
+  resolveAchievementBadgeById,
 } from "../analytics/analyticsAchievements";
 import { RasterIcon } from "../ui/RasterAsset";
 import { uiTokens } from "../ui/tokens";
@@ -36,7 +37,9 @@ export const ChatMessageRow = memo(function ChatMessageRow({ message, isOwn }: P
   const isBot = isBotSender(message.sender);
   const name = isBot ? "LORE Bot" : message.senderName || shortenAddr(message.sender);
   const ts = typeof message.timestamp === "number" ? formatTimestamp(message.timestamp) : "";
-  const chatBadge = isBot ? null : readWalletChatBadge(message.sender);
+  const chatBadge = isBot
+    ? null
+    : (resolveAchievementBadgeById(message.senderBadgeId) ?? readWalletChatBadge(message.sender));
   const copyTiles = parseCopyBetTiles(message.text);
   const displayText = copyTiles.length > 0 ? stripCopyBetTag(message.text) : message.text;
 

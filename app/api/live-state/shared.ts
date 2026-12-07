@@ -109,10 +109,6 @@ let lastLiveStateSnapshotSignature: string | null = null;
 let liveStateSnapshotCache: CachedLiveStateSnapshot | null = null;
 let liveStateTileUserScan: LiveStateTileUserScan | null = null;
 
-function isTooManyResultsError(err: unknown): boolean {
-  return isRpcLogRangeLimitError(err);
-}
-
 function hasAnyPositivePool(tileData: LiveStateTileTuple | null) {
   return Boolean(tileData?.[0]?.some((value) => value > 0n));
 }
@@ -230,7 +226,7 @@ async function scanEpochTileUserCountsFromChain(
           chunkSize * 2n > maxChunkSize ? maxChunkSize : chunkSize * 2n;
       }
     } catch (err) {
-      if (!isTooManyResultsError(err)) {
+      if (!isRpcLogRangeLimitError(err)) {
         throw err;
       }
       const reduced = resolveReducedRpcLogChunk({
@@ -422,9 +418,24 @@ function getLiveStateSnapshotSignature(payload: LiveStatePayload | null) {
 const LIVE_STATE_SNAPSHOT_PERSIST_HEARTBEAT_MS = 60_000;
 
 export function saveLiveStateSnapshot(payload: LiveStatePayload, source: "indexed") {
-  const signature = getLiveStateSnapshotSignature(payload);
   const savedAt = Date.now();
   const previousSavedAt = liveStateSnapshotCache?.savedAt ?? 0;
+  if (liveStateSnapshotCache?.payload === payload) {
+    liveStateSnapshotCache = {
+      payload,
+      savedAt,
+      loadedAt: savedAt,
+    };
+    if (savedAt - previousSavedAt >= LIVE_STATE_SNAPSHOT_PERSIST_HEARTBEAT_MS) {
+      setMetaJson(LIVE_STATE_SNAPSHOT_META_KEY, {
+        payload,
+        savedAt,
+        source,
+      });
+    }
+    return;
+  }
+  const signature = getLiveStateSnapshotSignature(payload);
   if (lastLiveStateSnapshotSignature === signature) {
     liveStateSnapshotCache = {
       payload,

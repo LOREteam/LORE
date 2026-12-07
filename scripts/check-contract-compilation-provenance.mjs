@@ -250,9 +250,9 @@ if (compilerConfig) {
     compilerConfig.settings?.optimizer?.enabled !== true ||
     compilerConfig.settings?.optimizer?.runs !== 200 ||
     compilerConfig.settings?.viaIR !== false ||
-    compilerConfig.settings?.evmVersion !== "osaka"
+    compilerConfig.settings?.evmVersion !== "prague"
   ) {
-    throw new Error("V10 compiler config does not match the canonical profile");
+    throw new Error("V11 compiler config does not match the canonical profile");
   }
 }
 const input = {
@@ -266,7 +266,7 @@ const input = {
   settings: compilerConfig?.settings || {
     optimizer: { enabled: true, runs: 200 },
     viaIR: false,
-    evmVersion: "osaka",
+    evmVersion: "prague",
     outputSelection: { "*": { "*": ["abi", "evm.bytecode.object", "evm.deployedBytecode.object"] } },
   },
 };
@@ -315,7 +315,7 @@ const compiledBytecode = compiled.evm.bytecode.object.toLowerCase();
 const compiledRuntimeBytecode = compiled.evm.deployedBytecode.object.toLowerCase();
 const observed = {
   compilerVersion,
-  settings: { optimizer: true, runs: 200, viaIR: false, evmVersion: "osaka" },
+  settings: { optimizer: true, runs: 200, viaIR: false, evmVersion: "prague" },
   sourceSha256: sha256(source),
   ...(Object.keys(abiFragmentCompilerSources).length > 0
     ? {

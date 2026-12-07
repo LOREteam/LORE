@@ -76,7 +76,6 @@ export const HeaderPoolChart = React.memo(function HeaderPoolChart({
   const chartFadeHId = `${chartId}-chart-fade-h`;
   const chartMaskVId = `${chartId}-chart-mask-v`;
   const chartMaskHId = `${chartId}-chart-mask-h`;
-  const chartBlurId = `${chartId}-chart-blur`;
   const hasPoolValue = realTotalStaked > 0;
   const displayRolloverAmount =
     rolloverAmount > 0
@@ -256,10 +255,6 @@ export const HeaderPoolChart = React.memo(function HeaderPoolChart({
                   <mask id={chartMaskHId} maskUnits="userSpaceOnUse" x="0" y="0" width="100" height="100">
                     <rect x="0" y="0" width="100" height="100" fill={`url(#${chartFadeHId})`} />
                   </mask>
-
-                  <filter id={chartBlurId} x="-10%" y="-15%" width="120%" height="135%">
-                    <feGaussianBlur stdDeviation="2.6" />
-                  </filter>
                 </defs>
 
                 {/* Subtle engraved stone depth hairlines */}
@@ -269,22 +264,14 @@ export const HeaderPoolChart = React.memo(function HeaderPoolChart({
                   <line x1="0" y1="80" x2="100" y2="80" />
                 </g>
 
-                {/* Soft diffused mist drifting into the stone recess (no harsh box edges) */}
+                {/* Soft diffused mist drifting into the stone recess (layered gradient without per-frame SVG blur filter) */}
                 {areaPath && (
                   <g mask={`url(#${chartMaskHId})`}>
                     <path
                       d={areaPath}
                       fill={`url(#${chartAreaId})`}
                       mask={`url(#${chartMaskVId})`}
-                      filter={`url(#${chartBlurId})`}
-                      opacity="0.78"
-                      className="transition-opacity duration-300"
-                    />
-                    <path
-                      d={areaPath}
-                      fill={`url(#${chartAreaId})`}
-                      mask={`url(#${chartMaskVId})`}
-                      opacity="0.56"
+                      opacity="0.76"
                       className="transition-opacity duration-300"
                     />
                   </g>

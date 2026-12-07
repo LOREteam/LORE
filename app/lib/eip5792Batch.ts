@@ -1,0 +1,149 @@
+"use client";
+
+import { toHex, type Address, type Hex } from "viem";
+import { isUserRejection } from "./utils";
+
+interface Eip1193LikeProvider {
+  request: (args: { method: string; params?: unknown[] }) => Promise<unknown>;
+}
+
+export interface AtomicBatchCall {
+  to: Address;
+  data: Hex;
+  value?: bigint;
+}
+
+export type AtomicBatchResult =
+  | { supported: false }
+  | { supported: true; hash: Hex | null; batchId: string };
+
+function supportsAtomicCapability(capabilities: unknown, chainIdHex: string): boolean {
+  if (!capabilities || typeof capabilities !== "object") return false;
+  const record = capabilities as Record<string, unknown>;
+  const chainCaps = (record[chainIdHex] ?? record[chainIdHex.toLowerCase()] ?? record[chainIdHex.toUpperCase()]) as
+    | Record<string, unknown>
+    | undefined;
+  if (!chainCaps || typeof chainCaps !== "object") return false;
+  const atomic = chainCaps.atomic as { status?: unknown } | undefined;
+  if (atomic && (atomic.status === "supported" || atomic.status === "ready")) {
+    return true;
+  }
+  const legacyAtomicBatch = chainCaps.atomicBatch as { supported?: unknown } | undefined;
+  return legacyAtomicBatch?.supported === true;
+}
+
+function getInjectedProvider(): Eip1193LikeProvider | null {
+  if (typeof window === "undefined") return null;
+  const eth = (window as unknown as { ethereum?: Eip1193LikeProvider }).ethereum;
+  return eth && typeof eth.request === "function" ? eth : null;
+}
+
+/**
+ * Opportunistic EIP-5792 (`wallet_sendCalls`) 1-click atomic batching for external wallets
+ * that natively advertise atomic batch capability on the target chain (e.g. MetaMask / Rabby /
+ * Coinbase Smart/Prague wallets). Fails safely back to `{ supported: false }` when unsupported.
+ */
+export async function trySendEip5792AtomicBatch({
+  chainId,
+  from,
+  calls,
+  provider = getInjectedProvider(),
+  pollTimeoutMs = 45_000,
+}: {
+  chainId: number;
+  from: Address;
+  calls: readonly AtomicBatchCall[];
+  provider?: Eip1193LikeProvider | null;
+  pollTimeoutMs?: number;
+}): Promise<AtomicBatchResult> {
+  if (!provider || calls.length < 2) return { supported: false };
+  const chainIdHex = toHex(chainId);
+
+  let capabilities: unknown;
+  try {
+    capabilities = await provider.request({
+      method: "wallet_getCapabilities",
+      params: [from, [chainIdHex]],
+    });
+  } catch {
+    return { supported: false };
+  }
+  if (!supportsAtomicCapability(capabilities, chainIdHex)) {
+    return { supported: false };
+  }
+
+  let sendResult: unknown;
+  try {
+    sendResult = await provider.request({
+      method: "wallet_sendCalls",
+      params: [
+        {
+          version: "2.0.0",
+          chainId: chainIdHex,
+          from,
+          atomicRequired: true,
+          calls: calls.map((call) => ({
+            to: call.to,
+            data: call.data,
+            ...(call.value !== undefined && call.value > 0n ? { value: toHex(call.value) } : {}),
+          })),
+        },
+      ],
+    });
+  } catch (error) {
+    if (isUserRejection(error)) throw error;
+    const code = (error as { code?: unknown } | null)?.code;
+    if (code === -32601 || code === 5710 || code === 5720 || code === 5740) {
+      return { supported: false };
+    }
+    throw error;
+  }
+
+  const batchId =
+    typeof sendResult === "string"
+      ? sendResult
+      : sendResult && typeof sendResult === "object" && typeof (sendResult as { id?: unknown }).id === "string"
+        ? (sendResult as { id: string }).id
+        : null;
+  if (!batchId) return { supported: false };
+
+  const deadline = Date.now() + pollTimeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      const statusRaw = (await provider.request({
+        method: "wallet_getCallsStatus",
+        params: [batchId],
+      })) as {
+        status?: number | string;
+        receipts?: Array<{ transactionHash?: string; status?: string | number }>;
+      } | null;
+      const status = statusRaw?.status;
+      const isConfirmed = status === 200 || status === "CONFIRMED";
+      const isFailed =
+        status === 400 ||
+        status === 500 ||
+        status === 600 ||
+        status === "FAILED" ||
+        status === "REJECTED";
+      if (isFailed) {
+        throw new Error("Batched wallet transaction failed or was reverted.");
+      }
+      if (isConfirmed) {
+        const lastReceipt = statusRaw?.receipts?.[statusRaw.receipts.length - 1];
+        const txHash =
+          typeof lastReceipt?.transactionHash === "string" && lastReceipt.transactionHash.startsWith("0x")
+            ? (lastReceipt.transactionHash as Hex)
+            : null;
+        return { supported: true, hash: txHash, batchId };
+      }
+    } catch (error) {
+      if (error instanceof Error && error.message.includes("Batched wallet transaction failed")) {
+        throw error;
+      }
+      // Transient polling error; retry until deadline.
+    }
+    await new Promise((resolve) => setTimeout(resolve, 1_000));
+  }
+
+  return { supported: true, hash: null, batchId };
+}

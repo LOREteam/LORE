@@ -21,6 +21,7 @@ import {
   isSafePositiveInteger,
   publicClient,
 } from "../_lib/dataBridge";
+import { getOrthogonalAdjacentTiles } from "../_lib/rewardSummary";
 import {
   parseStoredBlockNumberOrZero,
   parseStoredPositiveIntegerOrZero,
@@ -169,19 +170,6 @@ function toDisplayNumberWei(value: bigint): number {
 
 function formatRecentClaimAmount(value: string | undefined): string {
   return formatPublicRecentClaimAmount(value);
-}
-
-function getOrthogonalAdjacentTiles(winTile: number): number[] {
-  if (!Number.isInteger(winTile) || winTile < 1 || winTile > 25) return [];
-  const idx = winTile - 1;
-  const row = Math.floor(idx / 5);
-  const col = idx % 5;
-  const neighbors: number[] = [];
-  if (row > 0) neighbors.push(winTile - 5);
-  if (row + 1 < 5) neighbors.push(winTile + 5);
-  if (col > 0) neighbors.push(winTile - 1);
-  if (col + 1 < 5) neighbors.push(winTile + 1);
-  return neighbors;
 }
 
 function getAdjacentStakeWeiForBet(row: StoredBetRow, adjacentTiles: number[]): bigint {
@@ -334,10 +322,6 @@ function buildRecentResolvedWins(limit = RECENT_WINS_LIMIT, storedClaims: Stored
   return rows.slice(0, limit);
 }
 
-function isTooManyResultsError(err: unknown): boolean {
-  return isRpcLogRangeLimitError(err);
-}
-
 function sortClaimsDesc<T extends { blockNumber: string; txHash?: string; user: string; epoch: string }>(rows: T[]) {
   return sortPublicRewardClaimsDesc(rows);
 }
@@ -451,7 +435,7 @@ async function scanRewardClaimLogsForward(fromBlock: bigint, toBlock: bigint): P
         chunkSize = chunkSize * 2n > maxChunkSize ? maxChunkSize : chunkSize * 2n;
       }
     } catch (err) {
-      if (!isTooManyResultsError(err)) throw err;
+      if (!isRpcLogRangeLimitError(err)) throw err;
       const reduced = resolveReducedRpcLogChunk({
         currentChunk: chunkSize,
         maxChunk: maxChunkSize,
@@ -518,7 +502,7 @@ async function scanRewardClaimLogsBackward(
         chunkSize = chunkSize * 2n > maxChunkSize ? maxChunkSize : chunkSize * 2n;
       }
     } catch (err) {
-      if (!isTooManyResultsError(err)) throw err;
+      if (!isRpcLogRangeLimitError(err)) throw err;
       const reduced = resolveReducedRpcLogChunk({
         currentChunk: chunkSize,
         maxChunk: maxChunkSize,
@@ -747,13 +731,27 @@ export function loadRecentWinsSnapshot(expectedWatermark: string | null = getRec
   return snapshot.payload;
 }
 
+const RECENT_WINS_SNAPSHOT_WRITE_THROTTLE_MS = 60_000;
+let lastSavedRecentWinsWatermark: string | null = null;
+let lastSavedRecentWinsAt = 0;
+
 export function saveRecentWinsSnapshot(
   payload: RecentWinsPayload,
   watermark: string | null = getRecentWinsDataWatermark(),
 ) {
+  const now = Date.now();
+  if (
+    watermark !== null &&
+    watermark === lastSavedRecentWinsWatermark &&
+    now - lastSavedRecentWinsAt < RECENT_WINS_SNAPSHOT_WRITE_THROTTLE_MS
+  ) {
+    return;
+  }
   setMetaJson(RECENT_WINS_SNAPSHOT_META_KEY, {
     payload,
-    savedAt: Date.now(),
+    savedAt: now,
     watermark,
   });
+  lastSavedRecentWinsWatermark = watermark;
+  lastSavedRecentWinsAt = now;
 }

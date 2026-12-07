@@ -259,10 +259,11 @@ function main() {
     fs.writeFileSync(tsAbiPath, tsSnapshot, "utf8");
   }
 
+  const evmVersion = String(compilerConfig.settings?.evmVersion || "prague");
   const guide = `# LineaOreV11 Deployment Bundle (Remix & Lineascan)
 
 Compiler version: \`${solc.version()}\`
-Settings: Optimizer \`enabled: true\`, \`runs: 200\`, EVM \`osaka\`, \`viaIR: false\`
+Settings: Optimizer \`enabled: true\`, \`runs: 200\`, EVM \`${evmVersion}\`, \`viaIR: false\`
 Canonical runtime bytecode: \`${canonicalContract.evm.deployedBytecode.object.length / 2}\` bytes (limit \`24576\`)
 Runtime bytecode SHA-256: \`${sha256(canonicalContract.evm.deployedBytecode.object.toLowerCase())}\`
 
@@ -271,7 +272,7 @@ Runtime bytecode SHA-256: \`${sha256(canonicalContract.evm.deployedBytecode.obje
 2. Create a new file \`LineaOreV11.sol\` and paste contents of \`LineaOreV11.flattened.sol\`.
 3. In **Solidity Compiler**:
    - Compiler: \`0.8.36+commit.8a079791\`
-   - Advanced Configurations -> Enable optimization \`200\` runs, EVM version: \`osaka\`.
+   - Advanced Configurations -> Enable optimization \`200\` runs, EVM version: \`${evmVersion}\`.
    - Click **Compile LineaOreV11.sol**.
 4. In **Deploy & Run Transactions**:
    - Environment: \`Injected Provider - MetaMask\` (connect to **Linea Sepolia** \`59141\` or **Linea Mainnet** \`59144\`).
@@ -294,7 +295,7 @@ Replace \`_lineaToken\`, \`_initialOwner\`, and \`_treasuryRecipient\` with your
 ## 2. Verify on Lineascan
 - Compiler Type: \`Solidity (Standard-Json-Input)\`
 - Compiler Version: \`v0.8.36+commit.8a079791\`
-- Upload \`v11-standard-json-input.json\` (or verify flattened single-file with optimization \`200\`, EVM \`osaka\`).
+- Upload \`v11-standard-json-input.json\` (or verify flattened single-file with optimization \`200\`, EVM \`${evmVersion}\`).
 `;
   fs.writeFileSync(guidePath, guide, "utf8");
 

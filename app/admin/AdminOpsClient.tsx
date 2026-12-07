@@ -20,6 +20,7 @@ import {
 } from "../lib/miningHour";
 import { readJsonResponse } from "../lib/readJsonResponse";
 import { sanitizeSupportLogPayload } from "../lib/sentrySanitize";
+import { shortenAddress } from "../lib/utils";
 import {
   AdminOpsButton,
   AdminOpsExternalLink,
@@ -261,10 +262,6 @@ function getOpsPayloadError(payload: unknown) {
   if (!payload || typeof payload !== "object" || !("error" in payload)) return null;
   const error = (payload as { error?: unknown }).error;
   return typeof error === "string" && error.trim() ? error : null;
-}
-
-function shortenAddress(value: string) {
-  return `${value.slice(0, 6)}...${value.slice(-4)}`;
 }
 
 function formatAdminWalletLabel() {
@@ -647,7 +644,7 @@ export default function AdminOpsClient() {
     [dataSyncHealth?.hints, liveIndexerActive],
   );
   const diagnosticsSnapshot = useMemo(() => {
-    if (!opsData) return "";
+    if (!canSeePrivateDiagnostics || !opsData) return "";
     return JSON.stringify(
       {
         generatedAt: new Date(opsData.generatedAt).toISOString(),
@@ -687,7 +684,7 @@ export default function AdminOpsClient() {
       null,
       2,
     );
-  }, [dataSyncHealth, opsData, processStates, runtimeHealth]);
+  }, [canSeePrivateDiagnostics, dataSyncHealth, opsData, processStates, runtimeHealth]);
 
   const attentionItems = useMemo<AttentionItem[]>(() => {
     const items: AttentionItem[] = [];
@@ -1389,8 +1386,8 @@ export default function AdminOpsClient() {
                   {fmtMode(dataSyncHealth?.jackpots?.servingMode)}
                 </div>
                 <div className="text-sm">Stored: <b>{fmtNumber(dataSyncHealth?.jackpots?.totalStored)}</b></div>
-                <div className="text-sm">Latest Surge (2h) in DB: <b>{String(Boolean(dataSyncHealth?.jackpots?.hasLatestDailyInDb))}</b></div>
-                <div className="text-sm">Latest Grand (72h) in DB: <b>{String(Boolean(dataSyncHealth?.jackpots?.hasLatestWeeklyInDb))}</b></div>
+                <div className="text-sm">Latest Surge (1/120) in DB: <b>{String(Boolean(dataSyncHealth?.jackpots?.hasLatestDailyInDb))}</b></div>
+                <div className="text-sm">Latest Grand (1/4,320) in DB: <b>{String(Boolean(dataSyncHealth?.jackpots?.hasLatestWeeklyInDb))}</b></div>
               </div>
               <div className="space-y-2 rounded border border-white/10 bg-black/20 p-3">
                 <div className="text-xs uppercase tracking-wider text-gray-400">Recent Wins</div>
@@ -1694,8 +1691,8 @@ export default function AdminOpsClient() {
                   </div>
                   <div className="mt-1 text-xs text-gray-500">
                     Block {row.resolvedBlock ?? "unknown"}
-                    {row.isDailyJackpot ? " | Surge (2h) jackpot" : ""}
-                    {row.isWeeklyJackpot ? " | Grand (72h) jackpot" : ""}
+                    {row.isDailyJackpot ? " | Surge (1/120) jackpot" : ""}
+                    {row.isWeeklyJackpot ? " | Grand (1/4,320) jackpot" : ""}
                   </div>
                 </div>
               )) ?? null}
@@ -1705,14 +1702,14 @@ export default function AdminOpsClient() {
           <div className="space-y-3 rounded border border-white/10 bg-white/2 p-4">
             <div className="text-xs uppercase tracking-wider text-gray-400">Jackpots / Reward Claims</div>
             <div className="rounded border border-sky-500/20 bg-sky-500/10 p-3 text-sm text-sky-100">
-              This is historical jackpot history across many epochs. Surge (2h) and Grand (72h) jackpots trigger on uniform-to-pity
-              intervals, so multiple rows here span completed rounds across those windows.
+              This is historical jackpot history across many epochs. Surge (1/120) and Grand (1/4,320) jackpots roll with constant
+              independent odds on every eligible multi-player round (&gt;=2 unique players), preventing pity sniping.
             </div>
             <div className="space-y-2">
               {opsData?.recentJackpots.map((row, index) => (
                 <div key={`${row.kind}-${row.epoch}-${index}`} className="rounded border border-violet-500/20 bg-violet-500/10 p-3 text-sm">
                   <div className="flex items-center justify-between gap-3">
-                    <div>{row.kind === "daily" ? "Surge (2h)" : row.kind === "weekly" ? "Grand (72h)" : row.kind} jackpot</div>
+                    <div>{row.kind === "daily" ? "Surge (1/120)" : row.kind === "weekly" ? "Grand (1/4,320)" : row.kind} jackpot</div>
                     <div>Epoch <b>#{row.epoch}</b></div>
                   </div>
                   <div className="mt-1 text-violet-100">Amount <b>{row.amount}</b></div>

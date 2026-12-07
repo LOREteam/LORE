@@ -60,7 +60,7 @@ export default async function JackpotWinPage({ searchParams }: Props) {
   const theme = getJackpotVisualTheme(share.kind);
   return (
     <main className="relative flex min-h-screen items-center justify-center overflow-hidden bg-[#05040b] px-4 py-10 text-white">
-      <div className="absolute inset-0 scale-105 bg-cover bg-center opacity-75" style={{ backgroundImage: `url('${theme.ogArt}')` }} />
+      <div className="absolute inset-0 scale-105 bg-cover bg-center opacity-75" style={{ backgroundImage: `url('${theme.bannerArt}')` }} />
       <div className="absolute inset-0 bg-[radial-gradient(circle_at_50%_42%,rgba(255,255,255,0.12),transparent_34%),linear-gradient(180deg,rgba(0,0,0,0.48),rgba(0,0,0,0.84))]" />
       <div className={`relative w-full max-w-3xl overflow-hidden rounded-3xl border ${theme.banner.frame} bg-black/46 p-6 text-center shadow-[0_28px_90px_rgba(0,0,0,0.55)] backdrop-blur-md sm:p-9`}>
         <p className={`text-[0.7rem] font-black uppercase tracking-[0.32em] ${theme.banner.accent}`}>LORE verified jackpot event</p>

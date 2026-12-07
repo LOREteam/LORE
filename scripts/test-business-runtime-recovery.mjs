@@ -4,7 +4,6 @@ import * as networkRetryModule from "../app/lib/mining/networkRetry.ts";
 import * as autoMineDiagnosticsModule from "../app/lib/mining/autoMineDiagnostics.ts";
 import * as autoMineDebugOverrideModule from "../app/lib/mining/autoMineDebugOverride.ts";
 import * as autoMineRunnerStopReasonModule from "../app/lib/mining/autoMineRunnerStopReason.ts";
-import * as autoMineRestoreDeduperModule from "../app/lib/mining/autoMineRestoreDeduper.ts";
 import * as chunkReloadRecoveryModule from "../app/lib/chunkReloadRecovery.ts";
 import * as autoMineErrorModule from "../app/hooks/useMiningAutoMineError.ts";
 import * as miningSharedModule from "../app/hooks/useMining.shared.ts";
@@ -14,7 +13,6 @@ export async function runRuntimeRecoveryTests() {
   const autoMineDiagnostics = autoMineDiagnosticsModule.default ?? autoMineDiagnosticsModule;
   const autoMineDebugOverride = autoMineDebugOverrideModule.default ?? autoMineDebugOverrideModule;
   const autoMineRunnerStopReason = autoMineRunnerStopReasonModule.default ?? autoMineRunnerStopReasonModule;
-  const autoMineRestoreDeduper = autoMineRestoreDeduperModule.default ?? autoMineRestoreDeduperModule;
   const chunkReloadRecovery = chunkReloadRecoveryModule.default ?? chunkReloadRecoveryModule;
   const autoMineError = autoMineErrorModule.default ?? autoMineErrorModule;
   const miningShared = miningSharedModule.default ?? miningSharedModule;
@@ -301,74 +299,6 @@ export async function runRuntimeRecoveryTests() {
     "error",
   );
 
-  const restoreFingerprint = autoMineRestoreDeduper.getAutoMineRestoreFingerprint({
-    active: true,
-    betStr: "1.0",
-    blocks: 3,
-    rounds: 500,
-    nextRoundIndex: 81,
-    lastPlacedEpoch: "2413",
-  });
-  assert.equal(restoreFingerprint, "1.0|3|500|81|2413");
-  assert.equal(
-    autoMineRestoreDeduper.shouldSuppressDuplicateAutoMineRestore({
-      previousAt: 10_000,
-      previousFingerprint: restoreFingerprint,
-      nextFingerprint: restoreFingerprint,
-      now: 12_500,
-      cooldownMs: 4_000,
-    }),
-    true,
-  );
-  assert.equal(
-    autoMineRestoreDeduper.shouldSuppressDuplicateAutoMineRestore({
-      previousAt: 10_000,
-      previousFingerprint: restoreFingerprint,
-      nextFingerprint: "1.0|3|500|82|2414",
-      now: 12_500,
-      cooldownMs: 4_000,
-    }),
-    false,
-  );
-  for (const previousAt of [Number.NaN, -1, 10_000.5, Number.MAX_SAFE_INTEGER + 1, 13_000]) {
-    assert.equal(
-      autoMineRestoreDeduper.shouldSuppressDuplicateAutoMineRestore({
-        previousAt,
-        previousFingerprint: restoreFingerprint,
-        nextFingerprint: restoreFingerprint,
-        now: 12_500,
-        cooldownMs: 4_000,
-      }),
-      false,
-      `invalid Auto-Miner restore previousAt ${String(previousAt)} must not suppress recovery`,
-    );
-  }
-  for (const now of [Number.NaN, -1, 12_500.5, Number.POSITIVE_INFINITY]) {
-    assert.equal(
-      autoMineRestoreDeduper.shouldSuppressDuplicateAutoMineRestore({
-        previousAt: 10_000,
-        previousFingerprint: restoreFingerprint,
-        nextFingerprint: restoreFingerprint,
-        now,
-        cooldownMs: 4_000,
-      }),
-      false,
-      `invalid Auto-Miner restore now ${String(now)} must not suppress recovery`,
-    );
-  }
-  for (const cooldownMs of [Number.NaN, 0, -1, 4_000.5, Number.POSITIVE_INFINITY]) {
-    assert.equal(
-      autoMineRestoreDeduper.shouldSuppressDuplicateAutoMineRestore({
-        previousAt: 10_000,
-        previousFingerprint: restoreFingerprint,
-        nextFingerprint: restoreFingerprint,
-        now: 12_500,
-        cooldownMs,
-      }),
-      false,
-      `invalid Auto-Miner restore cooldown ${String(cooldownMs)} must not suppress recovery`,
-    );
-  }
   const chunkStorage = (() => {
     const map = new Map();
     return {

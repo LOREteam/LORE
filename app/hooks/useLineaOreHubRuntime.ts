@@ -150,8 +150,10 @@ export function useLineaOreHubRuntime({
     visualEpoch,
   });
 
+  const refreshVaultStateRef = useRef<(() => Promise<void>) | null>(null);
   const handleRewardClaimed = useCallback(() => {
     void refetchTokenBalance?.();
+    void refreshVaultStateRef.current?.();
   }, [refetchTokenBalance]);
 
   const rewardScanner = useRewardScanner(actualCurrentEpoch ?? undefined, {
@@ -245,6 +247,7 @@ export function useLineaOreHubRuntime({
     notify,
     onStateMutated: handleReinvestSuccess,
   });
+  refreshVaultStateRef.current = vaultState.refreshVaultState;
 
   const vaultProps = useMemo(
     () => ({

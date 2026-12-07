@@ -8,6 +8,7 @@ import {
   getAddress,
   http,
   keccak256,
+  parseTransaction,
   toHex,
 } from "viem";
 import type { Abi, Hex, PublicClient } from "viem";
@@ -126,6 +127,10 @@ const VALID_RESOLVE_ACTIONS = new Set<ResolveActionName>([
   "recommitResolve",
 ]);
 
+const MAX_PENDING_RESOLVE_FEE_BUMPS = 2;
+const PENDING_RESOLVE_FEE_BUMP_AFTER_MS = 60_000;
+const PENDING_RESOLVE_FEE_BUMP_PERCENT = 120n;
+
 type PendingResolve = {
   epoch: bigint;
   action?: ResolveActionName;
@@ -136,6 +141,7 @@ type PendingResolve = {
   submittedAt: number;
   lastBroadcastAt?: number;
   retryAt?: number;
+  feeBumpCount?: number;
 };
 
 type StoredPendingResolve = Omit<PendingResolve, "epoch"> & { epoch: string };
@@ -170,7 +176,12 @@ function isStoredPendingResolve(value: unknown): value is StoredPendingResolve {
     optionalTimes.every((time) =>
       time === undefined ||
       (typeof time === "number" && Number.isSafeInteger(time) && time > 0)
-    )
+    ) &&
+    (record.feeBumpCount === undefined ||
+      (typeof record.feeBumpCount === "number" &&
+        Number.isSafeInteger(record.feeBumpCount) &&
+        record.feeBumpCount >= 0 &&
+        record.feeBumpCount <= MAX_PENDING_RESOLVE_FEE_BUMPS))
   );
 }
 
@@ -763,6 +774,132 @@ async function tryResolveEpochAction(options: {
   return submitted;
 }
 
+async function tryFeeBumpPendingResolve(options: {
+  pending: PendingResolve;
+  accountAddress: `0x${string}`;
+  account: ReturnType<typeof privateKeyToAccount>;
+  contractAddress: `0x${string}`;
+  publicClient: ReturnType<typeof createPublicClient>;
+  walletClient: ReturnType<typeof createWalletClient>;
+}): Promise<PendingResolve | null> {
+  const { pending, accountAddress, account, contractAddress, publicClient, walletClient } = options;
+  const currentBumpCount = pending.feeBumpCount ?? 0;
+  if (currentBumpCount >= MAX_PENDING_RESOLVE_FEE_BUMPS) return null;
+
+  const parsed = parseTransaction(pending.serializedTransaction);
+  if (!parsed.gas || parsed.gas <= 0n || !parsed.data || parsed.nonce !== pending.nonce) {
+    return null;
+  }
+
+  const gas = parsed.gas;
+  const bump = (value: bigint) => (value * PENDING_RESOLVE_FEE_BUMP_PERCENT + 99n) / 100n;
+  const latestRpcFees = await publicClient.estimateFeesPerGas().catch(() => null);
+  const rpcOverrides = latestRpcFees
+    ? extractFeeOverrideFields(
+        getKeeperFeeOverrides(latestRpcFees, APP_CHAIN.id, NORMAL_MAX_FEE_BUMP_PERCENT, NORMAL_PRIORITY_BUMP_PERCENT),
+      )
+    : {};
+
+  let bumpedOverrides: { gasPrice?: bigint; maxFeePerGas?: bigint; maxPriorityFeePerGas?: bigint };
+  if (parsed.type === "legacy" && parsed.gasPrice !== undefined) {
+    const bumpedGasPrice = bump(parsed.gasPrice);
+    const floorGasPrice = rpcOverrides.gasPrice ?? rpcOverrides.maxFeePerGas ?? 0n;
+    bumpedOverrides = { gasPrice: bumpedGasPrice > floorGasPrice ? bumpedGasPrice : floorGasPrice };
+  } else {
+    const prevMaxFee = parsed.maxFeePerGas ?? parsed.gasPrice ?? 0n;
+    const prevPriority = parsed.maxPriorityFeePerGas ?? 0n;
+    if (prevMaxFee <= 0n) return null;
+    const bumpedMaxFee = bump(prevMaxFee);
+    const bumpedPriority = prevPriority > 0n ? bump(prevPriority) : (rpcOverrides.maxPriorityFeePerGas ?? 0n);
+    const maxFeePerGas =
+      rpcOverrides.maxFeePerGas !== undefined && rpcOverrides.maxFeePerGas > bumpedMaxFee
+        ? rpcOverrides.maxFeePerGas
+        : bumpedMaxFee;
+    const maxPriorityFeePerGas =
+      rpcOverrides.maxPriorityFeePerGas !== undefined && rpcOverrides.maxPriorityFeePerGas > bumpedPriority
+        ? rpcOverrides.maxPriorityFeePerGas
+        : bumpedPriority;
+    bumpedOverrides = {
+      maxFeePerGas: maxFeePerGas >= maxPriorityFeePerGas ? maxFeePerGas : maxPriorityFeePerGas,
+      maxPriorityFeePerGas,
+    };
+  }
+
+  const requiredMaxCost = assertKeeperFeeBudget(bumpedOverrides, gas, APP_CHAIN.id, "keeper");
+  const keeperBalance = await publicClient.getBalance({ address: accountAddress });
+  if (keeperBalance < requiredMaxCost) return null;
+
+  const nextBumpCount = currentBumpCount + 1;
+  const action = pending.action ?? "resolveEpoch";
+  const signingIntentHash = keccak256(toHex([
+    `resolveEpoch:${action}:bump:${nextBumpCount}:v1`,
+    APP_CHAIN.id.toString(),
+    accountAddress.toLowerCase(),
+    contractAddress.toLowerCase(),
+    pending.epoch.toString(),
+    parsed.data.toLowerCase(),
+    gas.toString(),
+    pending.nonce.toString(),
+    bumpedOverrides.gasPrice?.toString() ?? "",
+    bumpedOverrides.maxFeePerGas?.toString() ?? "",
+    bumpedOverrides.maxPriorityFeePerGas?.toString() ?? "",
+  ].join("|")));
+
+  reserveKeeperDailyBudget({
+    chainId: APP_CHAIN.id,
+    contractAddress,
+    signerAddress: accountAddress,
+    nonce: pending.nonce,
+    epoch: pending.epoch,
+    signingIntentHash,
+    reservedMaxCostWei: requiredMaxCost,
+    policy: KEEPER_DAILY_BUDGET_POLICY,
+  });
+
+  const txBase = {
+    chainId: APP_CHAIN.id,
+    data: parsed.data,
+    gas,
+    nonce: pending.nonce,
+    to: contractAddress,
+    value: 0n,
+  } as const;
+  const serializedTransaction = bumpedOverrides.gasPrice !== undefined
+    ? await account.signTransaction({ ...txBase, gasPrice: bumpedOverrides.gasPrice, type: "legacy" })
+    : await account.signTransaction({
+        ...txBase,
+        maxFeePerGas: bumpedOverrides.maxFeePerGas,
+        maxPriorityFeePerGas: bumpedOverrides.maxPriorityFeePerGas,
+        type: "eip1559",
+      });
+  const hash = keccak256(serializedTransaction);
+  const replacementCandidate: PendingResolve = {
+    epoch: pending.epoch,
+    action: pending.action,
+    signer: accountAddress,
+    hash,
+    nonce: pending.nonce,
+    serializedTransaction,
+    submittedAt: pending.submittedAt,
+    feeBumpCount: nextBumpCount,
+  };
+  await assertPendingResolveIntegrity(replacementCandidate, accountAddress, contractAddress);
+  const persisted = savePendingResolve(replacementCandidate);
+  if (!persisted) {
+    throw new Error("keeper_pending_resolve_persistence_failed");
+  }
+  const submitted = await broadcastPendingResolve({
+    pending: persisted,
+    expectedSigner: accountAddress,
+    contractAddress,
+    walletClient,
+  });
+  console.log(
+    `\n[keeper] Fee-bumped pending ${action} for epoch ${pending.epoch.toString()} (bump ${nextBumpCount}/${MAX_PENDING_RESOLVE_FEE_BUMPS}, nonce ${pending.nonce}). New tx: ${hash}`,
+  );
+  return submitted;
+}
+
 async function startKeeperBot() {
   installDbProcessShutdownHandlers();
   assertProductionRuntimeConfig("bot");
@@ -829,6 +966,7 @@ async function startKeeperBot() {
       submittedAt: stored.submittedAt,
       ...(stored.lastBroadcastAt === undefined ? {} : { lastBroadcastAt: stored.lastBroadcastAt }),
       ...(stored.retryAt === undefined ? {} : { retryAt: stored.retryAt }),
+      ...(stored.feeBumpCount === undefined ? {} : { feeBumpCount: stored.feeBumpCount }),
     };
     await assertPendingResolveIntegrity(
       restoredPendingResolve,
@@ -984,6 +1122,43 @@ async function startKeeperBot() {
               );
               await delay(1500);
               continue;
+            }
+            if (pending.epoch < epoch) {
+              console.warn(
+                `\nPending resolve for past epoch #${pending.epoch.toString()} has no receipt while chain is at epoch #${epoch.toString()}; skipping stale rebroadcast (manual reconciliation required).`,
+              );
+              await sendTelegramAlert(
+                `Keeper pending resolve for past epoch #${pending.epoch.toString()} (nonce ${pending.nonce}) has no receipt while chain is on epoch #${epoch.toString()}. Skipped stale rebroadcast; operator check required.`,
+                `pending-stale-epoch-${pending.epoch.toString()}`,
+              );
+              await delay(3000);
+              continue;
+            }
+            const currentBumpCount = pending.feeBumpCount ?? 0;
+            const elapsedSinceSubmitMs = Date.now() - pending.submittedAt;
+            if (
+              currentBumpCount < MAX_PENDING_RESOLVE_FEE_BUMPS &&
+              elapsedSinceSubmitMs >= PENDING_RESOLVE_FEE_BUMP_AFTER_MS * (currentBumpCount + 1)
+            ) {
+              try {
+                const bumped = await tryFeeBumpPendingResolve({
+                  pending,
+                  accountAddress: account.address,
+                  account,
+                  contractAddress,
+                  publicClient,
+                  walletClient,
+                });
+                if (bumped) {
+                  pendingResolve = bumped;
+                  await delay(1500);
+                  continue;
+                }
+              } catch (bumpErr) {
+                console.warn(
+                  `\n[keeper] Bounded fee-bump skipped for epoch ${pending.epoch.toString()}: ${describeKeeperError(bumpErr, 120)}`,
+                );
+              }
             }
             const lastBroadcastAt = pending.lastBroadcastAt ?? 0;
             if (Date.now() - lastBroadcastAt >= PENDING_RESOLVE_REBROADCAST_INTERVAL_MS) {

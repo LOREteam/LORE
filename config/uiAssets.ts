@@ -23,8 +23,6 @@ export const UI_ASSETS = {
     bannerMoon: `${UI_ASSETS_BASE_PATH}/banner-moon.webp`,
     vesselForge: `${UI_ASSETS_BASE_PATH}/vessel-forge.webp`,
     vesselMoon: `${UI_ASSETS_BASE_PATH}/vessel-moon.webp`,
-    crystalOn: `${UI_ASSETS_BASE_PATH}/crystal-on.webp`,
-    crystalOff: `${UI_ASSETS_BASE_PATH}/crystal-off.webp`,
     timerBarEmpty: `${UI_ASSETS_BASE_PATH}/timer-bar-empty.webp`,
     timerBarLit: `${UI_ASSETS_BASE_PATH}/timer-bar-lit.webp`,
     timerBarUrgent: `${UI_ASSETS_BASE_PATH}/timer-bar-urgent.webp`,
@@ -65,7 +63,6 @@ export const UI_ASSETS = {
     waxSealRed: `${UI_ASSETS_BASE_PATH}/wax-seal-red.webp`,
     waxSealGold: `${UI_ASSETS_BASE_PATH}/wax-seal-gold.webp`,
     hotCoin: `${UI_ASSETS_BASE_PATH}/hot-coin.webp`,
-    btnClaim: `${UI_ASSETS_BASE_PATH}/btn-claim.webp`,
   },
   betPanel: {
     parchmentBet: `${UI_ASSETS_BASE_PATH}/parchment-bet.webp`,
@@ -77,9 +74,6 @@ export const UI_ASSETS = {
     btnStoneGold: `${UI_ASSETS_BASE_PATH}/btn-stone-gold.webp`,
     btnStoneRed: `${UI_ASSETS_BASE_PATH}/btn-stone-red.webp`,
     btnChip: `${UI_ASSETS_BASE_PATH}/btn-chip.webp`,
-  },
-  chat: {
-    panelChat: `${UI_ASSETS_BASE_PATH}/panel-chat.webp`,
   },
 } as const;
 

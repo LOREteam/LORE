@@ -70,6 +70,7 @@ export type DepositReadState = {
   coverage: DepositCoverage | null;
   indexedThroughBlock: string | null;
   lastUpdatedAt: number | null;
+  firstBetWon?: boolean;
 };
 
 const EMPTY_DEPOSIT_READ_STATE: DepositReadState = {
@@ -89,6 +90,7 @@ interface ApiDepositHistoryPayload extends DepositHistoryProvenance {
   deposits: ApiDeposit[];
   epochs?: Record<string, ApiEpoch>;
   rewards?: Record<string, ApiRewardInfo>;
+  firstBetWon?: boolean;
   error?: string;
 }
 
@@ -232,6 +234,7 @@ export function normalizeDepositHistoryPayload(value: unknown): ApiDepositHistor
     indexedThroughBlock,
     epochs: isRecord(value.epochs) ? value.epochs as Record<string, ApiEpoch> : undefined,
     rewards: isRecord(value.rewards) ? value.rewards as Record<string, ApiRewardInfo> : undefined,
+    ...(value.firstBetWon === true ? { firstBetWon: true } : {}),
     error: typeof value.error === "string" ? value.error : undefined,
   };
 }
@@ -518,6 +521,7 @@ export type DepositHistorySnapshotAction =
       requestId: number;
       completedAt: number;
       provenance: DepositHistoryProvenance;
+      firstBetWon?: boolean;
     }
   | { type: "metadata"; owner: string; requestId: number; loading: boolean }
   | { type: "error"; owner: string; requestId: number; error: string }
@@ -607,6 +611,7 @@ export function reduceDepositHistorySnapshot(
           coverage: action.provenance.coverage,
           indexedThroughBlock: action.provenance.indexedThroughBlock,
           lastUpdatedAt: action.completedAt,
+          ...(action.firstBetWon ? { firstBetWon: true } : {}),
         },
       };
     case "metadata":
@@ -754,7 +759,14 @@ export function useDepositHistory(userAddress?: string, enabled = true) {
       publishEntries(mapDepositEntries(deposits, epochsMap, rewardsMap));
       const completedAt = Date.now();
       if (mountedRef.current && isCurrentRequest()) {
-        dispatchSnapshot({ type: "complete", owner: normalizedUser, requestId, completedAt, provenance });
+        dispatchSnapshot({
+          type: "complete",
+          owner: normalizedUser,
+          requestId,
+          completedAt,
+          provenance,
+          ...(depositsJson.firstBetWon ? { firstBetWon: true } : {}),
+        });
       }
 
       const priorityEpochs = uniqueEpochs.slice(0, SYNC_EPOCH_PREFETCH_LIMIT);

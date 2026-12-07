@@ -68,7 +68,7 @@ function compileV11() {
     settings: {
       optimizer: { enabled: true, runs: 200 },
       viaIR: false,
-      evmVersion: "osaka",
+      evmVersion: "prague",
       outputSelection: {
         "*": {
           "*": ["abi", "evm.bytecode.object", "evm.deployedBytecode.object"],
@@ -132,7 +132,7 @@ const actors = {
 
 class LocalEvm {
   static async create() {
-    const common = new Common({ chain: Mainnet, hardfork: Hardfork.Osaka });
+    const common = new Common({ chain: Mainnet, hardfork: Hardfork.Prague });
     const vm = await createVM({ common });
     const blocksByNumber = new Map();
     vm.blockchain.putBlock = async (blk) => {
@@ -372,8 +372,10 @@ async function runV11Tests() {
   assert.equal(v11FunctionNames.has("burnFee"), false);
   assert.equal(await evm.read(v11, "MIN_BET_PER_TILE"), 10n ** 18n);
   assert.equal(await evm.read(v11, "MIN_JACKPOT_UNIQUE_BETTORS"), 2);
-  assert.equal(await evm.read(v11, "SURGE_PITY_ROUNDS"), 120);
-  assert.equal(await evm.read(v11, "GRAND_PITY_ROUNDS"), 4320);
+  assert.equal(await evm.read(v11, "SURGE_ODDS_DENOMINATOR"), 120);
+  assert.equal(await evm.read(v11, "GRAND_ODDS_DENOMINATOR"), 4320);
+  assert.equal(v11FunctionNames.has("SURGE_PITY_ROUNDS"), false);
+  assert.equal(v11FunctionNames.has("GRAND_PITY_ROUNDS"), false);
   assert.equal(await evm.read(v11, "MIN_EPOCH_BLOCKS"), 5n);
   assert.equal(await evm.read(v11, "MAX_EPOCH_BLOCKS"), 600n);
   assert.equal(await evm.read(v11, "epochBlocks"), 20n);
@@ -563,15 +565,18 @@ async function runV11Tests() {
   // Let Epoch 7 sit idle past its end block so reinvestBetsBitmapForEpoch wakes Epoch 7 -> 8 atomically!
   await minePastEpochEnd(0n);
   const carolBalBeforeReinvest = await evm.read(token, "balanceOf", [actors.carol.hex]);
+  const carolVaultBeforeReinvest = await evm.read(v11, "vaultBalance", [actors.carol.hex]);
   const reinvestStake = 50n * 10n ** 18n;
   await evm.sendOk(actors.carol, v11, "reinvestBetsBitmapForEpoch", [7n, 1, reinvestStake, [6n]]);
   assert.equal(await evm.read(v11, "currentEpoch"), 8n, "AFK reinvest must advance idle Epoch 7 into Epoch 8");
   const carolBalAfterReinvest = await evm.read(token, "balanceOf", [actors.carol.hex]);
+  const carolVaultAfterReinvest = await evm.read(v11, "vaultBalance", [actors.carol.hex]);
   const totalCarolUsed = carolClaimable[0] + carolClaimable[1];
+  assert.equal(carolBalAfterReinvest, carolBalBeforeReinvest, "surplus reinvest must not perform an extra ERC-20 transfer");
   assert.equal(
-    carolBalAfterReinvest - carolBalBeforeReinvest,
+    carolVaultAfterReinvest - carolVaultBeforeReinvest,
     totalCarolUsed - reinvestStake,
-    "reinvest must settle exact delta against Carol's wallet balance",
+    "reinvest surplus must credit Carol's vaultBalance to save gas and keep the slot warm",
   );
 
   // 4b. 1-TX reinvest auto-resolve of a funded 2-player Epoch 8 -> Epoch 9 (claims Epoch 8 winnings in the same tx)
@@ -580,12 +585,18 @@ async function runV11Tests() {
   const end8 = await readEndBlock();
   await mineUntilBlock(end8 + 1n);
   await evm.sendRevert(actors.alice, v11, "reinvestBetsBitmapForEpoch", [9n, 1 << 2, 20n * 10n ** 18n, [8n]], "RevealBlockNotReached()"); // block end8+1
-  const alicePreReinvest = await evm.read(token, "balanceOf", [actors.alice.hex]);
+  const alicePreReinvestBal = await evm.read(token, "balanceOf", [actors.alice.hex]);
+  const alicePreReinvestVault = await evm.read(v11, "vaultBalance", [actors.alice.hex]);
   await evm.sendOk(actors.alice, v11, "reinvestBetsBitmapForEpoch", [9n, 1 << 2, 20n * 10n ** 18n, [8n]]); // block end8+2 -> 1 tx
   assert.equal(await evm.read(v11, "currentEpoch"), 9n, "reinvest targeting epoch+1 must settle funded Epoch 8 and enter Epoch 9 in 1 tx");
   const aliceEp8AfterReinvest = await evm.read(v11, "getClaimableSummary", [actors.alice.hex, [8n]]);
   assert.deepEqual(aliceEp8AfterReinvest, [0n, 0n], "Epoch 8 settled & claimed atomically by reinvest");
-  assert.ok((await evm.read(token, "balanceOf", [actors.alice.hex])) !== alicePreReinvest, "reinvest settled Epoch 8 delta");
+  const alicePostReinvestBal = await evm.read(token, "balanceOf", [actors.alice.hex]);
+  const alicePostReinvestVault = await evm.read(v11, "vaultBalance", [actors.alice.hex]);
+  assert.ok(
+    alicePostReinvestBal !== alicePreReinvestBal || alicePostReinvestVault !== alicePreReinvestVault,
+    "reinvest settled Epoch 8 delta into wallet or vaultBalance",
+  );
 
   // 5. Weekly Season XP Merkle Claim + Double-Claim Prevention + Conservation Invariant
   const week1Budget = await evm.read(v11, "xpMerklePool");
@@ -678,13 +689,14 @@ async function runV11Tests() {
     "recycled expired season budget must return cleanly to xpMerklePool",
   );
 
-  // 9. Active-round pity guarantee: play multi-player (>=2 unique bettors) rounds until Surge triggers
+  // 9. Constant per-round Surge odds (1/120, no deterministic pity cliff): play multi-player rounds until Surge triggers
   // Settle solo Epoch 10 first (1-tx) -- the new 30s duration (15 blocks) applies from Epoch 11 onward.
   await minePastEpochEnd(2n);
   await evm.sendOk(actors.resolver, v11, "resolveEpoch", [10n]);
   let surgeTriggered = false;
   let multiPlayerRoundsPlayed = 0;
-  for (let i = 0; i < 120; i += 1) {
+  let maxSurgeCounterSeen = Number(await evm.read(v11, "surgeActiveRounds"));
+  for (let i = 0; i < 600; i += 1) {
     const epNum = await evm.read(v11, "currentEpoch");
     await evm.sendOk(actors.alice, v11, "placeBatchBetsBitmapForEpoch", [epNum, fullMask, minBetPerTile]);
     await evm.sendOk(actors.bob, v11, "placeBatchBetsBitmapForEpoch", [epNum, 1, minBetPerTile]);
@@ -692,15 +704,16 @@ async function runV11Tests() {
     await evm.sendOk(actors.resolver, v11, "resolveEpoch", [epNum]);
     multiPlayerRoundsPlayed += 1;
     const settled = await evm.read(v11, "epochs", [epNum]);
+    const counterNow = Number(await evm.read(v11, "surgeActiveRounds"));
+    if (counterNow > maxSurgeCounterSeen) maxSurgeCounterSeen = counterNow;
     if (settled[8]) {
       surgeTriggered = true;
-      assert.equal(Number(await evm.read(v11, "surgeActiveRounds")), 0, "surgeActiveRounds must reset to 0 after Surge win");
+      assert.equal(counterNow, 0, "surgeActiveRounds must reset to 0 after Surge win");
       assert.equal(await evm.read(v11, "surgeJackpotPool"), 0n, "surgeJackpotPool must empty completely on Surge win");
       break;
     }
   }
-  assert.equal(surgeTriggered, true, "Surge Jackpot MUST trigger within 120 active multi-player rounds");
-  assert.ok(multiPlayerRoundsPlayed <= 120, "Surge pity guarantee must fire by active round 120");
+  assert.equal(surgeTriggered, true, "Constant 1/120 Surge Jackpot must trigger during multi-player simulation");
 
   // Conservation floor: contract ERC-20 balance >= sum of all active pools + vaults + escrow + pending treasury/xp/rollover
   const contractBal = await evm.read(token, "balanceOf", [v11.address.toString()]);
@@ -932,7 +945,7 @@ async function runV11Tests() {
     v3,
     "placeStandingOrder",
     [epAfterCancel, 1, minBetPerTile, 2],
-    "StandingOrderAlreadyActive()",
+    "UnsettledStandingOrder()",
   );
 
   const settle250Res = await evm.sendOk(actors.carol, v3, "settleStandingOrder", [250]);
@@ -946,6 +959,58 @@ async function runV11Tests() {
   await evm.sendOk(actors.carol, v3, "claimAndWithdraw", []);
   const soCleared = await evm.read(v3, "getStandingOrder", [actors.carol.hex]);
   assert.equal(soCleared[3], 0, "claimAndWithdraw must settle remaining <=250 epochs and clear standing order");
+
+  // Zero-win standing order chunk: claimAndWithdraw must commit settledThroughEpoch and clear without reverting NothingToClaim
+  const epZeroCheck = await evm.read(v3, "currentEpoch");
+  const carolVaultBeforeZero = await evm.read(v3, "vaultBalance", [actors.carol.hex]);
+  if (carolVaultBeforeZero > 0n) {
+    await evm.sendOk(actors.carol, v3, "withdraw", [carolVaultBeforeZero]);
+  }
+  await evm.sendOk(actors.carol, v3, "placeStandingOrder", [epZeroCheck, 1 << 0, minBetPerTile, 2]);
+  for (let r = 0; r < 2; r += 1) {
+    const e = await evm.read(v3, "currentEpoch");
+    await evm.sendOk(actors.bob, v3, "placeBatchBetsBitmapForEpoch", [e, 1 << 24, minBetPerTile]);
+    await mineV3Past(2n);
+    await evm.sendOk(actors.resolver, v3, "resolveEpoch", [e]);
+  }
+  await evm.sendOk(actors.carol, v3, "claimAndWithdraw", []);
+  const soAfterZeroClaim = await evm.read(v3, "getStandingOrder", [actors.carol.hex]);
+  assert.equal(soAfterZeroClaim[3], 0, "claimAndWithdraw must clear finished standing order even when payout is 0");
+  await evm.sendRevert(actors.carol, v3, "claimAndWithdraw", [], "NothingToClaim()");
+
+  // Compact packed calldata entrypoints (betPacked / standingOrderPacked) + front-run-safe depositWithPermit
+  const epPacked = await evm.read(v3, "currentEpoch");
+  const packedBetWord = epPacked | (BigInt(1 << 4) << 64n) | (minBetPerTile << 96n);
+  await evm.sendRevert(actors.alice, v3, "betPacked", [packedBetWord | (1n << 224n)], "AmountOverflow()");
+  const packedBetRes = await evm.sendOk(actors.alice, v3, "betPacked", [packedBetWord]);
+  gasBench.betPackedGas = packedBetRes.totalGasSpent.toString();
+  assert.equal(
+    await evm.read(v3, "userTileBets", [epPacked, 5n, actors.alice.hex]),
+    minBetPerTile,
+    "betPacked must credit exact tile bet",
+  );
+  const packedOrderWord =
+    epPacked | (BigInt(1 << 9) << 64n) | (2n << 96n) | (minBetPerTile << 112n);
+  await evm.sendRevert(actors.carol, v3, "standingOrderPacked", [packedOrderWord | (1n << 240n)], "AmountOverflow()");
+  const packedSoRes = await evm.sendOk(actors.carol, v3, "standingOrderPacked", [packedOrderWord]);
+  gasBench.standingOrderPackedGas = packedSoRes.totalGasSpent.toString();
+  const soPacked = await evm.read(v3, "getStandingOrder", [actors.carol.hex]);
+  assert.equal(soPacked[3], 1 << 9, "standingOrderPacked must activate standing order with exact tileMask");
+  await evm.sendOk(actors.carol, v3, "cancelStandingOrder", [true]);
+
+  const vaultBeforePermit = await evm.read(v3, "vaultBalance", [actors.bob.hex]);
+  await evm.sendOk(actors.bob, v3, "depositWithPermit", [
+    minBetPerTile,
+    BigInt(Math.floor(Date.now() / 1000) + 3600),
+    27,
+    "0x" + "11".repeat(32),
+    "0x" + "22".repeat(32),
+  ]);
+  assert.equal(
+    await evm.read(v3, "vaultBalance", [actors.bob.hex]),
+    vaultBeforePermit + minBetPerTile,
+    "depositWithPermit must tolerate front-run/unsupported permit and pull via allowance safely",
+  );
 
   // Full V3 solvency invariant check
   const v3ContractBal = await evm.read(token, "balanceOf", [v3.address.toString()]);
@@ -978,7 +1043,7 @@ async function runV11Tests() {
     JSON.stringify({
       status: "passed",
       contract: "LineaOreV11",
-      version: "V11.3-vault-standing-optimized",
+      version: "V11.5-constant-odds-gas-optimized",
       runtimeBytes: compiled.game.runtimeBytes,
       eip170Limit: EIP_170_LIMIT,
       adjacentExampleFrom13: getAdjacentTile(13),

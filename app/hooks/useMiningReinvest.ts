@@ -1,7 +1,8 @@
 "use client";
 
 import { useCallback, useMemo, useRef, useState } from "react";
-import { encodeFunctionData, maxUint256, type Abi, type PublicClient } from "viem";
+import { encodeFunctionData, type Abi, type PublicClient } from "viem";
+import { resolvePreferredApprovalAmount } from "../lib/approvalPolicy";
 import {
   APP_CHAIN_ID,
   CONTRACT_ADDRESS,
@@ -317,7 +318,7 @@ export function useMiningReinvest({
         // Run ensureAllowance before acquiring EOA nonce lease to avoid Web Lock self-contention.
         if (netPullWei > 0n) {
           if (ensureAllowance) {
-            await ensureAllowance(netPullWei, undefined, maxUint256);
+            await ensureAllowance(netPullWei, undefined, resolvePreferredApprovalAmount(netPullWei));
           } else {
             const currentAllowance = (await withMiningRpcTimeout(
               publicClient.readContract({

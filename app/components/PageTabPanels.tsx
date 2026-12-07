@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect } from "react";
+import React from "react";
 import dynamic from "next/dynamic";
 import { HubContent } from "./HubContent";
 import type { Leaderboards } from "./Leaderboards";
@@ -149,20 +149,6 @@ export const PageTabPanels = React.memo(function PageTabPanels({
   leaderboardsProps,
   rewardsProps,
 }: PageTabPanelsProps) {
-  useEffect(() => {
-    const warmSecondaryPanels = () => {
-      prefetchTabPanel("analytics");
-      prefetchTabPanel("rewards");
-      prefetchTabPanel("leaderboards");
-    };
-    if (typeof window !== "undefined" && "requestIdleCallback" in window) {
-      const idleId = window.requestIdleCallback(warmSecondaryPanels, { timeout: 1800 });
-      return () => window.cancelIdleCallback(idleId);
-    }
-    const timer = globalThis.setTimeout(warmSecondaryPanels, 600);
-    return () => globalThis.clearTimeout(timer);
-  }, []);
-
   let activePanel: React.ReactNode = null;
   const syncPublicPanels =
     activeTab === "leaderboards" || activeTab === "faq" || activeTab === "whitepaper"

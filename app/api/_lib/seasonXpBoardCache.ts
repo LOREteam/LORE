@@ -1,12 +1,17 @@
 import {
+  getBetCountsByEpoch,
   getBetRowsByEpochs,
   getEpochMap,
   getMetaJson,
+  getMetaNumber,
+  type BetStorageRow,
 } from "../../../server/storage";
 import { createRouteCache } from "./routeCache";
 import { MINING_HOUR_EPOCHS_META_KEY, normalizeMiningHourEpochIds } from "../../lib/miningHour";
 import {
-  computeSeasonXpBoard,
+  scoreSeasonXpFromEpochSummaries,
+  summarizeSeasonXpEpoch,
+  type SeasonXpEpochSummary,
   type SeasonXpMinerSummary,
   type SeasonXpUserSummary,
 } from "../../lib/seasonXp";
@@ -14,6 +19,13 @@ import {
 const SEASON_XP_BOARD_CACHE_MS = 5 * 60_000;
 const SEASON_XP_BOARD_SWR_MIN_INTERVAL_MS = 30_000;
 const SEASON_XP_EPOCH_BATCH_SIZE = 200;
+const MAX_RESOLVED_EPOCH_XP_CACHE_ENTRIES = 20_000;
+export const SEASON_START_EPOCH_META_KEY = "season:current-start-epoch:v1";
+
+function getConfiguredSeasonStartEpoch(): number {
+  const raw = getMetaNumber(SEASON_START_EPOCH_META_KEY);
+  return raw !== null && Number.isSafeInteger(raw) && raw > 0 ? raw : 1;
+}
 
 export type CachedSeasonXpBoard = {
   totalXp: number;
@@ -25,8 +37,26 @@ export type CachedSeasonXpBoard = {
 
 const seasonXpBoardCache = createRouteCache<CachedSeasonXpBoard>(8);
 const seasonXpBoardInflight = new Map<string, Promise<CachedSeasonXpBoard>>();
+const resolvedEpochXpCache = new Map<string, { fingerprint: string; summary: SeasonXpEpochSummary }>();
+
+function rememberResolvedEpochXp(epochKey: string, entry: { fingerprint: string; summary: SeasonXpEpochSummary }) {
+  if (resolvedEpochXpCache.has(epochKey)) {
+    resolvedEpochXpCache.delete(epochKey);
+  }
+  resolvedEpochXpCache.set(epochKey, entry);
+  while (resolvedEpochXpCache.size > MAX_RESOLVED_EPOCH_XP_CACHE_ENTRIES) {
+    const oldestKey = resolvedEpochXpCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    resolvedEpochXpCache.delete(oldestKey);
+  }
+}
 let seasonXpCacheGeneration = 0;
-let lastSeasonXpBoardEntry: { entry: CachedSeasonXpBoard; builtAt: number; generation: number } | null = null;
+let lastSeasonXpBoardEntry: {
+  entry: CachedSeasonXpBoard;
+  builtAt: number;
+  generation: number;
+  seasonStartEpoch: number;
+} | null = null;
 let backgroundRefreshKey: string | null = null;
 
 function yieldEventLoop() {
@@ -35,29 +65,78 @@ function yieldEventLoop() {
   });
 }
 
-async function computeSharedSeasonXpBoardAsync(): Promise<CachedSeasonXpBoard> {
+async function computeSharedSeasonXpBoardAsync(seasonStartEpoch: number): Promise<CachedSeasonXpBoard> {
   const epochs = getEpochMap();
+  const betCountsByEpoch = getBetCountsByEpoch();
+  for (const cachedEpochKey of resolvedEpochXpCache.keys()) {
+    if (!(cachedEpochKey in epochs)) {
+      resolvedEpochXpCache.delete(cachedEpochKey);
+    }
+  }
+
   const epochKeys = Object.keys(epochs)
     .map((key) => Number.parseInt(key, 10))
-    .filter((n) => Number.isSafeInteger(n) && n > 0)
+    .filter((n) => Number.isSafeInteger(n) && n >= seasonStartEpoch)
     .sort((a, b) => a - b);
+
+  const epochSummaries: SeasonXpEpochSummary[] = [];
+  const dirtyEpochNums: number[] = [];
+  const resolvedFingerprintByKey = new Map<string, string>();
+
+  for (const epochNum of epochKeys) {
+    const epochKey = String(epochNum);
+    const betCount = betCountsByEpoch.get(epochKey) ?? 0;
+    if (betCount <= 0) continue;
+
+    const epochRow = epochs[epochKey];
+    if (epochRow && Number.isSafeInteger(epochRow.winningTile) && epochRow.winningTile >= 1) {
+      const fingerprint = `${epochRow.winningTile}|${epochRow.rewardPool ?? ""}|${epochRow.totalPool ?? ""}|${betCount}`;
+      const cached = resolvedEpochXpCache.get(epochKey);
+      if (cached && cached.fingerprint === fingerprint) {
+        epochSummaries.push(cached.summary);
+        continue;
+      }
+      resolvedFingerprintByKey.set(epochKey, fingerprint);
+    }
+    dirtyEpochNums.push(epochNum);
+  }
   await yieldEventLoop();
 
-  const bets: ReturnType<typeof getBetRowsByEpochs> = [];
-  for (let offset = 0; offset < epochKeys.length; offset += SEASON_XP_EPOCH_BATCH_SIZE) {
-    const batch = epochKeys.slice(offset, offset + SEASON_XP_EPOCH_BATCH_SIZE);
-    bets.push(...getBetRowsByEpochs(batch));
-    if (offset + SEASON_XP_EPOCH_BATCH_SIZE < epochKeys.length) {
+  for (let offset = 0; offset < dirtyEpochNums.length; offset += SEASON_XP_EPOCH_BATCH_SIZE) {
+    const batch = dirtyEpochNums.slice(offset, offset + SEASON_XP_EPOCH_BATCH_SIZE);
+    const batchBets = getBetRowsByEpochs(batch);
+    const betsByEpoch = new Map<string, BetStorageRow[]>();
+    for (const bet of batchBets) {
+      let list = betsByEpoch.get(bet.epoch);
+      if (!list) {
+        list = [];
+        betsByEpoch.set(bet.epoch, list);
+      }
+      list.push(bet);
+    }
+    for (const epochNum of batch) {
+      const epochKey = String(epochNum);
+      const epochBets = betsByEpoch.get(epochKey);
+      if (!epochBets || epochBets.length === 0) continue;
+      const summary = summarizeSeasonXpEpoch(epochKey, epochs[epochKey], epochBets);
+      epochSummaries.push(summary);
+      const fingerprint = resolvedFingerprintByKey.get(epochKey);
+      if (fingerprint) {
+        rememberResolvedEpochXp(epochKey, { fingerprint, summary });
+      }
+    }
+    if (offset + SEASON_XP_EPOCH_BATCH_SIZE < dirtyEpochNums.length) {
       await yieldEventLoop();
     }
   }
+
   const miningHourEpochs = normalizeMiningHourEpochIds(getMetaJson(MINING_HOUR_EPOCHS_META_KEY));
   const miningHourEpochSet = new Set<string>(miningHourEpochs);
   await yieldEventLoop();
 
-  const computed = computeSeasonXpBoard({
+  const computed = scoreSeasonXpFromEpochSummaries({
     epochs,
-    bets,
+    epochSummaries,
     targetAddress: null,
     miningHourEpochSet,
   });
@@ -81,7 +160,8 @@ export async function getSharedSeasonXpBoard(
   now = Date.now(),
   options: { forceFresh?: boolean } = {},
 ): Promise<CachedSeasonXpBoard> {
-  const boardCacheKey = `${seasonXpCacheGeneration}:${revision}`;
+  const seasonStartEpoch = getConfiguredSeasonStartEpoch();
+  const boardCacheKey = `${seasonXpCacheGeneration}:${seasonStartEpoch}:${revision}`;
   const cachedBoard = seasonXpBoardCache.getFresh(boardCacheKey, now);
   if (cachedBoard) return cachedBoard;
   const inflight = seasonXpBoardInflight.get(boardCacheKey);
@@ -91,16 +171,17 @@ export async function getSharedSeasonXpBoard(
     !options.forceFresh &&
     lastSeasonXpBoardEntry &&
     lastSeasonXpBoardEntry.generation === seasonXpCacheGeneration &&
+    lastSeasonXpBoardEntry.seasonStartEpoch === seasonStartEpoch &&
     now - lastSeasonXpBoardEntry.builtAt < SEASON_XP_BOARD_SWR_MIN_INTERVAL_MS
   ) {
     if (backgroundRefreshKey !== boardCacheKey) {
       backgroundRefreshKey = boardCacheKey;
       const bgGen = seasonXpCacheGeneration;
-      void computeSharedSeasonXpBoardAsync()
+      void computeSharedSeasonXpBoardAsync(seasonStartEpoch)
         .then((entry) => {
           if (bgGen === seasonXpCacheGeneration) {
             seasonXpBoardCache.set(boardCacheKey, entry, SEASON_XP_BOARD_CACHE_MS);
-            lastSeasonXpBoardEntry = { entry, builtAt: Date.now(), generation: bgGen };
+            lastSeasonXpBoardEntry = { entry, builtAt: Date.now(), generation: bgGen, seasonStartEpoch };
           }
         })
         .catch(() => undefined)
@@ -115,10 +196,10 @@ export async function getSharedSeasonXpBoard(
 
   const expectedGen = seasonXpCacheGeneration;
   const task = (async () => {
-    const entry = await computeSharedSeasonXpBoardAsync();
+    const entry = await computeSharedSeasonXpBoardAsync(seasonStartEpoch);
     if (expectedGen === seasonXpCacheGeneration) {
       seasonXpBoardCache.set(boardCacheKey, entry, SEASON_XP_BOARD_CACHE_MS);
-      lastSeasonXpBoardEntry = { entry, builtAt: Date.now(), generation: expectedGen };
+      lastSeasonXpBoardEntry = { entry, builtAt: Date.now(), generation: expectedGen, seasonStartEpoch };
     }
     return entry;
   })();
@@ -137,4 +218,5 @@ export function invalidateSharedSeasonXpBoardCache(): void {
   seasonXpCacheGeneration += 1;
   lastSeasonXpBoardEntry = null;
   backgroundRefreshKey = null;
+  resolvedEpochXpCache.clear();
 }

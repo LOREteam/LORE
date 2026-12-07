@@ -1,5 +1,4 @@
-import { NextResponse } from "next/server";
-import { applyNoStoreHeaders } from "../_lib/responseHeaders";
+import { applyNoStoreHeaders, jsonNoStore } from "../_lib/responseHeaders";
 import {
   beginRouteMetric,
   failRouteMetric,
@@ -38,10 +37,6 @@ let recentWinsInflight: Promise<RecentWinsPayload> | null = null;
 let recentWinsRefreshPromise: Promise<void> | null = null;
 let recentWinsBuildSeq = 0;
 let recentWinsAppliedSeq = 0;
-
-function jsonNoStore(payload: RecentWinsPayload, status = 200) {
-  return applyNoStoreHeaders(NextResponse.json(payload, { status }));
-}
 
 function commitRecentWinsCache(
   payload: RecentWinsPayload,

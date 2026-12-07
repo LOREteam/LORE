@@ -4,6 +4,7 @@ import { log } from "../lib/logger";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { loadChatAuthSession } from "../lib/chatSessionClient";
 import { normalizeChatAuthAddress } from "../lib/chatAuth";
+import { shortenAddress } from "../lib/utils";
 import {
   emptyChatProfile,
   fetchRemoteChatProfile,
@@ -113,7 +114,7 @@ export function useChatProfile(walletAddress: string | null, auth?: ChatAuthCont
     };
   }, [normalizedWallet]);
 
-  const displayName = profile.name || (walletAddress ? shortenAddr(walletAddress) : "Anon");
+  const displayName = profile.name || (walletAddress ? shortenAddress(walletAddress) : "Anon");
 
   const effectiveAvatar = profile.customAvatar ?? profile.avatar;
 
@@ -141,8 +142,4 @@ export function useChatProfile(walletAddress: string | null, auth?: ChatAuthCont
   }, [ensureChatAuth, normalizedWallet, persistRemoteProfile, profile]);
 
   return { profile, displayName, effectiveAvatar, updateProfile };
-}
-
-function shortenAddr(addr: string): string {
-  return `${addr.slice(0, 6)}...${addr.slice(-4)}`;
 }

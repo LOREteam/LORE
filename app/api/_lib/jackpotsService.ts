@@ -415,31 +415,6 @@ export async function isRecoveryContextCurrent(
   }
 }
 
-export async function isRecoveryPersistenceContextCurrent(
-  context: FinalizedRecoveryContext,
-  budget?: JackpotRecoveryBudget,
-) {
-  if (
-    context.durableThroughBlock === null ||
-    context.durableCheckpointHash === null ||
-    !(await isRecoveryContextCurrent(context, budget))
-  ) {
-    return false;
-  }
-  if (context.durableThroughBlock === context.blockNumber) return true;
-  try {
-    const checkpointHash = normalizeRecoveryBlockHash(
-      (await runBudgetedJackpotRecoveryRpc(
-        budget,
-        () => publicClient.getBlock({ blockNumber: context.durableThroughBlock! }),
-      )).hash,
-    );
-    return checkpointHash === context.durableCheckpointHash;
-  } catch {
-    return false;
-  }
-}
-
 let jackpotResponseCache: JackpotCacheEntry | null = null;
 let jackpotBackgroundRecoveryPromise: Promise<void> | null = null;
 let jackpotBackgroundRecoveryStartedAt = 0;

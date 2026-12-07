@@ -1,6 +1,7 @@
 "use client";
 
 import { useMemo } from 'react';
+import { usePathname } from 'next/navigation';
 import { PrivyProvider, type PrivyClientConfig } from '@privy-io/react-auth';
 import { WagmiProvider as PrivyWagmiProvider, createConfig } from '@privy-io/wagmi';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -77,11 +78,17 @@ export const wagmiConfig = createConfig({
   },
 });
 
+const STATIC_PUBLIC_ROUTES = new Set(["/privacy", "/terms", "/jackpot-win"]);
+
 export default function Providers({ children }: { children: React.ReactNode }) {
+  const pathname = usePathname();
+  const normalizedPathname = pathname ? pathname.replace(/\/+$/, "") || "/" : "";
+  const isStaticPublicRoute = STATIC_PUBLIC_ROUTES.has(normalizedPathname);
+
   const allowPrivyFallback = APP_CHAIN.id !== 59144;
   const privyAppId = process.env.NEXT_PUBLIC_PRIVY_APP_ID?.trim()
     || (allowPrivyFallback ? DEV_PRIVY_APP_ID : undefined);
-  if (!privyAppId) {
+  if (!isStaticPublicRoute && !privyAppId) {
     throw new Error("NEXT_PUBLIC_PRIVY_APP_ID is required for mainnet/production");
   }
 
@@ -112,6 +119,10 @@ export default function Providers({ children }: { children: React.ReactNode }) {
     },
   } satisfies PrivyClientConfig), []);
 
+  if (isStaticPublicRoute) {
+    return <>{children}</>;
+  }
+
   const secureAppTree = (
     <QueryClientProvider client={queryClient}>
       <PrivyWagmiProvider config={wagmiConfig}>
@@ -122,7 +133,7 @@ export default function Providers({ children }: { children: React.ReactNode }) {
 
   return (
     <PrivyProvider
-      appId={privyAppId}
+      appId={privyAppId!}
       config={privyConfig}
     >
       {secureAppTree}

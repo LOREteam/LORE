@@ -35,7 +35,7 @@ interface AnalyticsDepositsPanelProps {
   hasMore: boolean;
 }
 
-type DepositOutcome = "won" | "lost" | "pending";
+type DepositOutcome = "won" | "near_miss" | "lost" | "pending";
 type DepositOutcomeFilter = "all" | DepositOutcome;
 
 function formatGroupedAmountString(raw: string): string {
@@ -67,7 +67,14 @@ function deriveDepositOutcome(deposit: DepositEntry): {
     deposit.winningTile <= GRID_SIZE;
   const winningTile = isResolved ? deposit.winningTile : null;
   const userWon = winningTile !== null && deposit.tileIds.includes(winningTile);
-  const outcome: DepositOutcome = !isResolved ? "pending" : userWon ? "won" : "lost";
+  const hasNearMissReward = !userWon && typeof deposit.reward === "number" && deposit.reward > 0;
+  const outcome: DepositOutcome = !isResolved
+    ? "pending"
+    : userWon
+      ? "won"
+      : hasNearMissReward
+        ? "near_miss"
+        : "lost";
   return { isResolved, winningTile, userWon, outcome };
 }
 
@@ -89,23 +96,27 @@ export const AnalyticsDepositsPanel = React.memo(function AnalyticsDepositsPanel
   hasMore,
 }: AnalyticsDepositsPanelProps) {
   const [outcomeFilter, setOutcomeFilter] = useState<DepositOutcomeFilter>("all");
+  const [filteredLimit, setFilteredLimit] = useState<number>(30);
 
   const outcomeSummary = useMemo(() => {
     const list = deposits ?? [];
     let won = 0;
+    let nearMiss = 0;
     let lost = 0;
     let pending = 0;
     for (const deposit of list) {
       const { outcome } = deriveDepositOutcome(deposit);
       if (outcome === "won") won += 1;
+      else if (outcome === "near_miss") nearMiss += 1;
       else if (outcome === "lost") lost += 1;
       else pending += 1;
     }
-    const resolved = won + lost;
+    const resolved = won + nearMiss + lost;
     const winRatePct = resolved > 0 ? Math.round((won / resolved) * 100) : 0;
     return {
       total: list.length,
       won,
+      nearMiss,
       lost,
       pending,
       resolved,
@@ -113,11 +124,16 @@ export const AnalyticsDepositsPanel = React.memo(function AnalyticsDepositsPanel
     };
   }, [deposits]);
 
-  const displayedSource = useMemo(() => {
+  const filteredMatches = useMemo(() => {
     if (outcomeFilter === "all") return visibleDeposits;
     const base = deposits ?? visibleDeposits;
     return base.filter((deposit) => deriveDepositOutcome(deposit).outcome === outcomeFilter);
   }, [deposits, outcomeFilter, visibleDeposits]);
+
+  const displayedSource = useMemo(() => {
+    if (outcomeFilter === "all") return filteredMatches;
+    return filteredMatches.slice(0, filteredLimit);
+  }, [filteredLimit, filteredMatches, outcomeFilter]);
 
   const visibleRows = useMemo(
     () =>
@@ -183,6 +199,7 @@ export const AnalyticsDepositsPanel = React.memo(function AnalyticsDepositsPanel
   const filterOptions: Array<{ id: DepositOutcomeFilter; label: string; count: number }> = [
     { id: "all", label: "All", count: outcomeSummary.total },
     { id: "won", label: "Won", count: outcomeSummary.won },
+    ...(outcomeSummary.nearMiss > 0 ? [{ id: "near_miss" as const, label: "Near-Miss", count: outcomeSummary.nearMiss }] : []),
     { id: "lost", label: "Lost", count: outcomeSummary.lost },
     { id: "pending", label: "Pending", count: outcomeSummary.pending },
   ];
@@ -431,7 +448,10 @@ export const AnalyticsDepositsPanel = React.memo(function AnalyticsDepositsPanel
                     key={option.id}
                     type="button"
                     aria-pressed={active}
-                    onClick={() => setOutcomeFilter(option.id)}
+                    onClick={() => {
+                      setOutcomeFilter(option.id);
+                      setFilteredLimit(30);
+                    }}
                     className={`inline-flex min-h-11 min-w-11 items-center gap-1.5 rounded-lg border px-3 text-[13px] font-semibold transition-colors duration-150 sm:min-h-9 ${uiTokens.focusRing} ${
                       active
                         ? "border-amber-400/55 bg-[#29231c] text-amber-200 shadow-[inset_0_1px_0_rgba(251,191,36,0.18)]"
@@ -454,7 +474,7 @@ export const AnalyticsDepositsPanel = React.memo(function AnalyticsDepositsPanel
 
           {visibleRows.length === 0 ? (
             <div className="rounded-xl border border-[#454a54]/55 bg-[#1b1e25]/92 px-4 py-6 text-center text-[13px] text-[#cbbda9]">
-              No {outcomeFilter === "won" ? "winning" : outcomeFilter === "lost" ? "missed" : "pending"} deposits in the loaded history.
+              No {outcomeFilter === "won" ? "winning" : outcomeFilter === "near_miss" ? "near-miss" : outcomeFilter === "lost" ? "missed" : "pending"} deposits in the loaded history.
             </div>
           ) : (
             <UiTable aria-label="Deposit history" tone="violet" maxHeightClass="max-h-[360px]" className="border-[#454a54]/60 bg-[#15181e]">
@@ -545,6 +565,20 @@ export const AnalyticsDepositsPanel = React.memo(function AnalyticsDepositsPanel
                                   </UiBadge>
                                 )}
                               </>
+                            ) : row.outcome === "near_miss" && row.winningTile !== null ? (
+                              <>
+                                <span className="lore-nums inline-flex items-center rounded border border-violet-400/45 bg-violet-500/15 px-2 py-0.5 text-xs font-semibold tabular-nums text-violet-200">
+                                  Tile #{row.winningTile}
+                                </span>
+                                <UiBadge tone="violet" size="xs" pill uppercase>
+                                  Near-Miss
+                                </UiBadge>
+                                {typeof row.reward === "number" && row.reward > 0 && (
+                                  <UiBadge tone="amber" size="xs" pill uppercase className="lore-nums tabular-nums">
+                                    +{formatGroupedNumber(row.reward, 2)} LINEA
+                                  </UiBadge>
+                                )}
+                              </>
                             ) : row.outcome === "lost" && row.winningTile !== null ? (
                               <>
                                 <span className="lore-nums inline-flex items-center rounded border border-[#454a54]/60 bg-[#20242c] px-2 py-0.5 text-xs font-semibold tabular-nums text-[#dfd4c3]">
@@ -602,6 +636,17 @@ export const AnalyticsDepositsPanel = React.memo(function AnalyticsDepositsPanel
               className="mt-2.5 min-h-11 min-w-11 text-[#dfd4c3] hover:text-[#f3ece1] sm:min-h-9"
             >
               Show more ({(deposits.length - visibleCount).toLocaleString("en-US")} remaining)
+            </UiButton>
+          )}
+          {outcomeFilter !== "all" && filteredMatches.length > filteredLimit && (
+            <UiButton
+              onClick={() => setFilteredLimit((prev) => prev + 30)}
+              variant="ghost"
+              size="sm"
+              fullWidth
+              className="mt-2.5 min-h-11 min-w-11 text-[#dfd4c3] hover:text-[#f3ece1] sm:min-h-9"
+            >
+              Show more ({(filteredMatches.length - filteredLimit).toLocaleString("en-US")} remaining)
             </UiButton>
           )}
         </>

@@ -30,7 +30,12 @@ async function main() {
   assert.equal(requestGuard.isCurrent(pendingA), false, "a late A response must be rejected after switching to B");
   assert.equal(requestGuard.isCurrent(pendingB), true, "the B request must remain eligible after the switch");
 
-  const indexerSource = readFileSync(new URL("./indexer.ts", import.meta.url), "utf8");
+  const indexerSource = [
+    "./indexer.ts",
+    "./indexer/indexerRpc.ts",
+    "./indexer/indexerLogProcessor.ts",
+    "./indexer/indexerMaintenance.ts",
+  ].map((file) => readFileSync(new URL(file, import.meta.url), "utf8")).join("\n");
   assert.match(
     indexerSource,
     /const rewardBatchClaimTxs = new Set\([\s\S]*rewardBatchClaimedSig[\s\S]*topic0 === rewardClaimedSig[\s\S]*rewardBatchClaimTxs\.has/,

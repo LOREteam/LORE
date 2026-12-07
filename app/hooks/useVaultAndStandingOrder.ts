@@ -1,8 +1,10 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { encodeFunctionData, formatUnits, maxUint256, type Abi, type PublicClient } from "viem";
-import { APP_CHAIN_ID, CONTRACT_ADDRESS, GAME_ABI, TX_RECEIPT_TIMEOUT_MS } from "../lib/constants";
+import { encodeFunctionData, formatUnits, type Abi, type PublicClient } from "viem";
+import { APP_CHAIN_ID, CONTRACT_ADDRESS, GAME_ABI, LINEA_TOKEN_ADDRESS, TOKEN_ABI, TX_RECEIPT_TIMEOUT_MS } from "../lib/constants";
+import { resolvePreferredApprovalAmount } from "../lib/approvalPolicy";
+import { trySendEip5792AtomicBatch } from "../lib/eip5792Batch";
 import { estimateLineaGasAndFees } from "../lib/lineaEstimateGasShadow";
 import {
   assertNormalFeeBudget,
@@ -31,6 +33,9 @@ export function formatVaultActionError(error: unknown): string {
   const flat = flattenErrorMessage(error);
   if (flat.includes("solostandingepochcannotresolve")) {
     return "Round paused by Solo Guard (waiting for a 2nd player).";
+  }
+  if (flat.includes("unsettledstandingorder")) {
+    return "Previous Batch order has >250 unsettled rounds. Click 'Settle' first, then place a new order.";
   }
   if (flat.includes("standingorderalreadyactive")) {
     return "An active Batch order already exists. Cancel or wait for it to finish first.";
@@ -402,12 +407,64 @@ export function useVaultAndStandingOrder({
       inFlightRef.current = true;
       setActiveAction(action);
       try {
-        // Run ensureAllowance before acquiring EOA nonce lease to prevent Web Lock self-contention.
-        if (requiredApprovalWei > 0n && ensureAllowance) {
-          await ensureAllowance(requiredApprovalWei, undefined, maxUint256);
+        const actor = actorAddress as `0x${string}`;
+        const preferredApprovalWei =
+          requiredApprovalWei > 0n ? resolvePreferredApprovalAmount(requiredApprovalWei) : 0n;
+
+        // Opportunistic EIP-5792 1-click atomic batching (`approve + action`) for external wallets
+        // that advertise atomic batching capability; falls back cleanly to standard 2-step flow.
+        if (requiredApprovalWei > 0n && !sendTransactionSilent) {
+          let currentAllowance = 0n;
+          try {
+            const rawAllowance = await withMiningRpcTimeout(
+              publicClient.readContract({
+                address: LINEA_TOKEN_ADDRESS,
+                abi: TOKEN_ABI,
+                functionName: "allowance",
+                args: [actor, CONTRACT_ADDRESS],
+              }),
+              "vault.allowanceBeforeBatch",
+              4_000,
+            );
+            if (typeof rawAllowance === "bigint") currentAllowance = rawAllowance;
+          } catch {
+            // Fall through to standard flow if allowance read fails.
+          }
+          if (currentAllowance < requiredApprovalWei) {
+            const approveData = encodeFunctionData({
+              abi: TOKEN_ABI,
+              functionName: "approve",
+              args: [CONTRACT_ADDRESS, preferredApprovalWei],
+            });
+            const actionData = encodeFunctionData({
+              abi: GAME_ABI,
+              functionName,
+              args: args as never,
+            });
+            const batchResult = await trySendEip5792AtomicBatch({
+              chainId: APP_CHAIN_ID,
+              from: actor,
+              calls: [
+                { to: LINEA_TOKEN_ADDRESS, data: approveData },
+                { to: CONTRACT_ADDRESS, data: actionData },
+              ],
+            });
+            if (batchResult.supported) {
+              if (batchResult.hash) {
+                await publicClient.waitForTransactionReceipt({ hash: batchResult.hash, timeout: TX_RECEIPT_TIMEOUT_MS });
+              }
+              notify?.(successMessage, "success");
+              await refreshVaultState();
+              onStateMutated?.();
+              return true;
+            }
+          }
         }
 
-        const actor = actorAddress as `0x${string}`;
+        // Run ensureAllowance before acquiring EOA nonce lease to prevent Web Lock self-contention.
+        if (requiredApprovalWei > 0n && ensureAllowance) {
+          await ensureAllowance(requiredApprovalWei, undefined, preferredApprovalWei);
+        }
         let hash: `0x${string}`;
         let lease: { release: () => void } | null = null;
         try {
@@ -580,7 +637,7 @@ export function useVaultAndStandingOrder({
   );
 
   const settleStandingOrder = useCallback(
-    async (maxEpochs = 100) => {
+    async (maxEpochs = 250) => {
       return sendContractTx(
         "settle-order",
         "settleStandingOrder",

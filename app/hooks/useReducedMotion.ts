@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   REDUCED_MOTION_CHANGE_EVENT,
   REDUCED_MOTION_STORAGE_KEY,
@@ -80,5 +80,8 @@ export function useReducedMotion() {
     window.dispatchEvent(new CustomEvent(REDUCED_MOTION_CHANGE_EVENT, { detail: enabled }));
   }, []);
 
-  return { reducedMotion, setReducedMotion, motionReady };
+  return useMemo(
+    () => ({ reducedMotion, setReducedMotion, motionReady }),
+    [reducedMotion, setReducedMotion, motionReady],
+  );
 }

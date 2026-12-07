@@ -125,6 +125,35 @@ assert.throws(
   /linea_fee_field_cap_exceeded field=maxFeePerGas/,
   "an adversarial RPC EIP-1559 estimate must remain rejected after the normal bump transform",
 );
+const trimmedSepoliaFees = lineaFees.getLineaFeeOverrides(
+  { maxFeePerGas: 40_121_521_775n, maxPriorityFeePerGas: 40_121_521_767n },
+  59141,
+);
+assert.equal(
+  trimmedSepoliaFees?.maxPriorityFeePerGas,
+  80_000_000n,
+  "inflated Sepolia RPC priority fee must be capped to LINEA_SEPOLIA_PRIORITY_CAP",
+);
+assert.ok(
+  trimmedSepoliaFees && trimmedSepoliaFees.maxFeePerGas <= 2_000_000_000n,
+  "trimmed Sepolia priority fee must not leave maxFeePerGas inflated when baseFee is tiny",
+);
+assert.doesNotThrow(
+  () => lineaFees.assertNormalFeeBudget(trimmedSepoliaFees, 250_000n, 59141),
+  "inflated Sepolia maxPriorityFeePerGas with tiny baseFee must pass after trimming excess priority",
+);
+assert.throws(
+  () => lineaFees.assertNormalFeeBudget(
+    lineaFees.getLineaFeeOverrides(
+      { maxFeePerGas: 140_000_000_000n, maxPriorityFeePerGas: 40_000_000_000n },
+      59141,
+    ),
+    21_000n,
+    59141,
+  ),
+  /linea_fee_field_cap_exceeded field=maxFeePerGas/,
+  "adversarial huge baseFee + huge priority on Sepolia must still be rejected",
+);
 let terminalMiningFeeError;
 try {
   lineaFees.assertNormalFeeBudget(

@@ -6,10 +6,8 @@ import { parseRequiredNonNegativeBigIntEnv } from "./envParsing";
 
 export type LineaNetwork = "mainnet" | "sepolia";
 
-export const DEFAULT_LINEA_NETWORK: LineaNetwork = "sepolia";
-
 export const DEFAULT_SEPOLIA_CONTRACT_ADDRESS =
-  "0x935d811157e8d789794f64ec5efcccedef4c2ffb" as const;
+  "0xb5a2ef4521b47654f2c7939465af0514a7a8916f" as const;
 
 export const DEFAULT_SEPOLIA_LINEA_TOKEN_ADDRESS =
   "0xad986c50d411055484d38bf779ba2450a42afd60" as const;
@@ -29,7 +27,7 @@ export const DEFAULT_SEPOLIA_EXPECTED_CURRENT_FEE_RECIPIENT_ADDRESS =
 export const DEFAULT_SEPOLIA_EXPECTED_CURRENT_EPOCH_DURATION = 60;
 export const DEFAULT_SEPOLIA_EXPECTED_CURRENT_EPOCH_BLOCKS = 10;
 
-export const DEFAULT_INDEXER_START_BLOCK = 34_069_356;
+export const DEFAULT_INDEXER_START_BLOCK = 34_073_689;
 
 export const DEFAULT_INDEXER_RECONCILE_INTERVAL_MS = 120_000;
 export const DEFAULT_INDEXER_RECONCILE_MAX_EPOCHS_PER_PASS = 8;

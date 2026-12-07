@@ -8,6 +8,7 @@ export interface JackpotVisualTheme {
   cardCaption: string;
   payoutName: string;
   ogArt: string;
+  bannerArt: string;
   colors: {
     title: string;
     amount: string;
@@ -62,6 +63,7 @@ export const JACKPOT_VISUAL_THEMES: Record<JackpotVisualKind, JackpotVisualTheme
     cardCaption: "Surge (2h) Jackpot",
     payoutName: "Surge payout",
     ogArt: "/jackpot-og-daily-painted.png",
+    bannerArt: "/jackpot-og-daily-painted.webp",
     colors: {
       title: "#fff0a8",
       amount: "#ffffff",
@@ -114,6 +116,7 @@ export const JACKPOT_VISUAL_THEMES: Record<JackpotVisualKind, JackpotVisualTheme
     cardCaption: "Grand (72h) Jackpot",
     payoutName: "Grand payout",
     ogArt: "/jackpot-og-weekly-painted.png",
+    bannerArt: "/jackpot-og-weekly-painted.webp",
     colors: {
       title: "#f5e8ff",
       amount: "#ffffff",
@@ -166,6 +169,7 @@ export const JACKPOT_VISUAL_THEMES: Record<JackpotVisualKind, JackpotVisualTheme
     cardCaption: "Surge (2h) + Grand (72h)",
     payoutName: "Twin pool payout",
     ogArt: "/jackpot-og-weekly-painted.png",
+    bannerArt: "/jackpot-og-weekly-painted.webp",
     colors: {
       title: "#fff0c8",
       amount: "#ffffff",

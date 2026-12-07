@@ -129,10 +129,10 @@ export default function LineaOreClient({
         id="lore-main-content"
         tabIndex={-1}
         data-hub-locked={isHubTab ? "true" : undefined}
-        className={`relative z-10 flex min-w-0 flex-1 flex-col overflow-visible p-2 pb-[calc(5.25rem+env(safe-area-inset-bottom))] sm:p-3 md:pb-20 lg:pl-7 lg:pr-5 xl:pl-10 xl:pr-6 lg:overflow-x-hidden focus:outline-none ${
+        className={`relative z-10 flex min-w-0 flex-1 flex-col overflow-visible p-2 sm:p-3 min-[900px]:pb-20 lg:pl-7 lg:pr-5 xl:pl-10 xl:pr-6 lg:overflow-x-hidden focus:outline-none ${
           isHubTab
-            ? "lg:h-dvh lg:overflow-hidden lg:py-2.5 lg:pt-2.5 lg:pb-2.5"
-            : "lg:h-dvh lg:overflow-y-auto lg:py-3 lg:pt-3 lg:pb-6"
+            ? "pb-[calc(11.5rem+env(safe-area-inset-bottom))] lg:h-dvh lg:overflow-hidden lg:py-2.5 lg:pt-2.5 lg:pb-2.5"
+            : "pb-[calc(5.25rem+env(safe-area-inset-bottom))] lg:h-dvh lg:overflow-y-auto lg:py-3 lg:pt-3 lg:pb-6"
         }`}
       >
         <div className={`mx-auto flex w-full max-w-[1680px] flex-1 flex-col ${isHubTab ? "lg:min-h-0" : ""}`}>

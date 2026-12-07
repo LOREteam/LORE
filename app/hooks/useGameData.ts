@@ -13,9 +13,11 @@ import { useGameLiveStateSnapshot, type LiveStateApiResponse } from "./useGameLi
 import { getFormattedBalance } from "../lib/balanceFormatting";
 import { deriveCurrentRoundEvidence, type CurrentRoundEvidence } from "../lib/currentRoundEvidence";
 import { useGamePollingConfig } from "./useGamePollingConfig";
-import { useGameTileUserCounts } from "./useGameTileUserCounts";
+import { createZeroTileUserCounts } from "./useGameData.helpers";
 import { useGameUserBets } from "./useGameUserBets";
 import { useGameWalletContext } from "./useGameWalletContext";
+
+const ZERO_TILE_USER_COUNTS = Object.freeze(createZeroTileUserCounts()) as unknown as number[];
 
 function shallowEqualObject<T extends object>(left: T | null, right: T | null): boolean {
   if (Object.is(left, right)) return true;
@@ -302,12 +304,12 @@ export function useGameData(options?: UseGameDataOptions) {
     refetchUserBets,
   });
 
-  const { tileUserCounts } = useGameTileUserCounts({
-    gridDisplayEpochBigInt,
-    liveGrid,
-    serverStateMatchesGrid,
-    fallbackTileUserCounts,
-  });
+  const tileUserCounts = useMemo(() => {
+    if (!gridDisplayEpochBigInt || !liveGrid || !serverStateMatchesGrid || !fallbackTileUserCounts) {
+      return ZERO_TILE_USER_COUNTS;
+    }
+    return fallbackTileUserCounts;
+  }, [fallbackTileUserCounts, gridDisplayEpochBigInt, liveGrid, serverStateMatchesGrid]);
 
   useGameCountdown({
     effectiveEpochEndTime,

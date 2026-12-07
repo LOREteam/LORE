@@ -209,9 +209,18 @@ export function useDemoMode() {
     }));
   }, [commitState]);
 
+  const advanceIdleDemoRound = useCallback(() => {
+    setDemoState((prev) => {
+      const next = { ...prev, round: prev.round + 1 };
+      demoStateRef.current = next;
+      return next;
+    });
+  }, []);
+
   return {
     demoState,
     commitDemoState: commitState,
+    advanceIdleDemoRound,
     setDemoEnabled,
     resetDemoBalance,
   };
@@ -219,7 +228,7 @@ export function useDemoMode() {
 
 export function useDemoHubSimulation(options?: { passive?: boolean }) {
   const passive = options?.passive === true;
-  const { demoState, commitDemoState, setDemoEnabled, resetDemoBalance } = useDemoMode();
+  const { demoState, commitDemoState, advanceIdleDemoRound, setDemoEnabled, resetDemoBalance } = useDemoMode();
   const [selectedTiles, setSelectedTiles] = useState<number[]>([]);
   const [bets, setBets] = useState<Record<number, number>>({});
   const [timeLeft, setTimeLeft] = useState<number>(DEMO_ROUND_DURATION_SEC);
@@ -227,6 +236,7 @@ export function useDemoHubSimulation(options?: { passive?: boolean }) {
   const [winningTileId, setWinningTileId] = useState<number | null>(null);
   const [lastResult, setLastResult] = useState<DemoRoundResult | null>(null);
   const [recentWins, setRecentWins] = useState<RecentWin[]>([]);
+  const [demoNotice, setDemoNotice] = useState<string | null>(null);
   const revealTimeoutRef = useRef<number | null>(null);
 
   const basePools = useMemo(() => createDemoTilePools(demoState.round), [demoState.round]);
@@ -284,13 +294,18 @@ export function useDemoHubSimulation(options?: { passive?: boolean }) {
           ].slice(0, 10),
         );
       }
-      commitDemoState((prev) => ({
-        ...prev,
-        balance: Number((prev.balance + outcome.payout).toFixed(4)),
-        round: prev.round + 1,
-        totalRounds: prev.totalRounds + (outcome.totalStaked > 0 ? 1 : 0),
-        totalWins: prev.totalWins + (outcome.won ? 1 : 0),
-      }));
+      if (outcome.totalStaked > 0) {
+        commitDemoState((prev) => ({
+          ...prev,
+          balance: Number((prev.balance + outcome.payout).toFixed(4)),
+          round: prev.round + 1,
+          totalRounds: prev.totalRounds + 1,
+          totalWins: prev.totalWins + (outcome.won ? 1 : 0),
+        }));
+      } else {
+        // Avoid writing localStorage every 15s when demo mode is idle with zero bets.
+        advanceIdleDemoRound();
+      }
       setBets({});
       setWinningTileId(null);
       setIsRevealing(false);
@@ -298,7 +313,7 @@ export function useDemoHubSimulation(options?: { passive?: boolean }) {
       timeLeftRef.current = DEMO_ROUND_DURATION_SEC;
       setTimeLeft(DEMO_ROUND_DURATION_SEC);
     }, 1500);
-  }, [commitDemoState, demoState.enabled]);
+  }, [advanceIdleDemoRound, commitDemoState, demoState.enabled]);
 
   useEffect(() => {
     if (passive || !demoState.enabled) {
@@ -312,6 +327,7 @@ export function useDemoHubSimulation(options?: { passive?: boolean }) {
       setSelectedTiles([]);
       setBets({});
       setLastResult(null);
+      setDemoNotice(null);
       if (!demoState.enabled) {
         setRecentWins([]);
       }
@@ -344,6 +360,7 @@ export function useDemoHubSimulation(options?: { passive?: boolean }) {
 
   const toggleTile = useCallback((tileId: number) => {
     if (isRevealingRef.current) return;
+    setDemoNotice(null);
     setSelectedTiles((prev) =>
       prev.includes(tileId) ? prev.filter((id) => id !== tileId) : [...prev, tileId],
     );
@@ -351,17 +368,40 @@ export function useDemoHubSimulation(options?: { passive?: boolean }) {
 
   const quickPickTiles = useCallback((tileIds: number[]) => {
     if (isRevealingRef.current) return;
+    setDemoNotice(null);
     setSelectedTiles(tileIds.filter((id) => Number.isInteger(id) && id >= 1 && id <= GRID_SIZE));
   }, []);
 
-  const placeDemoBet = useCallback(
-    async (betAmountStr: string) => {
-      if (!demoState.enabled || isRevealingRef.current) return;
-      const amount = Number.parseFloat(betAmountStr.replace(",", "."));
-      if (!Number.isFinite(amount) || amount < MIN_BET_PER_TILE_LINEA || selectedTiles.length === 0) return;
-      const totalCost = Number((amount * selectedTiles.length).toFixed(4));
-      if (totalCost > demoState.balance) return;
+  const handleResetDemoBalance = useCallback(() => {
+    setDemoNotice(null);
+    resetDemoBalance();
+  }, [resetDemoBalance]);
 
+  const placeDemoBet = useCallback(
+    async (betAmountStr: string): Promise<boolean> => {
+      if (!demoState.enabled) return false;
+      if (isRevealingRef.current) {
+        setDemoNotice("Round is revealing — wait for the next demo round.");
+        return false;
+      }
+      if (selectedTiles.length === 0) {
+        setDemoNotice("Select at least 1 tile on the grid first.");
+        return false;
+      }
+      const amount = Number.parseFloat(betAmountStr.replace(",", "."));
+      if (!Number.isFinite(amount) || amount < MIN_BET_PER_TILE_LINEA) {
+        setDemoNotice(`Minimum demo bet is ${MIN_BET_PER_TILE_LINEA} LINEA per tile.`);
+        return false;
+      }
+      const totalCost = Number((amount * selectedTiles.length).toFixed(4));
+      if (totalCost > demoState.balance) {
+        setDemoNotice(
+          `Not enough demo balance (${demoState.balance.toFixed(2)} LINEA). Click Reset 1,000 to refill.`,
+        );
+        return false;
+      }
+
+      setDemoNotice(null);
       commitDemoState((prev) => ({
         ...prev,
         balance: Number(Math.max(0, prev.balance - totalCost).toFixed(4)),
@@ -375,6 +415,7 @@ export function useDemoHubSimulation(options?: { passive?: boolean }) {
         return next;
       });
       setSelectedTiles([]);
+      return true;
     },
     [commitDemoState, demoState.balance, demoState.enabled, selectedTiles],
   );
@@ -407,23 +448,48 @@ export function useDemoHubSimulation(options?: { passive?: boolean }) {
   const hasMyWinningBet =
     winningTileId !== null && Number.isFinite(bets[winningTileId]) && bets[winningTileId] > 0;
 
-  return {
-    demoState,
-    setDemoEnabled,
-    resetDemoBalance,
-    selectedTiles,
-    bets,
-    timeLeft,
-    isRevealing,
-    winningTileId: winningTileId !== null ? winningTileId + 1 : null,
-    hasMyWinningBet,
-    lastResult,
-    recentWins,
-    totalPool,
-    tileViewData,
-    toggleTile,
-    quickPickTiles,
-    placeDemoBet,
-    triggerReveal,
-  };
+  const resolvedWinningTileId = winningTileId !== null ? winningTileId + 1 : null;
+
+  return useMemo(
+    () => ({
+      demoState,
+      setDemoEnabled,
+      resetDemoBalance: handleResetDemoBalance,
+      selectedTiles,
+      bets,
+      timeLeft,
+      isRevealing,
+      winningTileId: resolvedWinningTileId,
+      hasMyWinningBet,
+      lastResult,
+      demoNotice,
+      recentWins,
+      totalPool,
+      tileViewData,
+      toggleTile,
+      quickPickTiles,
+      placeDemoBet,
+      triggerReveal,
+    }),
+    [
+      demoState,
+      setDemoEnabled,
+      handleResetDemoBalance,
+      selectedTiles,
+      bets,
+      timeLeft,
+      isRevealing,
+      resolvedWinningTileId,
+      hasMyWinningBet,
+      lastResult,
+      demoNotice,
+      recentWins,
+      totalPool,
+      tileViewData,
+      toggleTile,
+      quickPickTiles,
+      placeDemoBet,
+      triggerReveal,
+    ],
+  );
 }

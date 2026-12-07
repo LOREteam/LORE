@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   normalizeChatWalletCandidates,
   persistStableChatWalletAddress,
@@ -8,9 +8,14 @@ import {
 } from "../lib/chatWalletRuntime";
 
 export function useStableChatWalletAddress(...addresses: Array<string | null | undefined>) {
-  const candidates = useMemo(() => {
-    return normalizeChatWalletCandidates(addresses);
-  }, [addresses]);
+  const candidatesKey = addresses
+    .map((value) => (typeof value === "string" ? value.trim().toLowerCase() : ""))
+    .join("|");
+  const candidates = useMemo(
+    () => normalizeChatWalletCandidates(addresses),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [candidatesKey],
+  );
 
   const [stableAddress, setStableAddress] = useState<`0x${string}` | null>(() => {
     return selectStableChatWalletAddress(
@@ -18,6 +23,7 @@ export function useStableChatWalletAddress(...addresses: Array<string | null | u
       candidates,
     );
   });
+  const lastPersistedRef = useRef<string | null | undefined>(undefined);
 
   useEffect(() => {
     const next = selectStableChatWalletAddress(
@@ -30,7 +36,10 @@ export function useStableChatWalletAddress(...addresses: Array<string | null | u
       setStableAddress(next);
     }
 
-    if (typeof window !== "undefined") persistStableChatWalletAddress(window.localStorage, next);
+    if (typeof window !== "undefined" && lastPersistedRef.current !== next) {
+      lastPersistedRef.current = next;
+      persistStableChatWalletAddress(window.localStorage, next);
+    }
   }, [candidates, stableAddress]);
 
   return stableAddress;

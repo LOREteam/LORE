@@ -141,6 +141,11 @@ export function useLineaOreClientRuntime({
   }, [normalizedEmbeddedAddress, wallet.authenticated, wallet.embeddedWalletSyncing, walletSetupIdentity]);
 
 
+  const refetchGameTokenBalance = gameData.refetchTokenBalance;
+  const handleAncillaryRewardClaimed = useCallback(() => {
+    void refetchGameTokenBalance();
+  }, [refetchGameTokenBalance]);
+
   const ancillaryState = usePageAncillaryData({
     activeTab: shell.activeTab,
     isPageVisible: shell.isPageVisible,
@@ -150,9 +155,7 @@ export function useLineaOreClientRuntime({
     notify: shell.notify,
     sendTransactionSilent: wallet.sendTransactionSilent,
     writeContractAsync: forwardWriteContractAsync,
-    onRewardClaimed: () => {
-      void gameData.refetchTokenBalance();
-    },
+    onRewardClaimed: handleAncillaryRewardClaimed,
   });
 
   const walletRuntime = useLineaOreWalletRuntime({

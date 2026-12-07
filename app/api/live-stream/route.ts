@@ -30,6 +30,7 @@ type SerializedLiveFrame = {
 type StreamSubscriber = {
   lastSignature: string;
   expiresAt: number;
+  presenceKey: string;
   enqueue: (bytes: Uint8Array) => boolean;
   close: () => void;
 };
@@ -116,7 +117,9 @@ function broadcastSharedHeartbeat() {
       subscriber.close();
       continue;
     }
-    subscriber.enqueue(HEARTBEAT_FRAME_BYTES);
+    if (subscriber.enqueue(HEARTBEAT_FRAME_BYTES)) {
+      touchOnlinePresence(subscriber.presenceKey);
+    }
   }
   stopSharedBroadcasterIfIdle();
 }
@@ -248,6 +251,7 @@ export async function GET(request: NextRequest) {
       subscriber = {
         lastSignature: initialSignature,
         expiresAt: Date.now() + STREAM_MAX_LIFETIME_MS,
+        presenceKey: baseKey,
         enqueue: safeEnqueue,
         close: closeStream,
       };
@@ -266,7 +270,6 @@ export async function GET(request: NextRequest) {
     headers: {
       "Content-Type": "text/event-stream; charset=utf-8",
       "Cache-Control": "no-store, no-cache, must-revalidate, no-transform",
-      Connection: "keep-alive",
       "X-Accel-Buffering": "no",
     },
   });

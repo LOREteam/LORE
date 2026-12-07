@@ -200,21 +200,38 @@ export function useManualBetForm({
     isAutoMining ||
     manualInsufficient;
 
-  return {
-    betAmount,
-    setBetAmount,
-    totalBet,
-    totalBetDisplay,
-    betAmountError,
-    balance,
-    balanceWei,
-    balanceDisplay,
-    lineaDeficit,
-    lineaDeficitDisplay,
-    manualInsufficient,
-    disabledReason,
-    isDisabled,
-  };
+  return useMemo(
+    () => ({
+      betAmount,
+      setBetAmount,
+      totalBet,
+      totalBetDisplay,
+      betAmountError,
+      balance,
+      balanceWei,
+      balanceDisplay,
+      lineaDeficit,
+      lineaDeficitDisplay,
+      manualInsufficient,
+      disabledReason,
+      isDisabled,
+    }),
+    [
+      betAmount,
+      setBetAmount,
+      totalBet,
+      totalBetDisplay,
+      betAmountError,
+      balance,
+      balanceWei,
+      balanceDisplay,
+      lineaDeficit,
+      lineaDeficitDisplay,
+      manualInsufficient,
+      disabledReason,
+      isDisabled,
+    ],
+  );
 }
 
 type ManualBetFormResult = ReturnType<typeof useManualBetForm>;

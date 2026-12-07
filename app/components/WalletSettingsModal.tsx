@@ -195,7 +195,7 @@ export const WalletSettingsModal = React.memo(function WalletSettingsModal({
     <div className="fixed inset-0 z-[320] flex items-start justify-center p-2 animate-fade-in sm:p-4">
       <div
         aria-hidden="true"
-        className="absolute inset-0 bg-black/80 backdrop-blur-md"
+        className="absolute inset-0 bg-black/84"
         onClick={onClose}
       />
 

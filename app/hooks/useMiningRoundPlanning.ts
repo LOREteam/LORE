@@ -2,6 +2,7 @@
 
 import type { PublicClient } from "viem";
 import { CONTRACT_ADDRESS, GAME_ABI, GRID_SIZE, LINEA_TOKEN_ADDRESS, TOKEN_ABI } from "../lib/constants";
+import { formatLineaAmountFixed } from "../lib/tokenAmountMath";
 import { normalizeTiles, withMiningRpcTimeout } from "./useMining.shared";
 
 export type AutoMineRoundPlan =
@@ -36,18 +37,6 @@ interface PlanAutoMineRoundOptions {
   lastPlacedEpoch: bigint | null;
   secureRandom: (max: number) => number;
   singleAmountRaw: bigint;
-}
-
-function formatLineaWeiOneDecimal(rawValue: bigint): string {
-  const value = rawValue < 0n ? 0n : rawValue;
-  const weiPerLinea = 10n ** 18n;
-  const whole = value / weiPerLinea;
-  const remainder = value % weiPerLinea;
-  const roundedTenths = (remainder * 10n + weiPerLinea / 2n) / weiPerLinea;
-  if (roundedTenths >= 10n) {
-    return `${whole + 1n}.0`;
-  }
-  return `${whole}.${roundedTenths}`;
 }
 
 export async function planAutoMineRound({
@@ -132,8 +121,8 @@ export async function planAutoMineRound({
     return {
       kind: "stop-insufficient-balance",
       liveEpoch,
-      neededAmount: formatLineaWeiOneDecimal(roundCostActual),
-      currentAmount: formatLineaWeiOneDecimal(tokenBalance),
+      neededAmount: formatLineaAmountFixed(roundCostActual < 0n ? 0n : roundCostActual, 1),
+      currentAmount: formatLineaAmountFixed(tokenBalance < 0n ? 0n : tokenBalance, 1),
     };
   }
 

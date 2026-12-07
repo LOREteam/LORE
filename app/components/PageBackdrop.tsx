@@ -21,7 +21,7 @@ export const PageBackdrop = React.memo(function PageBackdrop({
       className="pointer-events-none fixed inset-0 z-0 overflow-hidden bg-[#1a110b]"
       aria-hidden="true"
     >
-      <RasterLayer src={UI_ASSETS.background.lattice} fit="cover" className="bg-cover bg-center" />
+      <RasterLayer src={UI_ASSETS.background.lattice} fit="cover" fetchPriority="high" className="bg-cover bg-center" />
     </div>
   );
 });

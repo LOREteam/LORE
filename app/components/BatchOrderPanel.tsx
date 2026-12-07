@@ -12,6 +12,11 @@ import { RasterLayer } from "./ui/RasterAsset";
 import { UI_ASSETS } from "../../config/uiAssets";
 import { pickRandomTileIds } from "../lib/tileMask";
 import { cn } from "../lib/cn";
+import {
+  readTokenApprovalMode,
+  writeTokenApprovalMode,
+  type TokenApprovalMode,
+} from "../lib/approvalPolicy";
 
 const BATCH_ROUND_PRESETS_100 = [5, 10, 25, 50, 100] as const;
 const BATCH_ROUND_PRESETS_1000 = [5, 25, 100, 250, 500, 1000] as const;
@@ -68,6 +73,11 @@ export const VaultCompactBar = React.memo(function VaultCompactBar({
 }) {
   const [expandedMode, setExpandedMode] = React.useState<"deposit" | "withdraw" | null>(null);
   const [amountInput, setAmountInput] = React.useState("");
+  const [approvalMode, setApprovalMode] = React.useState<TokenApprovalMode>("unlimited");
+
+  React.useEffect(() => {
+    setApprovalMode(readTokenApprovalMode());
+  }, []);
 
   if (!vaultProps || !walletConnected) return null;
 
@@ -197,7 +207,7 @@ export const VaultCompactBar = React.memo(function VaultCompactBar({
               }}
               title={
                 expandedMode === "withdraw"
-                  ? "Tip: leaving even 1 wei in Vault keeps storage warm (-17k gas on your next bet)"
+                  ? "Withdraw full Vault balance (or use Warm MAX to keep 1 wei and save ~17k gas on next bet)"
                   : undefined
               }
               className={cn(
@@ -207,6 +217,22 @@ export const VaultCompactBar = React.memo(function VaultCompactBar({
             >
               MAX
             </button>
+            {expandedMode === "withdraw" && vaultBal > 1n && (
+              <button
+                type="button"
+                disabled={vaultProps.isBusy}
+                onClick={() => {
+                  setAmountInput(formatUnits(vaultBal - 1n, 18));
+                }}
+                title="Leaves 1 wei in Vault so storage stays warm (-17,100 gas on your next bet)"
+                className={cn(
+                  "h-8 rounded border border-emerald-400/40 bg-emerald-500/12 px-2 text-xs font-bold text-emerald-200 transition-colors duration-150 hover:bg-emerald-500/22 touch-manipulation select-none max-[899px]:min-h-11 max-[899px]:px-2.5",
+                  uiTokens.focusRing,
+                )}
+              >
+                -1w
+              </button>
+            )}
             <button
               type="button"
               disabled={
@@ -223,6 +249,25 @@ export const VaultCompactBar = React.memo(function VaultCompactBar({
               {vaultProps.isBusy ? "..." : expandedMode === "deposit" ? "Deposit" : "Withdraw"}
             </button>
           </div>
+          {expandedMode === "deposit" && (
+            <div className="mt-1.5 flex items-center justify-between gap-2 text-xs text-[#9e9689]">
+              <span>Approval cap:</span>
+              <button
+                type="button"
+                onClick={() => {
+                  const next: TokenApprovalMode = approvalMode === "unlimited" ? "exact" : "unlimited";
+                  setApprovalMode(next);
+                  writeTokenApprovalMode(next);
+                }}
+                className={cn(
+                  "rounded border border-[#454a54]/60 bg-[#1a1d23] px-2 py-0.5 text-xs font-semibold text-[#efe5d5] transition-colors duration-150 hover:border-amber-300/50 touch-manipulation",
+                  uiTokens.focusRing,
+                )}
+              >
+                {approvalMode === "unlimited" ? "Unlimited (1-time gas)" : "Exact amount only"}
+              </button>
+            </div>
+          )}
         </div>
       )}
     </div>
@@ -260,7 +305,7 @@ export const BatchOrderPanel = React.memo(function BatchOrderPanel({
   demoMode?: boolean;
   alreadyBetInCurrentRound?: boolean;
 }) {
-  const maxEpochs = Math.max(2, vaultProps?.maxStandingEpochs ?? 100);
+  const maxEpochs = Math.max(2, vaultProps?.maxStandingEpochs ?? 1000);
   const roundPresets = maxEpochs >= 1000 ? BATCH_ROUND_PRESETS_1000 : BATCH_ROUND_PRESETS_100;
   const [amountPerTileStr, setAmountPerTileStr] = React.useState("1");
   const [numEpochs, setNumEpochs] = React.useState(10);
@@ -424,7 +469,7 @@ export const BatchOrderPanel = React.memo(function BatchOrderPanel({
             onClick={() => void vaultProps?.onCancelStandingOrder(true)}
             className="lore-pressable relative h-10 overflow-hidden rounded-lg border-0 bg-transparent text-xs font-bold uppercase tracking-wider"
           >
-            <RasterLayer src="/assets/ui/btn-stone-red.webp" fallbackSrc={UI_ASSETS.betPanel.btnStone} fit="fill" />
+            <RasterLayer src={UI_ASSETS.betPanel.btnStoneRed} fallbackSrc={UI_ASSETS.betPanel.btnStone} fit="fill" />
             <span className="lore-display lore-stone-text relative z-10">
               {vaultProps?.activeAction === "cancel-order" ? "Stopping..." : "Stop & Withdraw Unused (100%)"}
             </span>
@@ -659,7 +704,9 @@ export const BatchOrderPanel = React.memo(function BatchOrderPanel({
                   uiTokens.focusRing,
                 )}
               >
-                Settle {unsettledCount} finished rounds ({fmtWei(unsettledWin)} LINEA) → Vault
+                {unsettledCount > 250
+                  ? `Settle next 250 of ${unsettledCount} finished rounds (${fmtWei(unsettledWin)} LINEA) → Vault`
+                  : `Settle ${unsettledCount} finished rounds (${fmtWei(unsettledWin)} LINEA) → Vault`}
               </button>
             )}
 
@@ -676,7 +723,7 @@ export const BatchOrderPanel = React.memo(function BatchOrderPanel({
               className="lore-pressable relative min-h-11 min-[900px]:min-h-0 min-[900px]:h-10 overflow-hidden rounded-lg border-0 bg-transparent text-xs font-bold uppercase tracking-wider"
             >
               <RasterLayer
-                src={canPlace ? "/assets/ui/btn-stone-primary.webp" : UI_ASSETS.betPanel.btnStone}
+                src={canPlace ? UI_ASSETS.betPanel.btnStonePrimary : UI_ASSETS.betPanel.btnStone}
                 fallbackSrc={UI_ASSETS.betPanel.btnStone}
                 fit="fill"
               />

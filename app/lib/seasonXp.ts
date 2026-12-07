@@ -7,11 +7,14 @@ export const SEASON_MERKLE_HISTORY_META_KEY = "season:merkle:history:v1";
 export const SEASON_MERKLE_RETENTION_MS = 30 * 86_400_000;
 export const SEASON_XP_STAKE_UNIT_LINEA = 100;
 export const SEASON_XP_MAX_STAKE_BONUS_PER_EPOCH = 250;
+// Linea produces ~1 block every 2 seconds (~43,200 blocks per UTC calendar day).
+export const SEASON_XP_BLOCKS_PER_DAY = 43_200;
 const WEI_FIXTURE_INTEGER_RE = /^\d+$/;
 
 export interface SeasonXpMinerSummary {
   rank: number;
   address: string;
+  name?: string;
   xp: number;
   roundsPlayed: number;
   wins: number;
@@ -275,43 +278,62 @@ function parseEpochPoolWei(rawValue: string | undefined, weiFixture: boolean): b
   return parseLineaAmountWei(trimmed);
 }
 
-export function computeSeasonXpBoard({
-  epochs,
-  bets,
-  targetAddress,
-  miningHourEpochSet,
-}: {
-  epochs: Record<string, EpochStorageRow>;
-  bets: readonly BetStorageRow[];
-  targetAddress?: string | null;
-  miningHourEpochSet?: ReadonlySet<string>;
-}): {
-  leaderboard: SeasonXpMinerSummary[];
-  allMiners: SeasonXpMinerSummary[];
-  totalXp: number;
-  activeMiners: number;
-  userSummary: SeasonXpUserSummary | null;
-} {
-  const weiFixtureEpochs = new Set<string>();
-  const winningTileTotalByEpoch = new Map<string, bigint>();
-  const byUserEpochs = new Map<
-    string,
-    {
-      address: string;
-      epochs: Map<
-        string,
-        {
-          epochNum: number;
-          totalStakeNum: number;
-          totalStakeWei: bigint;
-          winningTileStakeWei: bigint;
-          hasWinningTileBet: boolean;
-        }
-      >;
-    }
-  >();
+export interface SeasonXpUserEpochContribution {
+  address: string;
+  totalStakeNum: number;
+  totalStakeWei: bigint;
+  winningTileStakeWei: bigint;
+  hasWinningTileBet: boolean;
+  minBlockNumber: number | null;
+}
 
+export interface SeasonXpEpochSummary {
+  epochKey: string;
+  epochNum: number;
+  weiFixture: boolean;
+  winningTileTotalWei: bigint;
+  resolvedBlockNumber: number | null;
+  users: Map<string, SeasonXpUserEpochContribution>;
+}
+
+function parsePositiveBlockNumber(raw: string | undefined): number | null {
+  if (!raw) return null;
+  const parsed = Number.parseInt(raw.trim(), 10);
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
+}
+
+function computeMaxConsecutiveActiveDays(dayBuckets: ReadonlySet<number>): number {
+  if (dayBuckets.size === 0) return 1;
+  const sorted = [...dayBuckets].sort((a, b) => a - b);
+  let longest = 1;
+  let current = 1;
+  for (let i = 1; i < sorted.length; i += 1) {
+    if (sorted[i] === sorted[i - 1]! + 1) {
+      current += 1;
+      if (current > longest) longest = current;
+    } else {
+      current = 1;
+    }
+  }
+  return Math.max(1, Math.min(7, longest));
+}
+
+export function summarizeSeasonXpEpoch(
+  epochKey: string,
+  epochRow: EpochStorageRow | undefined,
+  bets: readonly BetStorageRow[],
+): SeasonXpEpochSummary {
+  const epochNum = Number.parseInt(epochKey, 10);
+  const safeEpochNum = Number.isSafeInteger(epochNum) ? epochNum : 0;
+  const winningTile = epochRow && Number.isSafeInteger(epochRow.winningTile) && epochRow.winningTile >= 1
+    ? epochRow.winningTile
+    : 0;
+
+  let weiFixture = false;
+  let winningTileTotalWei = 0n;
+  const users = new Map<string, SeasonXpUserEpochContribution>();
   const addressCache = new Map<string, string | null>();
+
   for (const bet of bets) {
     let normalizedAddr = addressCache.get(bet.user);
     if (normalizedAddr === undefined) {
@@ -323,62 +345,123 @@ export function computeSeasonXpBoard({
       addressCache.set(bet.user, normalizedAddr);
     }
     if (!normalizedAddr) continue;
-    const weiFixture = isWeiFixtureBet(bet);
-    if (weiFixture) weiFixtureEpochs.add(bet.epoch);
 
-    const epochRow = epochs[bet.epoch];
-    const winningTile = epochRow && Number.isSafeInteger(epochRow.winningTile) && epochRow.winningTile >= 1
-      ? epochRow.winningTile
-      : 0;
-    const betTotalWei = parseBetTotalWei(bet, weiFixture);
-    const betWinWei = winningTile > 0 ? parseBetWinningTileWei(bet, winningTile, weiFixture) : 0n;
+    const betIsWeiFixture = isWeiFixtureBet(bet);
+    if (betIsWeiFixture) weiFixture = true;
+
+    const betTotalWei = parseBetTotalWei(bet, betIsWeiFixture);
+    const betWinWei = winningTile > 0 ? parseBetWinningTileWei(bet, winningTile, betIsWeiFixture) : 0n;
     if (winningTile > 0 && betWinWei > 0n) {
-      winningTileTotalByEpoch.set(bet.epoch, (winningTileTotalByEpoch.get(bet.epoch) ?? 0n) + betWinWei);
+      winningTileTotalWei += betWinWei;
     }
 
-    const userKey = normalizedAddr.toLowerCase();
-    let userRecord = byUserEpochs.get(userKey);
-    if (!userRecord) {
-      userRecord = { address: normalizedAddr, epochs: new Map() };
-      byUserEpochs.set(userKey, userRecord);
-    }
-
-    const epochNum = Number.parseInt(bet.epoch, 10);
-    const safeEpochNum = Number.isSafeInteger(epochNum) ? epochNum : 0;
     const betStakeNum =
       Number.isFinite(bet.totalAmountNum) && bet.totalAmountNum > 0
         ? bet.totalAmountNum
         : Number(betTotalWei) / 1e18;
 
-    const existingEpoch = userRecord.epochs.get(bet.epoch) ?? {
-      epochNum: safeEpochNum,
-      totalStakeNum: 0,
-      totalStakeWei: 0n,
-      winningTileStakeWei: 0n,
-      hasWinningTileBet: false,
-    };
+    const userKey = normalizedAddr.toLowerCase();
+    const existing = users.get(userKey);
+    const hasWinTile = Boolean(winningTile > 0 && bet.tileIds.includes(winningTile));
+    const betBlockNumber = parsePositiveBlockNumber(bet.blockNumber);
+    if (existing) {
+      existing.totalStakeNum += betStakeNum;
+      existing.totalStakeWei += betTotalWei;
+      existing.winningTileStakeWei += betWinWei;
+      existing.hasWinningTileBet ||= hasWinTile;
+      if (betBlockNumber !== null && (existing.minBlockNumber === null || betBlockNumber < existing.minBlockNumber)) {
+        existing.minBlockNumber = betBlockNumber;
+      }
+    } else {
+      users.set(userKey, {
+        address: normalizedAddr,
+        totalStakeNum: betStakeNum,
+        totalStakeWei: betTotalWei,
+        winningTileStakeWei: betWinWei,
+        hasWinningTileBet: hasWinTile,
+        minBlockNumber: betBlockNumber,
+      });
+    }
+  }
 
-    existingEpoch.totalStakeNum += betStakeNum;
-    existingEpoch.totalStakeWei += betTotalWei;
-    existingEpoch.winningTileStakeWei += betWinWei;
-    existingEpoch.hasWinningTileBet ||= Boolean(winningTile > 0 && bet.tileIds.includes(winningTile));
-    userRecord.epochs.set(bet.epoch, existingEpoch);
+  return {
+    epochKey,
+    epochNum: safeEpochNum,
+    weiFixture,
+    winningTileTotalWei,
+    resolvedBlockNumber: parsePositiveBlockNumber(epochRow?.resolvedBlock),
+    users,
+  };
+}
+
+export function scoreSeasonXpFromEpochSummaries({
+  epochs,
+  epochSummaries,
+  targetAddress,
+  miningHourEpochSet,
+}: {
+  epochs: Record<string, EpochStorageRow>;
+  epochSummaries: Iterable<SeasonXpEpochSummary>;
+  targetAddress?: string | null;
+  miningHourEpochSet?: ReadonlySet<string>;
+}): {
+  leaderboard: SeasonXpMinerSummary[];
+  allMiners: SeasonXpMinerSummary[];
+  totalXp: number;
+  activeMiners: number;
+  userSummary: SeasonXpUserSummary | null;
+} {
+  const byUserEpochs = new Map<
+    string,
+    {
+      address: string;
+      entries: Array<{
+        epochKey: string;
+        epochNum: number;
+        weiFixture: boolean;
+        winningTileTotalWei: bigint;
+        resolvedBlockNumber: number | null;
+        contribution: SeasonXpUserEpochContribution;
+      }>;
+    }
+  >();
+
+  for (const summary of epochSummaries) {
+    for (const [userKey, contribution] of summary.users) {
+      let userRecord = byUserEpochs.get(userKey);
+      if (!userRecord) {
+        userRecord = { address: contribution.address, entries: [] };
+        byUserEpochs.set(userKey, userRecord);
+      }
+      userRecord.entries.push({
+        epochKey: summary.epochKey,
+        epochNum: summary.epochNum,
+        weiFixture: summary.weiFixture,
+        winningTileTotalWei: summary.winningTileTotalWei,
+        resolvedBlockNumber: summary.resolvedBlockNumber,
+        contribution,
+      });
+    }
   }
 
   const scored: Array<Omit<SeasonXpMinerSummary, "rank" | "estSharePct">> = [];
   for (const userRecord of byUserEpochs.values()) {
-    const orderedEpochs = Array.from(userRecord.epochs.entries()).sort((a, b) => {
-      if (a[1].epochNum !== b[1].epochNum) return a[1].epochNum - b[1].epochNum;
-      return a[0].localeCompare(b[0]);
+    const orderedEpochs = userRecord.entries.sort((a, b) => {
+      if (a.epochNum !== b.epochNum) return a.epochNum - b.epochNum;
+      return a.epochKey.localeCompare(b.epochKey);
     });
 
     let rawXp = 0;
     let wins = 0;
     let rareHits = 0;
-    let consecutiveWins = 0;
-    let maxStreakRounds = 0;
+    const activeDayBuckets = new Set<number>();
 
-    for (const [epochKey, epochAgg] of orderedEpochs) {
+    for (const { epochKey, weiFixture, winningTileTotalWei, resolvedBlockNumber, contribution: epochAgg } of orderedEpochs) {
+      const anchorBlock = epochAgg.minBlockNumber ?? resolvedBlockNumber;
+      if (anchorBlock !== null) {
+        activeDayBuckets.add(Math.floor(anchorBlock / SEASON_XP_BLOCKS_PER_DAY));
+      }
+
       let epochXp =
         10 +
         Math.min(
@@ -393,13 +476,10 @@ export function computeSeasonXpBoard({
       const wonEpoch = Boolean(epochRow && (epochAgg.winningTileStakeWei > 0n || epochAgg.hasWinningTileBet));
       if (wonEpoch && epochRow) {
         wins += 1;
-        consecutiveWins += 1;
-        maxStreakRounds = Math.max(maxStreakRounds, consecutiveWins);
         epochXp += 30;
 
         const poolStr = epochRow.rewardPool && epochRow.rewardPool !== "0" ? epochRow.rewardPool : epochRow.totalPool;
-        const rewardPoolWei = parseEpochPoolWei(poolStr, weiFixtureEpochs.has(epochKey));
-        const winningTileTotalWei = winningTileTotalByEpoch.get(epochKey) ?? 0n;
+        const rewardPoolWei = parseEpochPoolWei(poolStr, weiFixture);
         if (
           rewardPoolWei > 0n &&
           winningTileTotalWei > 0n &&
@@ -412,15 +492,13 @@ export function computeSeasonXpBoard({
             epochXp += 150;
           }
         }
-      } else if (epochRow) {
-        consecutiveWins = 0;
       }
 
       rawXp += epochXp;
     }
 
     const roundsPlayed = orderedEpochs.length;
-    const streakDays = Math.max(1, Math.min(7, Math.floor(roundsPlayed / 12) + (maxStreakRounds >= 3 ? 2 : 0)));
+    const streakDays = computeMaxConsecutiveActiveDays(activeDayBuckets);
     const streakMultiplier = getStreakMultiplier(streakDays);
     const xp = Math.round(rawXp * streakMultiplier);
     scored.push({
@@ -482,4 +560,44 @@ export function computeSeasonXpBoard({
     activeMiners: ranked.length,
     userSummary,
   };
+}
+
+export function computeSeasonXpBoard({
+  epochs,
+  bets,
+  targetAddress,
+  miningHourEpochSet,
+}: {
+  epochs: Record<string, EpochStorageRow>;
+  bets: readonly BetStorageRow[];
+  targetAddress?: string | null;
+  miningHourEpochSet?: ReadonlySet<string>;
+}): {
+  leaderboard: SeasonXpMinerSummary[];
+  allMiners: SeasonXpMinerSummary[];
+  totalXp: number;
+  activeMiners: number;
+  userSummary: SeasonXpUserSummary | null;
+} {
+  const betsByEpoch = new Map<string, BetStorageRow[]>();
+  for (const bet of bets) {
+    let list = betsByEpoch.get(bet.epoch);
+    if (!list) {
+      list = [];
+      betsByEpoch.set(bet.epoch, list);
+    }
+    list.push(bet);
+  }
+
+  const epochSummaries: SeasonXpEpochSummary[] = [];
+  for (const [epochKey, epochBets] of betsByEpoch) {
+    epochSummaries.push(summarizeSeasonXpEpoch(epochKey, epochs[epochKey], epochBets));
+  }
+
+  return scoreSeasonXpFromEpochSummaries({
+    epochs,
+    epochSummaries,
+    targetAddress,
+    miningHourEpochSet,
+  });
 }

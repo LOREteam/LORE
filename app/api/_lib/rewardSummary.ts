@@ -76,7 +76,7 @@ type RewardEpochRuntimeRow = {
 
 const GRID_SIDE = 5;
 
-function getOrthogonalAdjacentTiles(winTile: number): number[] {
+export function getOrthogonalAdjacentTiles(winTile: number): number[] {
   if (!Number.isInteger(winTile) || winTile < 1 || winTile > 25) return [];
   const idx = winTile - 1;
   const row = Math.floor(idx / GRID_SIDE);

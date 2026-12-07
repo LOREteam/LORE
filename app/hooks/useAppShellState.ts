@@ -64,6 +64,8 @@ export function resolveRequestedAppShellTab(
   const path = location.pathname.replace(/\/+$/, "") || "/";
   const routeTab = (Object.entries(DIRECT_TAB_PATHS) as Array<[TabId, string]>).find(([, candidate]) => candidate === path)?.[0];
   if (routeTab) return routeTab;
+  if (path === "/analytics") return "analytics";
+  if (path === "/rewards") return "rewards";
   const hash = location.hash.replace("#", "");
   if (VALID_TABS.includes(hash as TabId)) {
     return hash as TabId;
@@ -183,10 +185,17 @@ export function useAppShellState(initialTab: TabId = "hub") {
 
   useEffect(() => {
     if (typeof document === "undefined") return;
-    const onVisibility = () => setIsPageVisible(document.visibilityState === "visible");
+    const onVisibility = () => {
+      const visible = document.visibilityState === "visible";
+      setIsPageVisible(visible);
+      document.documentElement.dataset.pageVisible = visible ? "true" : "false";
+    };
     onVisibility();
     document.addEventListener("visibilitychange", onVisibility);
-    return () => document.removeEventListener("visibilitychange", onVisibility);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibility);
+      delete document.documentElement.dataset.pageVisible;
+    };
   }, []);
 
   const handleTabChange = useCallback((tab: TabId) => {
@@ -196,7 +205,13 @@ export function useAppShellState(initialTab: TabId = "hub") {
     }
     saveActiveTab(tab);
     const destination = getAppShellTabDestination(tab);
-    history.replaceState(null, "", destination);
+    const currentLocation =
+      typeof window !== "undefined" ? `${window.location.pathname}${window.location.hash}` : "";
+    if (currentLocation !== destination && typeof history.pushState === "function") {
+      history.pushState(null, "", destination);
+    } else {
+      history.replaceState(null, "", destination);
+    }
   }, []);
 
   useEffect(() => {

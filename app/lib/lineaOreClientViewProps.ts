@@ -434,6 +434,12 @@ export function createLineaOreClientViewProps({
       createEmbeddedWallet,
       walletSetupError,
       scanRewards,
+      vaultBalanceWei: vaultProps?.vaultBalanceWei ?? 0n,
+      standingClaimableWei:
+        (vaultProps?.totalClaimable?.standingWin ?? 0n) +
+        (vaultProps?.totalClaimable?.standingNearMiss ?? 0n),
+      isVaultBusy: vaultProps?.isBusy ?? false,
+      onClaimAndWithdrawVault: vaultProps?.onClaimAndWithdrawAll,
     }),
     headerProps: buildHeaderProps({
       actualCurrentEpoch,

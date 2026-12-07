@@ -9,18 +9,6 @@ export function tileIdsToMask(tileIds: number[], gridSize = DEFAULT_GRID_SIZE): 
   return mask >>> 0;
 }
 
-export function tileMaskToTileIds(tileMask: number, gridSize = DEFAULT_GRID_SIZE): number[] {
-  if (!Number.isInteger(tileMask) || tileMask < 0) return [];
-  const tileIds: number[] = [];
-  const normalizedMask = tileMask >>> 0;
-  for (let bit = 0; bit < gridSize; bit += 1) {
-    if (((normalizedMask >>> bit) & 1) === 1) {
-      tileIds.push(bit + 1);
-    }
-  }
-  return tileIds;
-}
-
 export function pickRandomTileIds(
   count: number,
   gridSize = DEFAULT_GRID_SIZE,
@@ -33,4 +21,61 @@ export function pickRandomTileIds(
     [pool[i], pool[j]] = [pool[j], pool[i]];
   }
   return pool.slice(0, safeCount).sort((a, b) => a - b);
+}
+
+const MAX_UINT64 = (1n << 64n) - 1n;
+const MAX_UINT128 = (1n << 128n) - 1n;
+const ALL_TILES_MASK = (1 << DEFAULT_GRID_SIZE) - 1;
+
+/**
+ * Packs `(expectedEpoch, tileMask, amountPerTileWei)` into a single 256-bit word
+ * matching `LineaOreV11.betPacked(uint256)` (reduces L1 calldata from 100 B to 36 B).
+ */
+export function encodePackedBetWord(
+  expectedEpoch: bigint,
+  tileMask: number,
+  amountPerTileWei: bigint,
+): bigint {
+  if (expectedEpoch < 0n || expectedEpoch > MAX_UINT64) {
+    throw new RangeError("expectedEpoch exceeds uint64 range");
+  }
+  const normalizedMask = tileMask >>> 0;
+  if (normalizedMask === 0 || (normalizedMask & ~ALL_TILES_MASK) !== 0) {
+    throw new RangeError("tileMask must select 1..25 tiles");
+  }
+  if (amountPerTileWei <= 0n || amountPerTileWei > MAX_UINT128) {
+    throw new RangeError("amountPerTileWei exceeds uint128 range");
+  }
+  return expectedEpoch | (BigInt(normalizedMask) << 64n) | (amountPerTileWei << 96n);
+}
+
+/**
+ * Packs `(expectedEpoch, tileMask, numEpochs, amountPerTileWei)` into a single 256-bit word
+ * matching `LineaOreV11.standingOrderPacked(uint256)` (reduces L1 calldata from 132 B to 36 B).
+ */
+export function encodePackedStandingOrderWord(
+  expectedEpoch: bigint,
+  tileMask: number,
+  numEpochs: number,
+  amountPerTileWei: bigint,
+): bigint {
+  if (expectedEpoch < 0n || expectedEpoch > MAX_UINT64) {
+    throw new RangeError("expectedEpoch exceeds uint64 range");
+  }
+  const normalizedMask = tileMask >>> 0;
+  if (normalizedMask === 0 || (normalizedMask & ~ALL_TILES_MASK) !== 0) {
+    throw new RangeError("tileMask must select 1..25 tiles");
+  }
+  if (!Number.isInteger(numEpochs) || numEpochs < 1 || numEpochs > 0xffff) {
+    throw new RangeError("numEpochs must be between 1 and 65535");
+  }
+  if (amountPerTileWei <= 0n || amountPerTileWei > MAX_UINT128) {
+    throw new RangeError("amountPerTileWei exceeds uint128 range");
+  }
+  return (
+    expectedEpoch |
+    (BigInt(normalizedMask) << 64n) |
+    (BigInt(numEpochs) << 96n) |
+    (amountPerTileWei << 112n)
+  );
 }

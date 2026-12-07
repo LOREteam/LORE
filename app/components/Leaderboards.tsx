@@ -1,8 +1,10 @@
 "use client";
 
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { safeToFixed, shortenAddress } from "../lib/utils";
 import type { LeaderboardEntry, LuckyTileEntry } from "../lib/types";
+import { fetchWithTimeout } from "../lib/fetchWithTimeout";
+import { readJsonResponse } from "../lib/readJsonResponse";
 import { loadingQuotes, emptyStates, leaderboardLore } from "../lib/loreTexts";
 import { LoreText } from "./LoreText";
 import { cn } from "../lib/cn";
@@ -136,12 +138,14 @@ function LeaderboardTable({
   valueClass = "text-amber-300",
   normalizedUserAddr,
   tableLabel,
+  userRankEntry,
 }: {
   entries: LeaderboardEntry[];
   valueLabel: string;
   valueClass?: string;
   normalizedUserAddr: string;
   tableLabel: string;
+  userRankEntry?: LeaderboardEntry | null;
 }) {
   if (!entries.length) {
     return (
@@ -155,6 +159,15 @@ function LeaderboardTable({
       </UiPanel>
     );
   }
+
+  const userAlreadyInTopList = Boolean(
+    normalizedUserAddr &&
+      entries.some((entry) => entry.address.toLowerCase() === normalizedUserAddr),
+  );
+  const pinnedUserEntry =
+    !userAlreadyInTopList && userRankEntry && userRankEntry.rank > entries.length
+      ? userRankEntry
+      : null;
 
   return (
     <UiPanel tone="subtle" padding="none" className="overflow-hidden border-0 bg-transparent">
@@ -212,6 +225,29 @@ function LeaderboardTable({
           </UiTableBody>
         </table>
       </UiTable>
+      {pinnedUserEntry && (
+        <div
+          data-testid="leaderboard-own-rank"
+          className="mt-2 flex items-center justify-between gap-3 rounded-xl border border-amber-400/30 bg-amber-500/10 px-3.5 py-2"
+        >
+          <div className="flex min-w-0 items-center gap-2.5">
+            <RankBadge rank={pinnedUserEntry.rank} />
+            <div className="flex min-w-0 items-center gap-1.5 text-sm text-[#f3ece1]">
+              {pinnedUserEntry.name ? (
+                <span className="shrink-0 font-semibold text-amber-200">{pinnedUserEntry.name}</span>
+              ) : (
+                <span className="lore-nums truncate text-[#dfd4c3]">{shortenAddress(pinnedUserEntry.address)}</span>
+              )}
+              <UiBadge tone="amber" size="xs" className="shrink-0">
+                Your rank
+              </UiBadge>
+            </div>
+          </div>
+          <span className={cn("lore-nums shrink-0 text-sm font-bold tabular-nums", valueClass)}>
+            {pinnedUserEntry.value}
+          </span>
+        </div>
+      )}
     </UiPanel>
   );
 }
@@ -355,6 +391,66 @@ export function Leaderboards({
     () => walletAddress?.trim().toLowerCase() ?? "",
     [walletAddress],
   );
+  const [userRanks, setUserRanks] = useState<{
+    biggestSingleWin: LeaderboardEntry | null;
+    luckiest: LeaderboardEntry | null;
+    oneTileWonder: LeaderboardEntry | null;
+    mostWins: LeaderboardEntry | null;
+    whales: LeaderboardEntry | null;
+    underdog: LeaderboardEntry | null;
+  } | null>(null);
+
+  const needsOwnRankLookup = useMemo(() => {
+    if (!data || !/^0x[0-9a-f]{40}$/.test(normalizedUserAddr)) return false;
+    const lists = [
+      data.biggestSingleWin,
+      data.luckiest,
+      data.oneTileWonder,
+      data.mostWins,
+      data.whales,
+      data.underdog,
+    ];
+    return lists.some(
+      (list) =>
+        list.length >= 50 &&
+        !list.some((entry) => entry.address.toLowerCase() === normalizedUserAddr),
+    );
+  }, [data, normalizedUserAddr]);
+
+  useEffect(() => {
+    if (!needsOwnRankLookup) {
+      setUserRanks(null);
+      return;
+    }
+    let cancelled = false;
+    void (async () => {
+      try {
+        const res = await fetchWithTimeout(
+          `/api/leaderboards/rank?wallet=${encodeURIComponent(normalizedUserAddr)}`,
+          { cache: "no-store" },
+        );
+        if (!res.ok) return;
+        const payload = await readJsonResponse<{
+          ranks?: {
+            biggestSingleWin: LeaderboardEntry | null;
+            luckiest: LeaderboardEntry | null;
+            oneTileWonder: LeaderboardEntry | null;
+            mostWins: LeaderboardEntry | null;
+            whales: LeaderboardEntry | null;
+            underdog: LeaderboardEntry | null;
+          };
+        }>(res);
+        if (!cancelled && payload?.ranks) {
+          setUserRanks(payload.ranks);
+        }
+      } catch {
+        // Non-critical own-rank lookup; top-50 board stays visible.
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [needsOwnRankLookup, normalizedUserAddr]);
 
   return (
     <div className="w-full flex-1 pb-28 lg:pb-24 animate-fade-in">
@@ -458,6 +554,7 @@ export function Leaderboards({
                   valueClass="text-amber-300"
                   normalizedUserAddr={normalizedUserAddr}
                   tableLabel="Biggest single win leaderboard"
+                  userRankEntry={userRanks?.biggestSingleWin}
                 />
               </Section>
 
@@ -477,6 +574,7 @@ export function Leaderboards({
                   valueClass="text-emerald-300"
                   normalizedUserAddr={normalizedUserAddr}
                   tableLabel="Luckiest ratio leaderboard"
+                  userRankEntry={userRanks?.luckiest}
                 />
               </Section>
 
@@ -496,6 +594,7 @@ export function Leaderboards({
                   valueClass="text-cyan-200"
                   normalizedUserAddr={normalizedUserAddr}
                   tableLabel="One tile wonder leaderboard"
+                  userRankEntry={userRanks?.oneTileWonder}
                 />
               </Section>
 
@@ -515,6 +614,7 @@ export function Leaderboards({
                   valueClass="text-violet-200"
                   normalizedUserAddr={normalizedUserAddr}
                   tableLabel="Most wins leaderboard"
+                  userRankEntry={userRanks?.mostWins}
                 />
               </Section>
 
@@ -534,6 +634,7 @@ export function Leaderboards({
                   valueClass="text-violet-200"
                   normalizedUserAddr={normalizedUserAddr}
                   tableLabel="Whales leaderboard"
+                  userRankEntry={userRanks?.whales}
                 />
               </Section>
 
@@ -553,6 +654,7 @@ export function Leaderboards({
                   valueClass="text-amber-300"
                   normalizedUserAddr={normalizedUserAddr}
                   tableLabel="Underdog leaderboard"
+                  userRankEntry={userRanks?.underdog}
                 />
               </Section>
 

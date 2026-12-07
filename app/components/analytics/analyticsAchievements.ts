@@ -200,6 +200,18 @@ export interface ChatAchievementBadge {
 
 const CHAT_BADGE_KEY_PREFIX = `lore:chat-badge:v1:${APP_CHAIN_ID}:${CONTRACT_ADDRESS.toLowerCase()}:`;
 
+export const ACHIEVEMENT_DEF_BY_ID: ReadonlyMap<string, AchievementDef> = new Map(
+  achievementDefs.map((def) => [def.id, def]),
+);
+
+export function resolveAchievementBadgeById(badgeId: unknown): ChatAchievementBadge | null {
+  if (typeof badgeId !== "string" || !badgeId) return null;
+  const def = ACHIEVEMENT_DEF_BY_ID.get(badgeId);
+  if (!def) return null;
+  const rarity = achievementRarity[def.id] ?? "common";
+  return { id: def.id, title: def.title, icon: def.icon, iconSrc: def.iconSrc, rarity };
+}
+
 export function getHighestAchievementTitle(unlockedIds: Iterable<string>): ChatAchievementBadge | null {
   const unlockedSet = new Set(unlockedIds);
   let best: ChatAchievementBadge | null = null;

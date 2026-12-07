@@ -377,11 +377,6 @@ export function getLineaFeeOverrides(
   const priorityFloor = getPriorityFloor(chainId);
   if (fees.maxFeePerGas !== undefined) {
     const rawPriority = fees.maxPriorityFeePerGas ?? 0n;
-    let maxFee = ceilDiv(fees.maxFeePerGas * baseBumpPercent, ONE_HUNDRED);
-    if (maxFee < MIN_PRIORITY_FEE_WEI) {
-      maxFee = MIN_PRIORITY_FEE_WEI;
-    }
-
     let priority = rawPriority > 0n
       ? ceilDiv(rawPriority * priorityBumpPercent, ONE_HUNDRED)
       : priorityFloor;
@@ -391,6 +386,17 @@ export function getLineaFeeOverrides(
     }
     if (priorityCap !== undefined && priority > priorityCap) {
       priority = priorityCap;
+    }
+
+    const baseComponent = fees.maxFeePerGas > rawPriority ? fees.maxFeePerGas - rawPriority : 0n;
+    const effectiveRawMaxFee =
+      priorityCap !== undefined && rawPriority > priority
+        ? baseComponent + priority
+        : fees.maxFeePerGas;
+
+    let maxFee = ceilDiv(effectiveRawMaxFee * baseBumpPercent, ONE_HUNDRED);
+    if (maxFee < MIN_PRIORITY_FEE_WEI) {
+      maxFee = MIN_PRIORITY_FEE_WEI;
     }
     if (priority > maxFee) {
       priority = maxFee;

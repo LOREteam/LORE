@@ -69,6 +69,10 @@ interface HubGameBoardProps {
   onScan: () => void;
   onClaim: (epochId: string) => void;
   onClaimAll: () => void;
+  vaultBalanceWei?: bigint;
+  standingClaimableWei?: bigint;
+  isVaultBusy?: boolean;
+  onClaimAndWithdrawVault?: () => Promise<boolean | void> | void;
   recentWins?: RecentWin[];
   demoMode?: boolean;
   onToggleDemo?: () => void;
@@ -208,6 +212,10 @@ export const HubGameBoard = React.memo(function HubGameBoard({
   onScan,
   onClaim,
   onClaimAll,
+  vaultBalanceWei = 0n,
+  standingClaimableWei = 0n,
+  isVaultBusy = false,
+  onClaimAndWithdrawVault,
   recentWins = [],
   demoMode = false,
 }: HubGameBoardProps) {
@@ -242,6 +250,10 @@ export const HubGameBoard = React.memo(function HubGameBoard({
     ?? (rewardSummary
       ? `${rewardScanPresentation.message} ${rewardSummary}`
       : rewardScanPresentation.message);
+  const effectiveVaultWei = rewardsWalletCta === "ready" ? vaultBalanceWei : 0n;
+  const effectiveStandingWei = rewardsWalletCta === "ready" ? standingClaimableWei : 0n;
+  const totalVaultAndStandingWei = effectiveVaultWei + effectiveStandingWei;
+  const hasVaultOrStandingFunds = totalVaultAndStandingWei > 0n;
   const shouldShowRewardScanAction = rewardsWalletCta === "ready"
     && Boolean(walletAddress)
     && (currentWalletUnclaimedWins.length === 0 || rewardScanPresentation.canRetry);
@@ -312,6 +324,31 @@ export const HubGameBoard = React.memo(function HubGameBoard({
           <UiButton onClick={() => onClaim(currentWalletUnclaimedWins[0]!.epoch)} disabled={isClaiming} loading={isClaiming} variant="warning" size="sm" fullWidth className="mt-3 min-h-11">
             Claim reward
           </UiButton>
+        )}
+        {rewardsWalletCta === "ready" && hasVaultOrStandingFunds && (
+          <div className="mt-3 rounded-lg border border-emerald-400/28 bg-emerald-950/30 p-2.5">
+            <div className="flex items-center justify-between gap-2 text-xs">
+              <span className="font-semibold text-emerald-200">
+                Vault{effectiveStandingWei > 0n ? " + Batch payouts" : " balance"}
+              </span>
+              <span className="lore-nums font-bold text-[#f5f0e8]">
+                {formatLineaWeiAmountDisplay(totalVaultAndStandingWei)} LINEA
+              </span>
+            </div>
+            {onClaimAndWithdrawVault && (
+              <UiButton
+                onClick={() => void onClaimAndWithdrawVault()}
+                disabled={isVaultBusy || isClaiming}
+                loading={isVaultBusy}
+                variant="success"
+                size="sm"
+                fullWidth
+                className="mt-2 min-h-11"
+              >
+                Claim &amp; Withdraw Vault
+              </UiButton>
+            )}
+          </div>
         )}
         {shouldShowRewardScanAction && (
           <UiButton
