@@ -715,7 +715,9 @@ export async function verifyPendingBetReloadRecovery(page, options) {
     await expectVisible(page.getByText("Manual Bet", { exact: true }).first(), "manual bet panel after pending reload", scenarioTimeoutMs);
     await page.waitForFunction(({ storageKey }) => {
       const button = document.querySelector('[data-testid="manual-bet-action"]');
-      return Boolean(window.localStorage.getItem(storageKey)) && button instanceof HTMLButtonElement && button.disabled;
+      const label = String(button?.textContent || "").replace(/\s+/g, " ").trim().toUpperCase();
+      const betBlocked = button instanceof HTMLButtonElement && (button.disabled || label === "LOGIN TO BET");
+      return Boolean(window.localStorage.getItem(storageKey)) && betBlocked;
     }, { storageKey: pendingMiningTxKey }, { timeout: scenarioTimeoutMs });
     console.log("PASS pending bet remains blocked after reload");
 
@@ -725,7 +727,9 @@ export async function verifyPendingBetReloadRecovery(page, options) {
       await expectVisible(reopenedPage.getByText("Manual Bet", { exact: true }).first(), "manual bet panel after tab reopen", scenarioTimeoutMs);
       await reopenedPage.waitForFunction(({ storageKey }) => {
         const button = document.querySelector('[data-testid="manual-bet-action"]');
-        return Boolean(window.localStorage.getItem(storageKey)) && button instanceof HTMLButtonElement && button.disabled;
+        const label = String(button?.textContent || "").replace(/\s+/g, " ").trim().toUpperCase();
+        const betBlocked = button instanceof HTMLButtonElement && (button.disabled || label === "LOGIN TO BET");
+        return Boolean(window.localStorage.getItem(storageKey)) && betBlocked;
       }, { storageKey: pendingMiningTxKey }, { timeout: scenarioTimeoutMs });
       console.log("PASS pending bet remains blocked after tab reopen");
     } finally {

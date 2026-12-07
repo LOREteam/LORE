@@ -12,6 +12,7 @@ import {
   readFileSync,
   readSync,
   readdirSync,
+  realpathSync,
   renameSync,
   rmSync,
   rmdirSync,
@@ -21,6 +22,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
+const CANONICAL_TMPDIR = realpathSync.native(tmpdir());
 import { dirname, join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 import * as analyticsDepositsStatusModule from "../app/lib/analyticsDepositsStatus.ts";
@@ -474,7 +476,7 @@ export function assertLocalCampaignSourceProvenance() {
 
   if (process.platform !== "win32") return;
 
-  const root = mkdtempSync(join(tmpdir(), "lore-campaign-provenance-"));
+  const root = mkdtempSync(join(CANONICAL_TMPDIR, "lore-campaign-provenance-"));
   const fixtureSnapshotParent = join(root, ".fixture-source-snapshots");
   try {
     const scriptDirectory = join(root, "scripts");
@@ -1102,7 +1104,7 @@ function withTemporaryEnv(values, fn) {
 }
 
 export function runSignoffFinalityEvidenceTests() {
-  const signoffFinalityProbeRoot = mkdtempSync(join(tmpdir(), "lore-signoff-finality-"));
+  const signoffFinalityProbeRoot = mkdtempSync(join(CANONICAL_TMPDIR, "lore-signoff-finality-"));
   try {
     const envLogPath = join(signoffFinalityProbeRoot, "mainnet-env.log");
     const chainLogPath = join(signoffFinalityProbeRoot, "chain-comparison.log");
@@ -1174,7 +1176,7 @@ export function runSignoffFinalityEvidenceTests() {
 }
 
 export function runSignoffArtifactBoundaryEvidenceTests() {
-  const signoffArtifactProbeRoot = mkdtempSync(join(tmpdir(), "lore-signoff-artifact-"));
+  const signoffArtifactProbeRoot = mkdtempSync(join(CANONICAL_TMPDIR, "lore-signoff-artifact-"));
   try {
     const chainLogPath = join(signoffArtifactProbeRoot, "chain-comparison.log");
     const oversizedEnvLogPath = join(signoffArtifactProbeRoot, "oversized-mainnet-env.log");
@@ -1399,8 +1401,8 @@ export function runReleaseOperationsTests() {
     cwd: prelaunchLauncher.repoRoot,
     env: trustedNpmEnvironment({
       ...process.env,
-      npm_execpath: join(tmpdir(), "untrusted-npm-cli.js"),
-      npm_node_execpath: join(tmpdir(), "untrusted-node.exe"),
+      npm_execpath: join(CANONICAL_TMPDIR, "untrusted-npm-cli.js"),
+      npm_node_execpath: join(CANONICAL_TMPDIR, "untrusted-node.exe"),
       PRELAUNCH_CHECK_TIMEOUT_MS: "1000",
     }, prelaunchLauncher),
     encoding: "utf8",
@@ -1524,7 +1526,7 @@ export function runReleaseOperationsTests() {
     cwd: process.cwd(),
     env: {
       ...process.env,
-      npm_node_execpath: join(tmpdir(), "missing-parent-node.exe"),
+      npm_node_execpath: join(CANONICAL_TMPDIR, "missing-parent-node.exe"),
     },
     encoding: "utf8",
     timeout: 30_000,
@@ -1574,7 +1576,7 @@ export function runReleaseOperationsTests() {
     { status: "fail", issue: "p1-performance-rc-external-attestation-required" },
     "an unsigned local performance artifact must never become required release evidence",
   );
-  const mismatchedRuntimeRoot = mkdtempSync(join(tmpdir(), "lore-prelaunch-runtime-"));
+  const mismatchedRuntimeRoot = mkdtempSync(join(CANONICAL_TMPDIR, "lore-prelaunch-runtime-"));
   try {
     writeFileSync(join(mismatchedRuntimeRoot, "package.json"), JSON.stringify({
       packageManager: "npm@0.0.0",
@@ -2314,7 +2316,7 @@ export function runReleaseOperationsTests() {
     "node scripts/analyze-live-canary-proof.mjs --profile=v11-matrix --strict --require-epoch-bound --require-gas-matrix --require-deployment-manifest",
     "V11 testnet proof command must fail closed on epoch-bound and mined-gas matrix evidence",
   );
-  const v10CanaryProofDir = mkdtempSync(join(tmpdir(), "lore-v10-canary-proof-"));
+  const v10CanaryProofDir = mkdtempSync(join(CANONICAL_TMPDIR, "lore-v10-canary-proof-"));
   try {
     const baseBetEvent = {
       mode: "bitmap",
@@ -3478,7 +3480,7 @@ export function runReleaseOperationsTests() {
     signingFile,
     inheritedSigningMaterial,
   } = {}) {
-    const cwd = mkdtempSync(join(tmpdir(), "lore-pending-nonce-behavior-"));
+    const cwd = mkdtempSync(join(CANONICAL_TMPDIR, "lore-pending-nonce-behavior-"));
     try {
       if (publicAddressFile !== undefined) {
         writeFileSync(join(cwd, ".env.live-test-addresses"), publicAddressFile, "utf8");
@@ -3584,7 +3586,7 @@ export function runReleaseOperationsTests() {
   );
 
   function runSoakBehaviorProbe({ envConfirmation = false, cliConfirmation = false, secretFault = false } = {}) {
-    const behaviorDir = mkdtempSync(join(tmpdir(), "lore-soak-behavior-"));
+    const behaviorDir = mkdtempSync(join(CANONICAL_TMPDIR, "lore-soak-behavior-"));
     try {
       const result = spawnSync(process.execPath, [
         "scripts/run-testnet-soak-supervisor.mjs",
@@ -3649,7 +3651,7 @@ export function runReleaseOperationsTests() {
     "soak CLI failures must redact credentialed RPC input",
   );
 
-  const soakStatusDir = mkdtempSync(join(tmpdir(), "lore-soak-status-"));
+  const soakStatusDir = mkdtempSync(join(CANONICAL_TMPDIR, "lore-soak-status-"));
   try {
     const soakStatusFixtureMinimumDiskBytes = 1;
     const soakStatusEnv = {
@@ -3989,7 +3991,7 @@ export function runReleaseOperationsTests() {
   } finally {
     rmSync(soakStatusDir, { recursive: true, force: true });
   }
-  const soakPreflightDir = mkdtempSync(join(tmpdir(), "lore-soak-preflight-"));
+  const soakPreflightDir = mkdtempSync(join(CANONICAL_TMPDIR, "lore-soak-preflight-"));
   try {
     const previousStatusText = `${JSON.stringify({
       status: "completed",
@@ -4528,7 +4530,7 @@ export function runReleaseOperationsTests() {
     /function regularFileStat\(filePath\)[\s\S]*statSync\(filePath\)[\s\S]*stats\.isFile\(\) \? stats : null[\s\S]*auditSqliteScopes\(sourceInput, activeScope\)[\s\S]*!regularFileStat\(sourcePath\)[\s\S]*Scope audit source must be an existing regular file/,
     "SQLite scope audit must reject missing or directory DB paths through a shared regular-file stat boundary",
   );
-  const sqliteBehaviorRoot = mkdtempSync(join(tmpdir(), "lore-sqlite-operator-behavior-"));
+  const sqliteBehaviorRoot = mkdtempSync(join(CANONICAL_TMPDIR, "lore-sqlite-operator-behavior-"));
   try {
     const sqliteBehaviorRun = spawnSync(process.execPath, ["scripts/test-sqlite-operations.mjs"], {
       cwd: process.cwd(),
