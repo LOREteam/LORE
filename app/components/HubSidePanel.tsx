@@ -258,23 +258,13 @@ export const HubSidePanel = React.memo(function HubSidePanel({
   latestChatStateRef.current = { chatOpen, isDesktopRail };
 
   const hasOngoingBatch = Boolean(vaultProps?.standingOrder);
-  const [visitedSecondaryModes, setVisitedSecondaryModes] = React.useState<{ auto: boolean; batch: boolean }>(() => ({
-    auto: isAutoMining,
-    batch: hasOngoingBatch,
-  }));
+  const [visitedBatchMode, setVisitedBatchMode] = React.useState<boolean>(() => hasOngoingBatch);
   React.useEffect(() => {
-    const needAuto = activeMode === "auto" || isAutoMining;
-    const needBatch = activeMode === "batch" || hasOngoingBatch;
-    if (!needAuto && !needBatch) return;
-    setVisitedSecondaryModes((prev) => {
-      const nextAuto = prev.auto || needAuto;
-      const nextBatch = prev.batch || needBatch;
-      if (nextAuto === prev.auto && nextBatch === prev.batch) return prev;
-      return { auto: nextAuto, batch: nextBatch };
-    });
-  }, [activeMode, hasOngoingBatch, isAutoMining]);
-  const shouldMountAutoPanel = activeMode === "auto" || isAutoMining || visitedSecondaryModes.auto;
-  const shouldMountBatchPanel = activeMode === "batch" || hasOngoingBatch || visitedSecondaryModes.batch;
+    if (activeMode === "batch" || hasOngoingBatch) {
+      setVisitedBatchMode(true);
+    }
+  }, [activeMode, hasOngoingBatch]);
+  const shouldMountBatchPanel = activeMode === "batch" || hasOngoingBatch || visitedBatchMode;
   React.useLayoutEffect(() => {
     const wrapEl = tabsWrapRef.current;
     if (!wrapEl) return;
@@ -757,32 +747,30 @@ export const HubSidePanel = React.memo(function HubSidePanel({
                 hidden={isEmbeddedChatActive || activeMode !== "auto"}
                 className={!isEmbeddedChatActive && activeMode === "auto" ? "flex min-w-0 w-full flex-1 flex-col" : "hidden"}
               >
-                {shouldMountAutoPanel && (
-                  <AutoMinerPanel
-                    form={autoMinerForm}
-                    coldBootDefaults={coldBootDefaults}
-                    demoMode={isDemoMode}
-                    isAutoMining={isAutoMining}
-                    isPending={isPending}
-                    isRevealing={isRevealing}
-                    liveStateReady={liveStateReady}
-                    readOnlyReason={readOnlyReason}
-                    autoMinePhase={autoMinePhase}
-                    autoMineProgress={autoMineProgress}
-                    walletAuthenticated={walletAuthenticated}
-                    walletConnected={walletConnected}
-                    embeddedWalletSyncing={embeddedWalletSyncing}
-                    walletSetupCreating={walletSetupCreating}
-                    lowEthForGas={lowEthBalance}
-                    mobileActionDocked={!betPanelInView && !chatOpen && activeMode !== "batch" && (selectedTilesCount > 0 || isAutoMining || isPending)}
-                    hideHeaderTitle
-                    recentWins={recentWins}
-                    walletAddress={walletAddress}
-                    tileViewData={tileViewData}
-                    onToggle={handleAutoAction}
-                    onWalletSetup={handleWalletSetup}
-                  />
-                )}
+                <AutoMinerPanel
+                  form={autoMinerForm}
+                  coldBootDefaults={coldBootDefaults}
+                  demoMode={isDemoMode}
+                  isAutoMining={isAutoMining}
+                  isPending={isPending}
+                  isRevealing={isRevealing}
+                  liveStateReady={liveStateReady}
+                  readOnlyReason={readOnlyReason}
+                  autoMinePhase={autoMinePhase}
+                  autoMineProgress={autoMineProgress}
+                  walletAuthenticated={walletAuthenticated}
+                  walletConnected={walletConnected}
+                  embeddedWalletSyncing={embeddedWalletSyncing}
+                  walletSetupCreating={walletSetupCreating}
+                  lowEthForGas={lowEthBalance}
+                  mobileActionDocked={!betPanelInView && !chatOpen && activeMode !== "batch" && (selectedTilesCount > 0 || isAutoMining || isPending)}
+                  hideHeaderTitle
+                  recentWins={recentWins}
+                  walletAddress={walletAddress}
+                  tileViewData={tileViewData}
+                  onToggle={handleAutoAction}
+                  onWalletSetup={handleWalletSetup}
+                />
               </div>
 
               <div
