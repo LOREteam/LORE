@@ -64,12 +64,17 @@ function extractRedactedFailureDetail(output) {
     .map((line) => line.trim())
     .filter(Boolean);
   if (lines.length === 0) return "";
-  const errorLine = lines.find((line) => /\b(?:Error|TypeError|SyntaxError|RangeError):/.test(line)) ?? lines.at(-1) ?? "";
-  return redactProofText(errorLine)
+  const errorLineIndex = lines.findIndex((line) => /\b(?:AssertionError|Error|TypeError|SyntaxError|RangeError)\b/.test(line));
+  const errorLine = errorLineIndex >= 0 ? lines[errorLineIndex] : (lines.at(-1) ?? "");
+  const frameLine = errorLineIndex >= 0
+    ? (lines.slice(errorLineIndex + 1).find((line) => /^at\s+/.test(line)) ?? "")
+    : "";
+  const combined = frameLine ? `${errorLine} (${frameLine})` : errorLine;
+  return redactProofText(combined)
     .replace(/(?:https?|wss?):\/\/\S+/gi, "<redacted-url>")
     .replace(/\s+/g, " ")
     .trim()
-    .slice(0, 200);
+    .slice(0, 260);
 }
 
 export function parseExecutedBusinessLogicProof(text) {
@@ -128,7 +133,7 @@ export function summarizeBusinessLogicResult(result, { durationMs = 0 } = {}) {
   const apiBoundaryProof = jsonNoStoreRoutes && sessionVaryCookie && boundedJsonRoutes && rateLimitNoStore && routeErrorRedaction && depositsRecoveryGlobalBound && authBoundaryProof && replicaRateLimitBoundaryProof;
   const localProof = apiBoundaryProof && browserBaselineCompactPerformance && walletTxStateMachineProof && walletClaimStateMachineProof;
   const pass = result?.status === 0 && businessLogic && localProof && assertionFailures === 0 && !timedOut && !outputTooLarge;
-  const failureDetail = !pass && assertionFailures === 0 && childExitCode !== null && childExitCode !== 0 && !timedOut && !outputTooLarge && !databaseIsolationViolation
+  const failureDetail = !pass && childExitCode !== null && childExitCode !== 0 && !timedOut && !outputTooLarge && !databaseIsolationViolation
     ? extractRedactedFailureDetail(output)
     : "";
 

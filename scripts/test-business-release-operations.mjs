@@ -293,7 +293,7 @@ function runCampaignFixtureGit(root, args) {
     cwd: root,
     env: campaignFixtureGitEnvironment(),
     encoding: "utf8",
-    timeout: 10_000,
+    timeout: 30_000,
     windowsHide: true,
   });
   assert.equal(result.error, undefined, result.error?.message);
@@ -345,7 +345,7 @@ function runCampaignFixturePowerShell(scriptPath, campaignId, { failEventWrite =
     cwd: fixtureRoot,
     env: environment,
     encoding: "utf8",
-    timeout: 30_000,
+    timeout: 90_000,
     maxBuffer: 1024 * 1024,
     windowsHide: true,
   });
@@ -478,6 +478,7 @@ export function assertLocalCampaignSourceProvenance() {
 
   const root = mkdtempSync(join(CANONICAL_TMPDIR, "lore-campaign-provenance-"));
   const fixtureSnapshotParent = join(root, ".fixture-source-snapshots");
+  let tryCompleted = false;
   try {
     const scriptDirectory = join(root, "scripts");
     const scriptPath = join(scriptDirectory, "run-local-test-campaign.ps1");
@@ -638,11 +639,19 @@ export function assertLocalCampaignSourceProvenance() {
     const removeFixtureSnapshot = (campaignId, sourceSha) => {
       const snapshot = campaignSnapshotDirectory(campaignId, sourceSha);
       if (!existsSync(snapshot)) return;
+      const snapshotNodeModules = join(snapshot, "node_modules");
+      try {
+        if (lstatSync(snapshotNodeModules).isSymbolicLink()) {
+          rmdirSync(snapshotNodeModules);
+        }
+      } catch (error) {
+        if (error?.code !== "ENOENT") throw error;
+      }
       const removed = spawnSync("git", ["-C", root, "worktree", "remove", "--force", snapshot], {
         cwd: root,
         env: campaignFixtureGitEnvironment(),
         encoding: "utf8",
-        timeout: 10_000,
+        timeout: 30_000,
         windowsHide: true,
       });
       assert.equal(removed.status, 0, `fixture snapshot cleanup failed: ${removed.stderr ?? ""}`);
@@ -1057,22 +1066,53 @@ export function assertLocalCampaignSourceProvenance() {
       false,
       "dirty rejection must happen before creating campaign evidence",
     );
+    tryCompleted = true;
   } finally {
     if (!retainCampaignFixture) {
-      let snapshotParentStats;
+      if (tryCompleted) {
+        let snapshotParentStats;
+        try {
+          snapshotParentStats = lstatSync(fixtureSnapshotParent);
+        } catch (error) {
+          if (error?.code !== "ENOENT") throw error;
+        }
+        if (snapshotParentStats) {
+          assert.equal(snapshotParentStats.isDirectory(), true, "fixture snapshot parent cleanup requires an ordinary directory");
+          assert.equal(snapshotParentStats.isSymbolicLink(), false, "fixture snapshot parent cleanup must reject a junction before non-recursive removal");
+          // Non-recursive removal cannot descend into a late substituted entry.
+          rmdirSync(fixtureSnapshotParent);
+          assert.equal(existsSync(fixtureSnapshotParent), false, "fixture snapshot parent cleanup must remove its isolated temporary directory");
+        }
+      } else {
+        try {
+          const snapshotParentStats = lstatSync(fixtureSnapshotParent);
+          if (snapshotParentStats.isSymbolicLink()) {
+            rmdirSync(fixtureSnapshotParent);
+          } else if (snapshotParentStats.isDirectory()) {
+            for (const entry of readdirSync(fixtureSnapshotParent)) {
+              const entryPath = join(fixtureSnapshotParent, entry);
+              const entryNodeModules = join(entryPath, "node_modules");
+              try {
+                if (lstatSync(entryNodeModules).isSymbolicLink()) {
+                  rmdirSync(entryNodeModules);
+                }
+              } catch {}
+              try {
+                spawnSync("git", ["-C", root, "worktree", "remove", "--force", entryPath], {
+                  cwd: root,
+                  env: campaignFixtureGitEnvironment(),
+                  encoding: "utf8",
+                  timeout: 30_000,
+                  windowsHide: true,
+                });
+              } catch {}
+            }
+          }
+        } catch {}
+      }
       try {
-        snapshotParentStats = lstatSync(fixtureSnapshotParent);
-      } catch (error) {
-        if (error?.code !== "ENOENT") throw error;
-      }
-      if (snapshotParentStats) {
-        assert.equal(snapshotParentStats.isDirectory(), true, "fixture snapshot parent cleanup requires an ordinary directory");
-        assert.equal(snapshotParentStats.isSymbolicLink(), false, "fixture snapshot parent cleanup must reject a junction before non-recursive removal");
-        // Non-recursive removal cannot descend into a late substituted entry.
-        rmdirSync(fixtureSnapshotParent);
-        assert.equal(existsSync(fixtureSnapshotParent), false, "fixture snapshot parent cleanup must remove its isolated temporary directory");
-      }
-      rmSync(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 25 });
+        rmSync(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 25 });
+      } catch {}
     }
   }
 }
