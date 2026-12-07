@@ -27,7 +27,7 @@ import {
   type PendingMiningTxRecovery,
   type PendingMiningTxState,
 } from "../lib/miningTxPath";
-import { tileIdsToMask } from "../lib/tileMask";
+import { tileIdsToMask, tryEncodePackedBetWord } from "../lib/tileMask";
 import { ensureExpiredEpochReadyForBet } from "../lib/mining/dormantEpochWakeup";
 import { isUserRejection } from "../lib/utils";
 import type { GasOverrides, SilentSendFn } from "./useMining.types";
@@ -190,7 +190,7 @@ interface UseMiningStandardBetPathOptions {
   ) => Promise<void>;
   ensureContractPreflight: () => Promise<void>;
   estimateGas: (
-    functionName: "placeBatchBetsBitmapForEpoch",
+    functionName: "betPacked" | "placeBatchBetsBitmapForEpoch",
     args: readonly unknown[],
     extraBuffer: bigint,
   ) => Promise<bigint>;
@@ -491,9 +491,20 @@ export function useMiningStandardBetPath({
       }
       onBetStageChange?.("signing", null);
       const tileMask = tileIdsToMask(normalizedTiles);
+      const packedBetWord = tryEncodePackedBetWord(targetEpoch, tileMask, singleAmountRaw);
+      const betInvocation =
+        packedBetWord !== null
+          ? {
+              functionName: "betPacked" as const,
+              args: [packedBetWord] as const,
+            }
+          : {
+              functionName: "placeBatchBetsBitmapForEpoch" as const,
+              args: [targetEpoch, tileMask, singleAmountRaw] as const,
+            };
       const gas = await estimateGas(
-        "placeBatchBetsBitmapForEpoch",
-        [targetEpoch, tileMask, singleAmountRaw],
+        betInvocation.functionName,
+        betInvocation.args,
         25_000n,
       );
       const resolvedFees = hasCompleteFeeOverrides(gasOverrides)
@@ -537,14 +548,14 @@ export function useMiningStandardBetPath({
       await assertNativeGasBalance(gas, overrides);
       const calldata = encodeFunctionData({
         abi: GAME_ABI,
-        functionName: "placeBatchBetsBitmapForEpoch",
-        args: [targetEpoch, tileMask, singleAmountRaw],
+        functionName: betInvocation.functionName,
+        args: betInvocation.args,
       });
       const submission = await writeAuthorizedContract({
         address: CONTRACT_ADDRESS,
         abi: GAME_ABI,
-        functionName: "placeBatchBetsBitmapForEpoch",
-        args: [targetEpoch, tileMask, singleAmountRaw],
+        functionName: betInvocation.functionName,
+        args: betInvocation.args,
         chainId: APP_CHAIN_ID,
         gas,
         ...(overrides ?? {}),
@@ -649,9 +660,20 @@ export function useMiningStandardBetPath({
       onBetStageChange?.("signing", null);
 
       const tileMask = tileIdsToMask(normalizedTiles);
+      const packedSilentBetWord = tryEncodePackedBetWord(targetEpoch, tileMask, singleAmountRaw);
+      const silentBetInvocation =
+        packedSilentBetWord !== null
+          ? {
+              functionName: "betPacked" as const,
+              args: [packedSilentBetWord] as const,
+            }
+          : {
+              functionName: "placeBatchBetsBitmapForEpoch" as const,
+              args: [targetEpoch, tileMask, singleAmountRaw] as const,
+            };
       const gas = await estimateGas(
-        "placeBatchBetsBitmapForEpoch",
-        [targetEpoch, tileMask, singleAmountRaw],
+        silentBetInvocation.functionName,
+        silentBetInvocation.args,
         35_000n,
       );
       const resolvedSilentFees = hasCompleteFeeOverrides(gasOverrides)
@@ -660,8 +682,8 @@ export function useMiningStandardBetPath({
       const effectiveSilentOverrides = mergeFeeOverrides(resolvedSilentFees, gasOverrides);
       const data = encodeFunctionData({
         abi: GAME_ABI,
-        functionName: "placeBatchBetsBitmapForEpoch",
-        args: [targetEpoch, tileMask, singleAmountRaw],
+        functionName: silentBetInvocation.functionName,
+        args: silentBetInvocation.args,
       });
 
       await assertNativeGasBalance(gas, effectiveSilentOverrides);

@@ -79,3 +79,36 @@ export function encodePackedStandingOrderWord(
     (amountPerTileWei << 112n)
   );
 }
+
+/**
+ * Non-throwing wrapper around `encodePackedBetWord` so callers can seamlessly
+ * fall back to `placeBatchBetsBitmapForEpoch` if inputs ever exceed packed bounds.
+ */
+export function tryEncodePackedBetWord(
+  expectedEpoch: bigint,
+  tileMask: number,
+  amountPerTileWei: bigint,
+): bigint | null {
+  try {
+    return encodePackedBetWord(expectedEpoch, tileMask, amountPerTileWei);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Non-throwing wrapper around `encodePackedStandingOrderWord` so callers can seamlessly
+ * fall back to `placeStandingOrder` if inputs ever exceed packed bounds.
+ */
+export function tryEncodePackedStandingOrderWord(
+  expectedEpoch: bigint,
+  tileMask: number,
+  numEpochs: number,
+  amountPerTileWei: bigint,
+): bigint | null {
+  try {
+    return encodePackedStandingOrderWord(expectedEpoch, tileMask, numEpochs, amountPerTileWei);
+  } catch {
+    return null;
+  }
+}

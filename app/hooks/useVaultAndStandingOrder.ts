@@ -5,6 +5,7 @@ import { encodeFunctionData, formatUnits, type Abi, type PublicClient } from "vi
 import { APP_CHAIN_ID, CONTRACT_ADDRESS, GAME_ABI, LINEA_TOKEN_ADDRESS, TOKEN_ABI, TX_RECEIPT_TIMEOUT_MS } from "../lib/constants";
 import { resolvePreferredApprovalAmount } from "../lib/approvalPolicy";
 import { trySendEip5792AtomicBatch } from "../lib/eip5792Batch";
+import { trySignEip2612Permit } from "../lib/eip2612Permit";
 import { estimateLineaGasAndFees } from "../lib/lineaEstimateGasShadow";
 import {
   assertNormalFeeBudget,
@@ -15,7 +16,7 @@ import {
 import { log } from "../lib/logger";
 import { assertSufficientNativeGasBalance, getBufferedMiningGasLimit } from "../lib/miningGasPolicy";
 import { acquireEoaNonceLockLease } from "../lib/eoaNonceLock";
-import { tileIdsToMask } from "../lib/tileMask";
+import { tileIdsToMask, tryEncodePackedStandingOrderWord } from "../lib/tileMask";
 import { createPendingMiningAgreementClients, waitForPendingMiningReceiptAgreement } from "../lib/miningTxPath";
 import type { GasOverrides, MiningNotifyFn, SilentSendFn } from "./useMining.types";
 import { isUserRejection } from "../lib/utils";
@@ -124,9 +125,11 @@ export async function resolveVaultTxGasAndFees({
   account: `0x${string}`;
   functionName:
     | "deposit"
+    | "depositWithPermit"
     | "withdraw"
     | "claimAndWithdraw"
     | "placeStandingOrder"
+    | "standingOrderPacked"
     | "cancelStandingOrder"
     | "settleStandingOrder";
   args: readonly unknown[];
@@ -382,9 +385,11 @@ export function useVaultAndStandingOrder({
       action: VaultActionKind,
       functionName:
         | "deposit"
+        | "depositWithPermit"
         | "withdraw"
         | "claimAndWithdraw"
         | "placeStandingOrder"
+        | "standingOrderPacked"
         | "cancelStandingOrder"
         | "settleStandingOrder",
       args: readonly unknown[],
@@ -410,10 +415,16 @@ export function useVaultAndStandingOrder({
         const actor = actorAddress as `0x${string}`;
         const preferredApprovalWei =
           requiredApprovalWei > 0n ? resolvePreferredApprovalAmount(requiredApprovalWei) : 0n;
+        let effectiveFunctionName = functionName;
+        let effectiveArgs = args;
+        let effectiveFallbackMinGas = fallbackMinGas;
+        let effectiveRequiredApprovalWei = requiredApprovalWei;
 
-        // Opportunistic EIP-5792 1-click atomic batching (`approve + action`) for external wallets
-        // that advertise atomic batching capability; falls back cleanly to standard 2-step flow.
-        if (requiredApprovalWei > 0n && !sendTransactionSilent) {
+        // For external wallets when allowance is insufficient:
+        // 1) Try EIP-2612 off-chain Permit (`depositWithPermit`) for 1-tx Vault deposit.
+        // 2) Otherwise try EIP-5792 atomic batch (`approve + action`).
+        // 3) Otherwise fall back to standard 2-step `ensureAllowance` + action.
+        if (effectiveRequiredApprovalWei > 0n && !sendTransactionSilent) {
           let currentAllowance = 0n;
           try {
             const rawAllowance = await withMiningRpcTimeout(
@@ -430,40 +441,66 @@ export function useVaultAndStandingOrder({
           } catch {
             // Fall through to standard flow if allowance read fails.
           }
-          if (currentAllowance < requiredApprovalWei) {
-            const approveData = encodeFunctionData({
-              abi: TOKEN_ABI,
-              functionName: "approve",
-              args: [CONTRACT_ADDRESS, preferredApprovalWei],
-            });
-            const actionData = encodeFunctionData({
-              abi: GAME_ABI,
-              functionName,
-              args: args as never,
-            });
-            const batchResult = await trySendEip5792AtomicBatch({
-              chainId: APP_CHAIN_ID,
-              from: actor,
-              calls: [
-                { to: LINEA_TOKEN_ADDRESS, data: approveData },
-                { to: CONTRACT_ADDRESS, data: actionData },
-              ],
-            });
-            if (batchResult.supported) {
-              if (batchResult.hash) {
-                await publicClient.waitForTransactionReceipt({ hash: batchResult.hash, timeout: TX_RECEIPT_TIMEOUT_MS });
+          if (currentAllowance < effectiveRequiredApprovalWei) {
+            if (effectiveFunctionName === "deposit" && typeof effectiveArgs[0] === "bigint") {
+              const depositAmountWei = effectiveArgs[0];
+              const permitResult = await trySignEip2612Permit({
+                publicClient,
+                tokenAddress: LINEA_TOKEN_ADDRESS,
+                owner: actor,
+                spender: CONTRACT_ADDRESS,
+                value: depositAmountWei,
+                chainId: APP_CHAIN_ID,
+              });
+              if (permitResult.supported) {
+                effectiveFunctionName = "depositWithPermit";
+                effectiveArgs = [
+                  depositAmountWei,
+                  permitResult.deadline,
+                  permitResult.v,
+                  permitResult.r,
+                  permitResult.s,
+                ];
+                effectiveFallbackMinGas = 135_000n;
+                effectiveRequiredApprovalWei = 0n;
               }
-              notify?.(successMessage, "success");
-              await refreshVaultState();
-              onStateMutated?.();
-              return true;
+            }
+
+            if (effectiveRequiredApprovalWei > 0n) {
+              const approveData = encodeFunctionData({
+                abi: TOKEN_ABI,
+                functionName: "approve",
+                args: [CONTRACT_ADDRESS, preferredApprovalWei],
+              });
+              const actionData = encodeFunctionData({
+                abi: GAME_ABI,
+                functionName: effectiveFunctionName,
+                args: effectiveArgs as never,
+              });
+              const batchResult = await trySendEip5792AtomicBatch({
+                chainId: APP_CHAIN_ID,
+                from: actor,
+                calls: [
+                  { to: LINEA_TOKEN_ADDRESS, data: approveData },
+                  { to: CONTRACT_ADDRESS, data: actionData },
+                ],
+              });
+              if (batchResult.supported) {
+                if (batchResult.hash) {
+                  await publicClient.waitForTransactionReceipt({ hash: batchResult.hash, timeout: TX_RECEIPT_TIMEOUT_MS });
+                }
+                notify?.(successMessage, "success");
+                await refreshVaultState();
+                onStateMutated?.();
+                return true;
+              }
             }
           }
         }
 
         // Run ensureAllowance before acquiring EOA nonce lease to prevent Web Lock self-contention.
-        if (requiredApprovalWei > 0n && ensureAllowance) {
-          await ensureAllowance(requiredApprovalWei, undefined, preferredApprovalWei);
+        if (effectiveRequiredApprovalWei > 0n && ensureAllowance) {
+          await ensureAllowance(effectiveRequiredApprovalWei, undefined, preferredApprovalWei);
         }
         let hash: `0x${string}`;
         let lease: { release: () => void } | null = null;
@@ -475,9 +512,9 @@ export function useVaultAndStandingOrder({
           const { gas, overrides } = await resolveVaultTxGasAndFees({
             publicClient,
             account: actor,
-            functionName,
-            args,
-            fallbackMinGas,
+            functionName: effectiveFunctionName,
+            args: effectiveArgs,
+            fallbackMinGas: effectiveFallbackMinGas,
           });
 
           assertNormalFeeBudget(overrides, gas, APP_CHAIN_ID);
@@ -490,23 +527,23 @@ export function useVaultAndStandingOrder({
                   : undefined)) ?? 0n;
           const nativeBalance = await withMiningRpcTimeout(
             publicClient.getBalance({ address: actor }),
-            `balance:${functionName}`,
+            `balance:${effectiveFunctionName}`,
           );
           assertSufficientNativeGasBalance(nativeBalance, gas * feePerGas);
 
           if (sendTransactionSilent) {
             const data = encodeFunctionData({
               abi: GAME_ABI,
-              functionName,
-              args: args as never,
+              functionName: effectiveFunctionName,
+              args: effectiveArgs as never,
             });
             hash = await sendTransactionSilent({ to: CONTRACT_ADDRESS, data, gas }, overrides);
           } else {
             hash = await writeContractAsync!({
               address: CONTRACT_ADDRESS,
               abi: GAME_ABI,
-              functionName,
-              args,
+              functionName: effectiveFunctionName,
+              args: effectiveArgs,
               chainId: APP_CHAIN_ID,
               gas,
               ...(overrides ?? {}),
@@ -609,10 +646,19 @@ export function useVaultAndStandingOrder({
       const vaultAvail = vaultBalanceWei ?? 0n;
       const walletPullNeeded = totalCost > vaultAvail ? totalCost - vaultAvail : 0n;
 
+      const packedStandingWord = tryEncodePackedStandingOrderWord(
+        targetEpoch,
+        tileMask,
+        numEpochs,
+        amountPerTileWei,
+      );
+
       return sendContractTx(
         "place-order",
-        "placeStandingOrder",
-        [targetEpoch, tileMask, amountPerTileWei, numEpochs],
+        packedStandingWord !== null ? "standingOrderPacked" : "placeStandingOrder",
+        packedStandingWord !== null
+          ? [packedStandingWord]
+          : [targetEpoch, tileMask, amountPerTileWei, numEpochs],
         340_000n,
         `Batch order activated for ${numEpochs} rounds.`,
         walletPullNeeded,
