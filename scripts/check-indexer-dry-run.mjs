@@ -52,8 +52,16 @@ function argOrEnv(argName, envName) {
   return args.get(argName)?.trim() || env(envName);
 }
 
+function isWindowsAbsolutePath(value) {
+  return /^[a-zA-Z]:[\\/]/.test(value) || /^\\\\/.test(value);
+}
+
 function pathStatus(rawPath) {
   if (!rawPath) return { absolute: "", isAbsolute: false, insideRepo: false };
+  const trimmed = String(rawPath).trim();
+  if (process.platform !== "win32" && isWindowsAbsolutePath(trimmed)) {
+    return { absolute: trimmed, isAbsolute: true, insideRepo: false };
+  }
   const absolute = isAbsolute(rawPath) ? rawPath : resolve(repoRoot, rawPath);
   const normalizedAbsolute = absolute.toLowerCase();
   const normalizedRepo = repoRoot.toLowerCase();

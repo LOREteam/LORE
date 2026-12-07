@@ -393,17 +393,25 @@ function normalizeCommand(value) {
   return String(value ?? "").trim().replace(/\s+/g, " ").toLowerCase();
 }
 
+function isWindowsAbsolutePath(value) {
+  return /^[a-zA-Z]:[\\/]/.test(value) || /^\\\\/.test(value);
+}
+
 function isAnyPlatformAbsolute(filePath) {
   const value = String(filePath ?? "").trim();
-  return isAbsolute(value) || /^[a-zA-Z]:[\\/]/.test(value) || /^\\\\/.test(value) || value.startsWith("/");
+  return isAbsolute(value) || isWindowsAbsolutePath(value) || value.startsWith("/");
 }
 
 function pathStatus(filePath) {
   const value = String(filePath ?? "").trim();
-  const absolute = isAnyPlatformAbsolute(value) ? resolve(value) : resolve(process.cwd(), value || ".");
+  const anyAbsolute = isAnyPlatformAbsolute(value);
+  if (process.platform !== "win32" && isWindowsAbsolutePath(value)) {
+    return { isAbsolute: true, insideRepo: false };
+  }
+  const absolute = anyAbsolute ? resolve(value) : resolve(process.cwd(), value || ".");
   const relativeToRepo = relative(process.cwd(), absolute);
   return {
-    isAbsolute: isAnyPlatformAbsolute(value),
+    isAbsolute: anyAbsolute,
     insideRepo: relativeToRepo === "" || (!relativeToRepo.startsWith("..") && !isAbsolute(relativeToRepo)),
   };
 }

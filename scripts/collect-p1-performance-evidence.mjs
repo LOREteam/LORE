@@ -2123,7 +2123,7 @@ async function runSelfTest() {
     () => parseNextBuildArguments(["--seal-provenance", "--seal-react-profiling-provenance"]),
     /mutually exclusive/,
   );
-  const provenanceFixtureRoot = await fs.mkdtemp(path.join(os.tmpdir(), "lore-p1-dual-provenance-"));
+  const provenanceFixtureRoot = await fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()), "lore-p1-dual-provenance-"));
   try {
     const gitExecutable = resolveTrustedGitExecutable();
     const gitEnvironment = trustedGitEnvironment();
@@ -2559,7 +2559,7 @@ async function runSelfTest() {
     });
     assert.equal(derivation.status, "unsealed");
   }
-  const atomicFixtureRoot = await fs.mkdtemp(path.join(os.tmpdir(), "lore-p1-evidence-"));
+  const atomicFixtureRoot = await fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()), "lore-p1-evidence-"));
   try {
     const atomicOutput = path.join(atomicFixtureRoot, "evidence.json");
     await fs.writeFile(atomicOutput, "{\"old\":true}\n", "utf8");
@@ -2588,7 +2588,7 @@ async function runSelfTest() {
   } finally {
     await fs.rm(atomicFixtureRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
-  const junctionFixtureRoot = await fs.mkdtemp(path.join(os.tmpdir(), "lore-p1-evidence-junction-"));
+  const junctionFixtureRoot = await fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()), "lore-p1-evidence-junction-"));
   try {
     const trustedRoot = path.join(junctionFixtureRoot, "trusted");
     const externalRoot = path.join(junctionFixtureRoot, "external");

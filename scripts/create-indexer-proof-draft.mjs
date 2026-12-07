@@ -177,17 +177,25 @@ function hasIsoTimestamp(value) {
   return parsed.toISOString() === normalized;
 }
 
+function isWindowsAbsolutePath(value) {
+  return /^[a-zA-Z]:[\\/]/.test(value) || /^\\\\/.test(value);
+}
+
 function isAnyPlatformAbsolute(filePath) {
   const value = String(filePath ?? "").trim();
-  return path.isAbsolute(value) || /^[a-zA-Z]:[\\/]/.test(value) || /^\\\\/.test(value) || value.startsWith("/");
+  return path.isAbsolute(value) || isWindowsAbsolutePath(value) || value.startsWith("/");
 }
 
 function pathStatus(filePath) {
   const value = String(filePath ?? "").trim();
-  const absolute = isAnyPlatformAbsolute(value) ? path.resolve(value) : path.resolve(process.cwd(), value || ".");
+  const anyAbsolute = isAnyPlatformAbsolute(value);
+  if (process.platform !== "win32" && isWindowsAbsolutePath(value)) {
+    return { isAbsolute: true, insideRepo: false };
+  }
+  const absolute = anyAbsolute ? path.resolve(value) : path.resolve(process.cwd(), value || ".");
   const relativeToRepo = path.relative(process.cwd(), absolute);
   return {
-    isAbsolute: isAnyPlatformAbsolute(value),
+    isAbsolute: anyAbsolute,
     insideRepo: relativeToRepo === "" || (!relativeToRepo.startsWith("..") && !path.isAbsolute(relativeToRepo)),
   };
 }

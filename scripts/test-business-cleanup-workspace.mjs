@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { lstat, mkdtemp, mkdir, readFile, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
+import { lstat, mkdtemp, mkdir, readFile, realpath, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -92,7 +92,7 @@ async function assertCleanupBehavior(runCleanup, root) {
   const protectedEnv = await createFixture(root, ".env", "do-not-touch", old);
   const protectedDependency = await createFixture(root, "node_modules/example/index.js", "keep", old);
   const protectedDatabase = await createFixture(root, "data/lore.db", "keep", old);
-  const outsideRoot = await mkdtemp(join(tmpdir(), "lore-cleanup-outside-"));
+  const outsideRoot = await mkdtemp(join(await realpath(tmpdir()), "lore-cleanup-outside-"));
   const outsideFile = await createFixture(outsideRoot, "keep.txt", "outside", old);
   try {
     const dryRun = await runCleanup({
@@ -145,10 +145,11 @@ async function assertCleanupBehavior(runCleanup, root) {
 }
 
 async function assertReparseContainmentBehavior(runCleanup) {
-  const root = await mkdtemp(join(tmpdir(), "lore-cleanup-reparse-root-"));
-  const externalNext = await mkdtemp(join(tmpdir(), "lore-cleanup-reparse-next-"));
-  const externalTmp = await mkdtemp(join(tmpdir(), "lore-cleanup-reparse-tmp-"));
-  const rootLinkParent = await mkdtemp(join(tmpdir(), "lore-cleanup-reparse-root-link-"));
+  const canonicalTmp = await realpath(tmpdir());
+  const root = await mkdtemp(join(canonicalTmp, "lore-cleanup-reparse-root-"));
+  const externalNext = await mkdtemp(join(canonicalTmp, "lore-cleanup-reparse-next-"));
+  const externalTmp = await mkdtemp(join(canonicalTmp, "lore-cleanup-reparse-tmp-"));
+  const rootLinkParent = await mkdtemp(join(canonicalTmp, "lore-cleanup-reparse-root-link-"));
   const linkedRoot = join(rootLinkParent, "workspace");
   const nextLink = join(root, ".next");
   const tmpLink = join(root, ".tmp");
@@ -275,8 +276,9 @@ export async function runCleanupWorkspaceBehaviorTests() {
     "broad root/dependency target mutant must be killed",
   );
 
-  const behaviorRoot = await mkdtemp(join(tmpdir(), "lore-cleanup-behavior-"));
-  const cliRoot = await mkdtemp(join(tmpdir(), "lore-cleanup-cli-"));
+  const canonicalTmp = await realpath(tmpdir());
+  const behaviorRoot = await mkdtemp(join(canonicalTmp, "lore-cleanup-behavior-"));
+  const cliRoot = await mkdtemp(join(canonicalTmp, "lore-cleanup-cli-"));
   try {
     await assertCleanupBehavior(runWorkspaceCleanup, behaviorRoot);
     await assertReparseContainmentBehavior(runWorkspaceCleanup);
