@@ -11,7 +11,7 @@
   "epochDurationSeconds": 60,
   "epochBlocks": 30,
   "lineaTokenAddress": "0x1789e0043623282d5dcc7f213d703c6d8bafbb04",
-  "sourceArtifactGitSha": "2fed4f2aaad65d59859f7a03f691523d2ee5264c",
+  "sourceArtifactGitSha": "816cefefbdde89e1c26c7ec7e0557726b8634017",
   "compilationManifestSha256": "56d69a67dd9c2e6b18d8132f3f03a67cd09ab86940d442cfcf75b3cd2f50a814",
   "sourceSha256": "0022b62ec7e765d4d30312be68f8143c5650164d80fe94db2d2dd0acf805ac36",
   "abiSha256": "729a1c3136c936000e680ee4062ce96efac5845340b621ae4dd218b4f87fec97",
