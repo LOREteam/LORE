@@ -249,7 +249,11 @@ export function trustedNpmEnvironment(sourceEnv = {}, launcher = resolveTrustedN
     env.NoDefaultCurrentDirectoryInExePath = "1";
     env.npm_config_script_shell = commandShell;
   } else {
-    const posixDirs = [nodeBin, localBin, "/usr/local/bin", "/usr/bin", "/bin"].filter((dir) => existsSync(dir));
+    const posixDirs = [
+      nodeBin,
+      localBin,
+      ...["/usr/local/bin", "/usr/bin", "/bin"].filter((dir) => existsSync(dir)),
+    ];
     env.PATH = posixDirs.join(delimiter);
     env.npm_config_script_shell = canonicalRegularFile("/bin/sh", "POSIX command shell");
   }
