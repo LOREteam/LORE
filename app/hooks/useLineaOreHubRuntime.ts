@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef } from "react";
 import type { PublicClient } from "viem";
 import { COPY_BET_EVENT, normalizeCopyBetTiles } from "../lib/chatBotAnnouncements";
 import type { WagmiBalanceLike } from "../lib/balanceFormatting";
+import type { ExternalWalletEip1193Provider } from "../lib/externalWalletProviderContext";
 import type { SoundName } from "./useSound";
 import { useMining } from "./useMining";
 import { useAutoMineDebugOverride } from "./useAutoMineDebugOverride";
@@ -59,6 +60,8 @@ interface UseLineaOreHubRuntimeOptions {
   openWalletSettings: () => void;
   minEthForGas: number;
   readOnlyReason?: string | null;
+  wrongNetwork?: boolean;
+  getExternalWalletProvider?: () => Promise<ExternalWalletEip1193Provider | null>;
 }
 
 export function useLineaOreHubRuntime({
@@ -98,6 +101,8 @@ export function useLineaOreHubRuntime({
   openWalletSettings,
   minEthForGas,
   readOnlyReason = null,
+  wrongNetwork = false,
+  getExternalWalletProvider,
 }: UseLineaOreHubRuntimeOptions) {
   const miningEmbeddedWalletAddress = embeddedWalletReady ? embeddedWalletAddress : null;
   const miningSendTransactionSilent = embeddedWalletReady ? sendTransactionSilent : undefined;
@@ -114,6 +119,8 @@ export function useLineaOreHubRuntime({
     refetchUserBets,
     sendTransactionSilent: miningSendTransactionSilent,
     writeContractAsync,
+    readOnlyReason,
+    wrongNetwork,
   });
 
   const mining = useMining(miningOptions);
@@ -236,11 +243,16 @@ export function useLineaOreHubRuntime({
     setTiles,
   ]);
 
+  const isRoundEnded =
+    blocksLeft !== null && blocksLeft !== undefined ? blocksLeft <= 0 : timeLeft === 0;
+
   const vaultState = useVaultAndStandingOrder({
     actorAddress: miningEmbeddedWalletAddress ?? address ?? null,
     publicClient,
     actualCurrentEpoch,
     isPageVisible,
+    roundEnded: isRoundEnded,
+    getExternalWalletProvider,
     sendTransactionSilent: miningSendTransactionSilent,
     writeContractAsync,
     ensureAllowance: mining.ensureAllowance,
@@ -327,6 +339,7 @@ export function useLineaOreHubRuntime({
 
   const runtimeEffects = usePageRuntimeEffects({
     actualCurrentEpoch,
+    blocksLeft,
     currentEpochResolved,
     handleTileClick: mining.handleTileClick,
     historyViewData,

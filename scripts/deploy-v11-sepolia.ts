@@ -286,37 +286,44 @@ async function main() {
   }
 
   const deployedAddress = getAddress(receipt.contractAddress);
+  const deployBlockNumber = receipt.blockNumber;
   const [onChainOwner, onChainTreasury, onChainToken, onChainEpochDuration, onChainEpochBlocks, onChainEpoch] =
     await Promise.all([
       publicClient.readContract({
         address: deployedAddress,
         abi: compiled.abi,
         functionName: "owner",
+        blockNumber: deployBlockNumber,
       }),
       publicClient.readContract({
         address: deployedAddress,
         abi: compiled.abi,
         functionName: "treasuryRecipient",
+        blockNumber: deployBlockNumber,
       }),
       publicClient.readContract({
         address: deployedAddress,
         abi: compiled.abi,
         functionName: "lineaToken",
+        blockNumber: deployBlockNumber,
       }),
       publicClient.readContract({
         address: deployedAddress,
         abi: compiled.abi,
         functionName: "epochDuration",
+        blockNumber: deployBlockNumber,
       }),
       publicClient.readContract({
         address: deployedAddress,
         abi: compiled.abi,
         functionName: "epochBlocks",
+        blockNumber: deployBlockNumber,
       }),
       publicClient.readContract({
         address: deployedAddress,
         abi: compiled.abi,
         functionName: "currentEpoch",
+        blockNumber: deployBlockNumber,
       }),
     ]);
 

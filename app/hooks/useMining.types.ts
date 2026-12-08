@@ -43,4 +43,6 @@ export interface UseMiningOptions {
   onAutoMineBetConfirmed?: () => void;
   onNotify?: MiningNotifyFn;
   writeContractAsync?: (args: unknown) => Promise<`0x${string}`>;
+  readOnlyReason?: string | null;
+  wrongNetwork?: boolean;
 }

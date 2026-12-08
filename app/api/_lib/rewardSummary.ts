@@ -3,9 +3,15 @@ import { GAME_ABI } from "../../../config/generated/lineaOreV11Abi";
 import { normalizeV11EpochTuple } from "../../lib/v11Adapters";
 import { CONTRACT_ADDRESS, isSafePositiveInteger, publicClient } from "./dataBridge";
 import { parseLineaAmountWei } from "../../lib/tokenAmountMath";
-import { getBetRowsByEpochs, getEpochMapByIds } from "../../../server/storage";
+import {
+  getBetRowsByEpochs,
+  getEpochMapByIds,
+  getMetaBigInt,
+  getPublicReadModelRevision,
+} from "../../../server/storage";
 import { createRouteCache } from "./routeCache";
 import { parseReadModelEpochNumber, parseReadModelTileId } from "./readModelSafety";
+import { parseStoredBlockNumberOrZero } from "./storedNumberParsing";
 import {
   isRecoveryContextCurrent,
   loadFinalizedRecoveryContext,
@@ -18,9 +24,32 @@ const MAX_EPOCHS_PER_REQUEST = 400;
 const REWARD_SUMMARY_CACHE_TTL_MS = 30_000;
 const REWARD_SUMMARY_CACHE_MAX_KEYS = 200;
 const IMMUTABLE_EPOCH_CACHE_MAX_KEYS = 1_024;
-const immutableResolvedEpochCache = new Map<string, RewardEpochRuntimeRow>();
+const IMMUTABLE_EPOCH_CACHE_TTL_MS = 5 * 60_000;
+type ImmutableEpochCacheEntry = {
+  row: RewardEpochRuntimeRow;
+  revision: string;
+  cachedAt: number;
+};
+const immutableResolvedEpochCache = new Map<string, ImmutableEpochCacheEntry>();
 
-function setImmutableResolvedEpoch(epoch: number, row: RewardEpochRuntimeRow): void {
+function readSafeRewardRevision(): string {
+  try {
+    if (typeof getPublicReadModelRevision === "function") {
+      return getPublicReadModelRevision();
+    }
+  } catch {
+    // Fall through to lastIndexedBlock metadata when read-model revision helper is unavailable.
+  }
+  const lastBlock = typeof getMetaBigInt === "function" ? getMetaBigInt("lastIndexedBlock") : null;
+  return `blk:${lastBlock?.toString() ?? "0"}`;
+}
+
+function setImmutableResolvedEpoch(
+  epoch: number,
+  row: RewardEpochRuntimeRow,
+  revision: string,
+  now = Date.now(),
+): void {
   const key = `${CONTRACT_ADDRESS.toLowerCase()}:${epoch}`;
   if (immutableResolvedEpochCache.has(key)) {
     immutableResolvedEpochCache.delete(key);
@@ -30,16 +59,24 @@ function setImmutableResolvedEpoch(epoch: number, row: RewardEpochRuntimeRow): v
       immutableResolvedEpochCache.delete(oldestKey);
     }
   }
-  immutableResolvedEpochCache.set(key, row);
+  immutableResolvedEpochCache.set(key, { row, revision, cachedAt: now });
 }
 
-function getImmutableResolvedEpoch(epoch: number): RewardEpochRuntimeRow | undefined {
+function getImmutableResolvedEpoch(
+  epoch: number,
+  revision: string,
+  now = Date.now(),
+): RewardEpochRuntimeRow | undefined {
   const key = `${CONTRACT_ADDRESS.toLowerCase()}:${epoch}`;
   const hit = immutableResolvedEpochCache.get(key);
   if (!hit) return undefined;
+  if (hit.revision !== revision || now - hit.cachedAt > IMMUTABLE_EPOCH_CACHE_TTL_MS) {
+    immutableResolvedEpochCache.delete(key);
+    return undefined;
+  }
   immutableResolvedEpochCache.delete(key);
   immutableResolvedEpochCache.set(key, hit);
-  return hit;
+  return hit.row;
 }
 
 export type RewardEpochRow = {
@@ -72,6 +109,7 @@ type RewardEpochRuntimeRow = {
   hasNearMissMetadata: boolean;
   isDailyJackpot: boolean;
   isWeeklyJackpot: boolean;
+  resolvedBlock: bigint | null;
 };
 
 const GRID_SIDE = 5;
@@ -100,15 +138,16 @@ function extractNearMissTupleFields(raw: unknown): { nearMissPoolWei: bigint; ne
 
 const rewardSummaryCache = createRouteCache<RewardMapsForUserEpochs>(REWARD_SUMMARY_CACHE_MAX_KEYS);
 
-function getRewardSummaryCacheKey(user: string, epochs: number[]) {
+function getRewardSummaryCacheKey(user: string, epochs: number[], revision: string) {
   const sorted = epochs.toSorted((a, b) => a - b);
-  return `${getAddress(user).toLowerCase()}:${sorted.join(",")}`;
+  return `${revision}:${getAddress(user).toLowerCase()}:${sorted.join(",")}`;
 }
 
-async function loadEpochRows(epochs: number[]): Promise<{
+async function loadEpochRows(epochs: number[], revision: string): Promise<{
   epochRows: Record<string, RewardEpochRuntimeRow>;
   recoveryContext: FinalizedRecoveryContext | null;
 }> {
+  const now = Date.now();
   const normalizedEpochs = [...new Set(
     epochs.filter(isSafePositiveInteger),
   )].slice(0, MAX_EPOCHS_PER_REQUEST);
@@ -116,7 +155,7 @@ async function loadEpochRows(epochs: number[]): Promise<{
   const epochRows: Record<string, RewardEpochRuntimeRow> = {};
   const uncachedEpochs: number[] = [];
   for (const epoch of normalizedEpochs) {
-    const cachedEpoch = getImmutableResolvedEpoch(epoch);
+    const cachedEpoch = getImmutableResolvedEpoch(epoch, revision, now);
     if (cachedEpoch) {
       epochRows[String(epoch)] = cachedEpoch;
     } else {
@@ -133,6 +172,9 @@ async function loadEpochRows(epochs: number[]): Promise<{
     if (stored && storedWinningTile !== null) {
       const hasStoredNearMiss =
         stored.nearMissPool !== undefined && stored.nearMissTotalStake !== undefined;
+      const parsedResolvedBlock = stored.resolvedBlock
+        ? parseStoredBlockNumberOrZero(stored.resolvedBlock)
+        : 0n;
       const runtimeRow: RewardEpochRuntimeRow = {
         winningTile: storedWinningTile,
         totalPool: stored.totalPool,
@@ -143,10 +185,11 @@ async function loadEpochRows(epochs: number[]): Promise<{
         hasNearMissMetadata: hasStoredNearMiss,
         isDailyJackpot: Boolean(stored.isDailyJackpot),
         isWeeklyJackpot: Boolean(stored.isWeeklyJackpot),
+        resolvedBlock: parsedResolvedBlock > 0n ? parsedResolvedBlock : null,
       };
       epochRows[String(epoch)] = runtimeRow;
       if (hasStoredNearMiss) {
-        setImmutableResolvedEpoch(epoch, runtimeRow);
+        setImmutableResolvedEpoch(epoch, runtimeRow, revision, now);
       }
     } else {
       missingEpochs.push(epoch);
@@ -193,6 +236,7 @@ async function loadEpochRows(epochs: number[]): Promise<{
         hasNearMissMetadata: true,
         isDailyJackpot: Boolean(row[4]),
         isWeeklyJackpot: Boolean(row[5]),
+        resolvedBlock: null,
       };
       epochRows[String(epoch)] = recovered;
     });
@@ -205,7 +249,7 @@ async function loadEpochRows(epochs: number[]): Promise<{
   for (const epoch of missingEpochs) {
     const recovered = epochRows[String(epoch)];
     if (recovered && recovered.hasNearMissMetadata) {
-      setImmutableResolvedEpoch(epoch, recovered);
+      setImmutableResolvedEpoch(epoch, recovered, revision, now);
     }
   }
   return { epochRows, recoveryContext };
@@ -223,7 +267,8 @@ export async function loadRewardMapsForUserEpochs(
     return { epochs: {}, rewards: {} };
   }
 
-  const cacheKey = getRewardSummaryCacheKey(normalizedUser, normalizedEpochs);
+  const revision = readSafeRewardRevision();
+  const cacheKey = getRewardSummaryCacheKey(normalizedUser, normalizedEpochs, revision);
   const cached = rewardSummaryCache.getFresh(cacheKey);
   if (cached) {
     return cached;
@@ -235,7 +280,12 @@ export async function loadRewardMapsForUserEpochs(
   }
 
   const task: Promise<RewardMapsForUserEpochs> = (async (): Promise<RewardMapsForUserEpochs> => {
-    const { epochRows: epochMap, recoveryContext } = await loadEpochRows(normalizedEpochs);
+    const { epochRows: epochMap, recoveryContext } = await loadEpochRows(
+      normalizedEpochs,
+      revision,
+    );
+    const indexedThroughBlock =
+      typeof getMetaBigInt === "function" ? getMetaBigInt("lastIndexedBlock") : null;
     const winningEpochs = Object.entries(epochMap)
       .flatMap(([epoch, row]) => {
         const parsedEpoch = parseReadModelEpochNumber(epoch);
@@ -294,10 +344,34 @@ export async function loadRewardMapsForUserEpochs(
       }
     }
 
+    const hasCompleteIndexedBetsForEpoch = (epoch: number) => {
+      if (!indexedUserStakesByEpoch.has(epoch)) return false;
+      const sourceEpoch = epochMap[String(epoch)];
+      if (!sourceEpoch || sourceEpoch.resolvedBlock === null || sourceEpoch.resolvedBlock <= 0n) {
+        return false;
+      }
+      return indexedThroughBlock !== null && indexedThroughBlock >= sourceEpoch.resolvedBlock;
+    };
+
     for (let offset = 0; offset < winningEpochs.length; offset += MULTICALL_CHUNK) {
       const chunk = winningEpochs.slice(offset, offset + MULTICALL_CHUNK);
-      const chainFallbackEntries = chunk.filter((entry) => !indexedUserStakesByEpoch.has(entry.epoch));
+      const chainFallbackEntries = chunk.filter((entry) => !hasCompleteIndexedBetsForEpoch(entry.epoch));
       const epochTupleEntries = chunk.filter((entry) => entry.needsEpochTuple);
+      const pinnedMulticallBlock =
+        recoveryContext?.blockNumber ??
+        (indexedThroughBlock !== null &&
+        indexedThroughBlock > 0n &&
+        chunk.every((entry) => {
+          const sourceEpoch = epochMap[String(entry.epoch)];
+          return (
+            sourceEpoch !== undefined &&
+            sourceEpoch.resolvedBlock !== null &&
+            sourceEpoch.resolvedBlock > 0n &&
+            indexedThroughBlock >= sourceEpoch.resolvedBlock
+          );
+        })
+          ? indexedThroughBlock
+          : undefined);
       const contracts = [
         ...chainFallbackEntries.map((entry) => ({
           address: CONTRACT_ADDRESS,
@@ -320,7 +394,7 @@ export async function loadRewardMapsForUserEpochs(
       ];
       const combinedResults = await publicClient.multicall({
         contracts,
-        ...(recoveryContext ? { blockNumber: recoveryContext.blockNumber } : {}),
+        ...(pinnedMulticallBlock !== undefined ? { blockNumber: pinnedMulticallBlock } : {}),
       });
       const userBetsSlice = combinedResults.slice(0, chainFallbackEntries.length);
       const tilePoolSlice = combinedResults.slice(
@@ -351,8 +425,8 @@ export async function loadRewardMapsForUserEpochs(
         const sourceEpoch = epochMap[String(entry.epoch)];
         if (!sourceEpoch) return;
         const userBetsArr =
-          indexedUserStakesByEpoch.get(entry.epoch) ??
           fallbackBetsByEpoch.get(entry.epoch) ??
+          indexedUserStakesByEpoch.get(entry.epoch) ??
           null;
         const winTileIdx = sourceEpoch.winningTile - 1;
         const userWinningAmount =

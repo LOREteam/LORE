@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPublicClient, encodeFunctionData, getAddress, http, isAddress } from "viem";
 import type { PublicClient } from "viem";
 import { useReadContract } from "wagmi";
@@ -42,12 +42,15 @@ import {
 } from "../lib/walletTransferIntent";
 import { isSafeExternalWalletProviderContextError } from "../lib/externalWalletProviderContext";
 import {
+  clearVerifiedPendingMiningApprovalState,
   clearVerifiedPendingMiningTxState,
-  createPendingMiningAgreementClients,
   hasTrackedMiningNonce,
+  readPendingMiningApprovalState,
   readPendingMiningTxState,
   recoverAndClearPendingMiningTx,
+  recoverPendingMiningApproval,
 } from "../lib/miningTxPath";
+import { getSharedPendingMiningAgreementClients } from "../lib/sharedAgreementClients";
 import {
   isAmbiguousPendingTxError,
   isSessionExpiredError,
@@ -337,9 +340,10 @@ export function useWalletActions({
   const [isRefreshingPendingTx, setIsRefreshingPendingTx] = useState(false);
   const [isCancellingPendingTx, setIsCancellingPendingTx] = useState(false);
   const [isReconcilingPendingTx, setIsReconcilingPendingTx] = useState(false);
+  const [hasPendingMiningApproval, setHasPendingMiningApproval] = useState(false);
   const [isClaimingConnectedResolverRewards, setIsClaimingConnectedResolverRewards] = useState(false);
   const [isClaimingEmbeddedResolverRewards, setIsClaimingEmbeddedResolverRewards] = useState(false);
-  const miningAgreementClients = useMemo(() => createPendingMiningAgreementClients(), []);
+  const miningAgreementClients = useMemo(() => getSharedPendingMiningAgreementClients(), []);
 
   const normalizedConnectedWalletAddress = useMemo(() => {
     if (!connectedWalletAddress) return null;
@@ -370,6 +374,29 @@ export function useWalletActions({
     normalizedEmbeddedWalletAddress?.toLowerCase() ?? null,
   );
   activePendingRepairAddressRef.current = normalizedEmbeddedWalletAddress?.toLowerCase() ?? null;
+
+  const syncPendingMiningApprovalFlag = useCallback((actor: string | null) => {
+    if (!actor || typeof window === "undefined") {
+      setHasPendingMiningApproval(false);
+      return;
+    }
+    try {
+      const state = readPendingMiningApprovalState(
+        APP_CHAIN_ID,
+        LINEA_TOKEN_ADDRESS,
+        CONTRACT_ADDRESS,
+        actor,
+      );
+      setHasPendingMiningApproval(Boolean(state));
+    } catch {
+      // Corrupt or wedged pending approval entry requires user reconciliation.
+      setHasPendingMiningApproval(true);
+    }
+  }, []);
+
+  useEffect(() => {
+    syncPendingMiningApprovalFlag(normalizedEmbeddedWalletAddress ?? normalizedConnectedWalletAddress);
+  }, [normalizedConnectedWalletAddress, normalizedEmbeddedWalletAddress, syncPendingMiningApprovalFlag]);
 
   const sameConnectedAndEmbeddedWallet = Boolean(
     normalizedConnectedWalletAddress &&
@@ -606,6 +633,7 @@ export function useWalletActions({
         updatedAt: Date.now(),
       };
       setPendingTransactionStatus(nextStatus);
+      syncPendingMiningApprovalFlag(walletAddress);
       if (nonceGap > 0) {
         notify(`Detected ${nonceGap} pending transaction(s) blocking nonce ${latestNonce}.`, "warning");
       } else {
@@ -623,7 +651,7 @@ export function useWalletActions({
     } finally {
       setIsRefreshingPendingTx(false);
     }
-  }, [embeddedWalletAddress, externalWalletAddress, formatTxStatusMessage, notify, publicClient, walletTransferReceiptClients]);
+  }, [embeddedWalletAddress, externalWalletAddress, formatTxStatusMessage, notify, publicClient, syncPendingMiningApprovalFlag, walletTransferReceiptClients]);
 
   const cancelPendingTransaction = useCallback(async () => {
     if (!embeddedWalletAddress) {
@@ -801,47 +829,114 @@ export function useWalletActions({
     setIsReconcilingPendingTx(true);
     try {
       const nonceStatus = await refreshPendingTransactionStatus();
+      const nonceGapIsZero = Boolean(nonceStatus && nonceStatus.nonceGap === 0);
+
       let trackedState: ReturnType<typeof readPendingMiningTxState> = null;
-      let quarantineCorruption = false;
+      let txCorruption = false;
       try {
         trackedState = readPendingMiningTxState(APP_CHAIN_ID, CONTRACT_ADDRESS, actor);
       } catch {
-        quarantineCorruption = true;
+        txCorruption = true;
       }
 
-      if (quarantineCorruption) {
-        if (typeof window !== "undefined" && nonceStatus && nonceStatus.nonceGap === 0) {
+      let trackedApprovalState: ReturnType<typeof readPendingMiningApprovalState> = null;
+      let approvalCorruption = false;
+      try {
+        trackedApprovalState = readPendingMiningApprovalState(
+          APP_CHAIN_ID,
+          LINEA_TOKEN_ADDRESS,
+          CONTRACT_ADDRESS,
+          actor,
+        );
+      } catch {
+        approvalCorruption = true;
+      }
+
+      if (!txCorruption && !trackedState && !approvalCorruption && !trackedApprovalState) {
+        syncPendingMiningApprovalFlag(actor);
+        notify("No stuck local mining transaction or approval state found.", "info");
+        return;
+      }
+
+      let clearedCount = 0;
+      let stillPending = false;
+      let blockedCount = 0;
+
+      if (txCorruption) {
+        if (typeof window !== "undefined" && nonceGapIsZero) {
           const storageKey = `lineaore:pending-mining-tx:v2:${APP_CHAIN_ID}:${CONTRACT_ADDRESS.toLowerCase()}:${actor.toLowerCase()}`;
           window.localStorage?.removeItem(storageKey);
-          notify("Corrupt local mining state was cleared because on-chain nonce gap is 0.", "success");
+          clearedCount += 1;
         } else {
-          notify("Local mining state is corrupted while an on-chain nonce may still be pending. Run Check first.", "warning");
+          blockedCount += 1;
         }
-        return;
+      } else if (trackedState) {
+        let txCleared = false;
+        if (miningAgreementClients) {
+          const recovery = await recoverAndClearPendingMiningTx(miningAgreementClients, trackedState);
+          if (recovery === "confirmed" || recovery === "clear") {
+            txCleared = true;
+            clearedCount += 1;
+          } else if (recovery === "pending") {
+            stillPending = true;
+          }
+        }
+        if (!txCleared && !stillPending) {
+          if (nonceGapIsZero && clearVerifiedPendingMiningTxState(trackedState)) {
+            clearedCount += 1;
+          } else {
+            blockedCount += 1;
+          }
+        }
       }
 
-      if (!trackedState) {
-        notify("No stuck local mining transaction state found.", "info");
-        return;
+      if (approvalCorruption) {
+        if (typeof window !== "undefined" && nonceGapIsZero) {
+          const approvalKey = `lineaore:pending-mining-approval:v1:${APP_CHAIN_ID}:${LINEA_TOKEN_ADDRESS.toLowerCase()}:${CONTRACT_ADDRESS.toLowerCase()}:${actor.toLowerCase()}`;
+          window.localStorage?.removeItem(approvalKey);
+          clearedCount += 1;
+        } else {
+          blockedCount += 1;
+        }
+      } else if (trackedApprovalState) {
+        let approvalCleared = false;
+        let approvalPending = false;
+        if (miningAgreementClients) {
+          const recovery = await recoverPendingMiningApproval(miningAgreementClients, trackedApprovalState);
+          if (recovery === "confirmed" || recovery === "reverted") {
+            if (clearVerifiedPendingMiningApprovalState(trackedApprovalState)) {
+              approvalCleared = true;
+              clearedCount += 1;
+            }
+          } else if (recovery === "pending") {
+            approvalPending = true;
+            stillPending = true;
+          }
+        }
+        if (!approvalCleared && !approvalPending) {
+          if (nonceGapIsZero && clearVerifiedPendingMiningApprovalState(trackedApprovalState)) {
+            clearedCount += 1;
+          } else {
+            blockedCount += 1;
+          }
+        }
       }
 
-      if (miningAgreementClients) {
-        const recovery = await recoverAndClearPendingMiningTx(miningAgreementClients, trackedState);
-        if (recovery === "confirmed" || recovery === "clear") {
-          notify("Pending mining transaction reconciled against chain state and cleared.", "success");
-          return;
-        }
-        if (recovery === "pending") {
-          notify("Transaction is still pending confirmation on-chain. Wait for finality before clearing.", "info");
-          return;
-        }
-      }
+      syncPendingMiningApprovalFlag(actor);
 
-      if (nonceStatus && nonceStatus.nonceGap === 0 && clearVerifiedPendingMiningTxState(trackedState)) {
-        notify("Quarantined mining transaction state cleared after verifying 0 nonce gap.", "success");
+      if (clearedCount > 0 && !stillPending && blockedCount === 0) {
+        notify("Pending local mining/approval state reconciled against chain state and cleared.", "success");
         return;
       }
-      notify("Transaction could not be cleared automatically while nonce gap > 0. Use Clear Stuck Tx if needed.", "warning");
+      if (stillPending) {
+        notify("Transaction or approval is still pending confirmation on-chain. Wait for finality before clearing.", "info");
+        return;
+      }
+      if (clearedCount > 0) {
+        notify("Partially reconciled local mining state. Remaining entries require 0 nonce gap or Clear Stuck Tx.", "warning");
+        return;
+      }
+      notify("Local mining or approval state could not be cleared while on-chain nonce gap > 0. Use Clear Stuck Tx if needed.", "warning");
     } catch (err) {
       log.warn("PendingTx", "reconcilePendingMiningTx failed", err);
       notify("Could not reconcile local mining transaction state.", "danger");
@@ -855,6 +950,7 @@ export function useWalletActions({
     normalizedEmbeddedWalletAddress,
     notify,
     refreshPendingTransactionStatus,
+    syncPendingMiningApprovalFlag,
   ]);
 
   const estimateResolverRewardClaimGas = useCallback(
@@ -1602,6 +1698,7 @@ export function useWalletActions({
       isRefreshingPendingTx,
       isCancellingPendingTx,
       isReconcilingPendingTx,
+      hasPendingMiningApproval,
       connectedResolverRewards,
       connectedResolverRewardsWei,
       connectedVaultBalanceWei: connectedTotals.vaultWei,
@@ -1637,6 +1734,7 @@ export function useWalletActions({
       isRefreshingPendingTx,
       isCancellingPendingTx,
       isReconcilingPendingTx,
+      hasPendingMiningApproval,
       connectedResolverRewards,
       connectedResolverRewardsWei,
       connectedTotals.vaultWei,

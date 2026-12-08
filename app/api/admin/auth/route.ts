@@ -11,6 +11,7 @@ import {
   normalizeAdminAuthAddress,
   parseAdminAuthMessage,
 } from "../../../lib/adminAuth";
+import { getWalletAuthReplayLockTtlMs } from "../../../lib/walletSignatureAuth";
 import { applyNoStoreHeaders } from "../../_lib/responseHeaders";
 import { logRouteError } from "../../_lib/routeError";
 import { enforceSharedRateLimit } from "../../_lib/sharedRateLimit";
@@ -30,6 +31,7 @@ const MAX_REQUEST_BODY_BYTES = 8_192;
 const ADMIN_EOA_SIGNATURE_HEX_RE = /^0x(?:[a-fA-F0-9]{128}|[a-fA-F0-9]{130})$/;
 
 type AdminAuthPayload = {
+  action?: unknown;
   authAddress?: unknown;
   authMessage?: unknown;
   authSignature?: unknown;
@@ -43,10 +45,61 @@ function buildProofKey(address: string, nonce: string, uri: string) {
 
 async function consumeAdminProof(address: string, nonce: string, uri: string, ttlMs: number) {
   const proofKey = buildProofKey(address, nonce, uri);
+  const lockTtlMs = getWalletAuthReplayLockTtlMs(ttlMs);
   if (requiresExternalSharedLock()) {
-    return acquireExternalExpiringLock(`admin-auth:${proofKey}`, ttlMs);
+    return acquireExternalExpiringLock(`admin-auth:${proofKey}`, lockTtlMs);
   }
-  return acquireExpiringLock(`admin-auth:${proofKey}`, nonce, ttlMs);
+  return acquireExpiringLock(`admin-auth:${proofKey}`, nonce, lockTtlMs);
+}
+
+async function handleAdminSessionRefresh(request: NextRequest) {
+  let session;
+  try {
+    session = await readAdminSessionForRefresh(request);
+  } catch (error) {
+    logRouteError("api/admin/auth", error, { action: "refresh-read" });
+    return applyNoStoreHeaders(
+      NextResponse.json({ error: "Admin session refresh unavailable" }, { status: 503 }),
+      { varyCookie: true },
+    );
+  }
+  if (!session) {
+    const response = applyNoStoreHeaders(
+      NextResponse.json({ error: "Admin auth required" }, { status: 401 }),
+      { varyCookie: true },
+    );
+    clearAdminSession(response);
+    return response;
+  }
+
+  try {
+    const response = applyNoStoreHeaders(NextResponse.json({ ok: true, address: session.address }), { varyCookie: true });
+    const expiresAt = await rotateAdminSession(response, session);
+    if (expiresAt === null) {
+      if (response.headers.get("x-admin-session-concurrent-rotation") === "1") {
+        // Another tab just rotated this session version (v -> v+1). Do NOT clear
+        // the browser cookie or we would wipe the valid rotated cookie from Tab 1.
+        return applyNoStoreHeaders(
+          NextResponse.json({ error: "Admin session was concurrently refreshed" }, { status: 409 }),
+          { varyCookie: true },
+        );
+      }
+      const unauthorized = applyNoStoreHeaders(
+        NextResponse.json({ error: "Admin session is no longer active" }, { status: 401 }),
+        { varyCookie: true },
+      );
+      clearAdminSession(unauthorized);
+      return unauthorized;
+    }
+    response.headers.set("x-admin-session-expires-at", String(expiresAt));
+    return response;
+  } catch (error) {
+    logRouteError("api/admin/auth", error, { action: "refresh" });
+    return applyNoStoreHeaders(
+      NextResponse.json({ error: "Admin session refresh unavailable" }, { status: 503 }),
+      { varyCookie: true },
+    );
+  }
 }
 
 async function verifyAdminEoaMessage(message: string, signature: `0x${string}`) {
@@ -89,6 +142,9 @@ export async function POST(request: NextRequest) {
     const body = parsedBody.ok ? parsedBody.value : null;
     if (!body || typeof body !== "object") {
       return applyNoStoreHeaders(NextResponse.json({ error: "Invalid auth payload" }, { status: 400 }), { varyCookie: true });
+    }
+    if (body.action === "refresh") {
+      return handleAdminSessionRefresh(request);
     }
 
     const authAddress = normalizeAdminAuthAddress(body.authAddress);
@@ -156,50 +212,11 @@ export async function GET(request: NextRequest) {
     windowMs: 60_000,
   });
   if (rateLimited) return applyNoStoreHeaders(rateLimited, { varyCookie: true });
-  if (!isSameOriginBrowserRequest(request)) {
+  if (!isSameOriginBrowserRequest(request, undefined, { stateChanging: true })) {
     return applyNoStoreHeaders(NextResponse.json({ error: "Forbidden cross-origin auth request" }, { status: 403 }), { varyCookie: true });
   }
 
-  let session;
-  try {
-    session = await readAdminSessionForRefresh(request);
-  } catch (error) {
-    logRouteError("api/admin/auth", error, { action: "refresh-read" });
-    return applyNoStoreHeaders(
-      NextResponse.json({ error: "Admin session refresh unavailable" }, { status: 503 }),
-      { varyCookie: true },
-    );
-  }
-  if (!session) {
-    const response = applyNoStoreHeaders(
-      NextResponse.json({ error: "Admin auth required" }, { status: 401 }),
-      { varyCookie: true },
-    );
-    clearAdminSession(response);
-    return response;
-  }
-
-  try {
-    const response = applyNoStoreHeaders(NextResponse.json({ ok: true, address: session.address }), { varyCookie: true });
-    const expiresAt = await rotateAdminSession(response, session);
-    if (expiresAt === null) {
-      const unauthorized = applyNoStoreHeaders(
-        NextResponse.json({ error: "Admin session is no longer active" }, { status: 401 }),
-        { varyCookie: true },
-      );
-      clearAdminSession(unauthorized);
-      return unauthorized;
-    }
-    response.headers.set("x-admin-session-expires-at", String(expiresAt));
-    return response;
-  } catch (error) {
-    logRouteError("api/admin/auth", error, { action: "refresh" });
-    const response = applyNoStoreHeaders(
-      NextResponse.json({ error: "Admin session refresh unavailable" }, { status: 503 }),
-      { varyCookie: true },
-    );
-    return response;
-  }
+  return handleAdminSessionRefresh(request);
 }
 
 export async function DELETE(request: NextRequest) {

@@ -1,6 +1,7 @@
 import type { Metadata } from 'next';
 import localFont from 'next/font/local';
 import { headers } from 'next/headers';
+import Script from 'next/script';
 import './globals.css';
 import './lib/installBigIntJson';
 import Providers from './providers';
@@ -73,8 +74,12 @@ export default async function RootLayout({
   return (
     <html lang="en">
       <head>
-        {/* eslint-disable-next-line @next/next/no-sync-scripts */}
-        <script nonce={nonce} src="/early-runtime.js" suppressHydrationWarning />
+        <Script
+          id="lore-early-runtime"
+          nonce={nonce}
+          src="/early-runtime.js"
+          strategy="beforeInteractive"
+        />
       </head>
       <body className={`${spectralBody.variable} ${loreTitle.variable} antialiased`}>
         <WebVitalsTelemetry />

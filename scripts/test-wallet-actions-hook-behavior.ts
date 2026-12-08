@@ -77,15 +77,24 @@ const STORAGE_PREFIX = "lineaore:wallet-transfer-intent:v1";
 class HookMachine {
   private cursor = 0;
   private readonly slots: unknown[] = [];
+  private pendingEffects: Array<() => void> = [];
 
   render<T>(factory: () => T): T {
     this.cursor = 0;
+    this.pendingEffects = [];
     setActiveHookMachine(this);
+    let result: T;
     try {
-      return factory();
+      result = factory();
     } finally {
       setActiveHookMachine(null);
     }
+    const effects = this.pendingEffects;
+    this.pendingEffects = [];
+    for (const run of effects) {
+      run();
+    }
+    return result;
   }
 
   state<T>(initial: T | (() => T)): [T, (value: T | ((current: T) => T)) => void] {
@@ -119,6 +128,26 @@ class HookMachine {
     this.cursor += 1;
     return value;
   }
+
+  effect(callback: () => void | (() => void), deps?: readonly unknown[]): void {
+    const index = this.cursor++;
+    const previous = this.slots[index] as { deps?: readonly unknown[]; cleanup?: void | (() => void) } | undefined;
+    const changed =
+      !previous ||
+      !deps ||
+      !previous.deps ||
+      deps.length !== previous.deps.length ||
+      deps.some((dep, i) => !Object.is(dep, previous.deps![i]));
+    if (changed) {
+      this.pendingEffects.push(() => {
+        if (typeof previous?.cleanup === "function") {
+          previous.cleanup();
+        }
+        const cleanup = callback();
+        this.slots[index] = { deps: deps ? [...deps] : undefined, cleanup };
+      });
+    }
+  }
 }
 
 let activeHookMachine: HookMachine | null = null;
@@ -146,6 +175,10 @@ function useMemoMock<T>(factory: () => T) {
 
 function useCallbackMock<T>(value: T) {
   return requireHookMachine().callback(value);
+}
+
+function useEffectMock(callback: () => void | (() => void), deps?: readonly unknown[]) {
+  return requireHookMachine().effect(callback, deps);
 }
 
 const storageData = new Map<string, string>();
@@ -245,6 +278,7 @@ let resolverRefetches = 0;
 mock.module("react", {
   namedExports: {
     useCallback: useCallbackMock,
+    useEffect: useEffectMock,
     useMemo: useMemoMock,
     useRef: useRefMock,
     useState: useStateMock,

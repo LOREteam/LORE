@@ -7,7 +7,6 @@ import type { WagmiBalanceLike } from "../lib/balanceFormatting";
 import type { WalletBalanceDataStatus } from "../lib/walletBalanceDataStatus";
 import { useEmbeddedWalletUi } from "./useEmbeddedWalletUi";
 import { usePageWalletOverview } from "./usePageWalletOverview";
-import { useWalletActions } from "./useWalletActions";
 
 type NotifyFn = (message: string, tone?: "info" | "success" | "warning" | "danger") => void;
 type WriteContractAsyncFn = ReturnType<typeof useWriteContract>["writeContractAsync"];
@@ -32,12 +31,11 @@ interface UseLineaOreWalletRuntimeOptions {
   sendTransactionSilent?: SilentSendFn;
   sendTransactionFromExternal: ExternalSendFn;
   publicClient?: PublicClient;
-  walletTransfers: unknown;
-  fetchWalletTransfers?: () => Promise<void> | void;
   notify: NotifyFn;
   openWalletSettings: () => void;
   minEthForGas: number;
   minEthWithdrawReserveWei: bigint;
+  onRewardClaimed?: () => void;
 }
 
 export function useLineaOreWalletRuntime({
@@ -50,17 +48,15 @@ export function useLineaOreWalletRuntime({
   refetchEmbeddedTokenBalance,
   isPageVisible,
   embeddedWalletAddress,
-  externalWalletAddress,
   writeContractAsync,
   sendTransactionSilent,
   sendTransactionFromExternal,
   publicClient,
-  walletTransfers,
-  fetchWalletTransfers,
   notify,
   openWalletSettings,
   minEthForGas,
   minEthWithdrawReserveWei,
+  onRewardClaimed,
 }: UseLineaOreWalletRuntimeOptions) {
   const walletOverview = usePageWalletOverview({
     address,
@@ -75,33 +71,34 @@ export function useLineaOreWalletRuntime({
 
   const walletUi = useEmbeddedWalletUi(embeddedWalletAddress);
 
-  const walletActions = useWalletActions({
-    connectedWalletAddress: address,
-    embeddedWalletAddress,
-    externalWalletAddress,
-    embeddedTokenBalance: walletOverview.embeddedTokenBalance,
-    embeddedEthBalance: walletOverview.embeddedEthBalance,
-    writeContractAsync,
-    sendTransactionSilent,
-    sendTransactionFromExternal,
-    publicClient,
-    refetchEmbeddedEthBalance: walletOverview.refetchEmbeddedEthBalance,
-    refetchEmbeddedTokenBalance: walletOverview.refetchEmbeddedTokenBalance,
-    walletTransfersEnabled: Boolean(walletTransfers),
-    fetchWalletTransfers,
-    notify,
-    onOpenWalletSettings: openWalletSettings,
-    isPageVisible,
-    minEthForGas,
-    minEthWithdrawReserveWei,
-  });
-
   return useMemo(
     () => ({
       ...walletOverview,
       ...walletUi,
-      ...walletActions,
+      writeContractAsync,
+      sendTransactionSilent,
+      sendTransactionFromExternal,
+      publicClient,
+      notify,
+      openWalletSettings,
+      isPageVisible,
+      minEthForGas,
+      minEthWithdrawReserveWei,
+      onRewardClaimed,
     }),
-    [walletOverview, walletUi, walletActions],
+    [
+      isPageVisible,
+      minEthForGas,
+      minEthWithdrawReserveWei,
+      notify,
+      onRewardClaimed,
+      openWalletSettings,
+      publicClient,
+      sendTransactionFromExternal,
+      sendTransactionSilent,
+      walletOverview,
+      walletUi,
+      writeContractAsync,
+    ],
   );
 }

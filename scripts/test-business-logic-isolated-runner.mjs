@@ -11,9 +11,9 @@ import { summarizeBusinessLogicResult } from "./run-business-logic-summary.mjs";
 const FIXTURE_ROOT = resolve(".");
 const FIXTURE_TEMP = resolve(join(FIXTURE_ROOT, "..", "business-logic-isolated-fixture-temp"));
 const protectedPaths = [
-  join(FIXTURE_ROOT, "data", "lore-v10.sqlite"),
-  join(FIXTURE_ROOT, "data", "lore-v10.sqlite-wal"),
-  join(FIXTURE_ROOT, "data", "lore-v10.sqlite-shm"),
+  join(FIXTURE_ROOT, "data", "lore.sqlite"),
+  join(FIXTURE_ROOT, "data", "lore.sqlite-wal"),
+  join(FIXTURE_ROOT, "data", "lore.sqlite-shm"),
 ];
 
 function makeFsApi({

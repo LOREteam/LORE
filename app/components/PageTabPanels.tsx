@@ -4,7 +4,8 @@ import React from "react";
 import dynamic from "next/dynamic";
 import { HubContent } from "./HubContent";
 import type { Leaderboards } from "./Leaderboards";
-import type { Analytics } from "./Analytics";
+import type { LeaderboardsContainerProps } from "./LeaderboardsContainer";
+import type { AnalyticsContainerProps } from "./AnalyticsContainer";
 import type { FAQ } from "./FAQ";
 import type { WhitePaper } from "./WhitePaper";
 import type { SeasonXpClaimItem } from "./RewardsXpPanel";
@@ -38,9 +39,9 @@ async function loadStaticTabWithRetry<T>(loader: () => Promise<T>): Promise<T> {
   }
 }
 
-const loadAnalytics = () => loadStaticTabWithRetry(() => import("./Analytics")).then((mod) => mod.Analytics);
+const loadAnalytics = () => loadStaticTabWithRetry(() => import("./AnalyticsContainer")).then((mod) => mod.AnalyticsContainer);
 const loadRewardsXpPanel = () => loadStaticTabWithRetry(() => import("./RewardsXpPanel")).then((mod) => mod.RewardsXpPanel);
-const loadLeaderboards = () => loadStaticTabWithRetry(() => import("./Leaderboards")).then((mod) => mod.Leaderboards);
+const loadLeaderboards = () => loadStaticTabWithRetry(() => import("./LeaderboardsContainer")).then((mod) => mod.LeaderboardsContainer);
 const loadFAQ = () => loadStaticTabWithRetry(() => import("./FAQ")).then((mod) => mod.FAQ);
 const loadWhitePaper = () => loadStaticTabWithRetry(() => import("./WhitePaper")).then((mod) => mod.WhitePaper);
 
@@ -133,14 +134,16 @@ function getNodeSsrPublicPanels(): SyncPublicPanels | null {
 
 interface PageTabPanelsProps {
   activeTab: string;
-  analyticsProps: React.ComponentProps<typeof Analytics>;
+  analyticsProps: AnalyticsContainerProps;
   hubProps: React.ComponentProps<typeof HubContent>;
-  leaderboardsProps: React.ComponentProps<typeof Leaderboards>;
+  leaderboardsProps: LeaderboardsContainerProps & Partial<React.ComponentProps<typeof Leaderboards>>;
   rewardsProps?: {
     walletAddress?: string | null;
     onClaimSeasonReward?: (claim: SeasonXpClaimItem) => Promise<`0x${string}` | void>;
   };
 }
+
+const NOOP_LEADERBOARDS_REFETCH = () => {};
 
 export const PageTabPanels = React.memo(function PageTabPanels({
   activeTab,
@@ -167,12 +170,49 @@ export const PageTabPanels = React.memo(function PageTabPanels({
         <LazyRewardsXpPanel
           walletAddress={rewardsProps?.walletAddress ?? analyticsProps.walletAddress ?? hubProps.walletAddress}
           onClaimSeasonReward={rewardsProps?.onClaimSeasonReward}
+          walletAuthenticated={hubProps.walletAuthenticated}
+          walletConnected={hubProps.walletConnected}
+          embeddedWalletSyncing={hubProps.embeddedWalletSyncing}
+          walletSetupCreating={hubProps.walletSetupCreating}
+          onCreateEmbeddedWallet={hubProps.onCreateEmbeddedWallet}
+          unclaimedWins={hubProps.unclaimedWins}
+          rewardScanState={hubProps.rewardScanState}
+          isScanning={hubProps.isScanning}
+          isClaiming={hubProps.isClaiming}
+          onScan={hubProps.onScan}
+          onClaim={hubProps.onClaim}
+          onClaimAll={hubProps.onClaimAll}
+          vaultBalanceWei={hubProps.vaultProps?.vaultBalanceWei ?? 0n}
+          standingClaimableWei={
+            (hubProps.vaultProps?.totalClaimable?.standingWin ?? 0n) +
+            (hubProps.vaultProps?.totalClaimable?.standingNearMiss ?? 0n)
+          }
+          isVaultBusy={hubProps.vaultProps?.isBusy ?? false}
+          onClaimAndWithdrawVault={hubProps.vaultProps?.onClaimAndWithdrawAll}
         />
       );
       break;
     case "leaderboards": {
-      const LeaderboardsComponent = syncPublicPanels?.Leaderboards ?? LazyLeaderboards;
-      activePanel = <LeaderboardsComponent {...leaderboardsProps} />;
+      if (syncPublicPanels?.Leaderboards) {
+        const SsrLeaderboards = syncPublicPanels.Leaderboards;
+        activePanel = (
+          <SsrLeaderboards
+            data={leaderboardsProps.data ?? null}
+            loading={leaderboardsProps.loading ?? false}
+            error={leaderboardsProps.error ?? null}
+            refetch={leaderboardsProps.refetch ?? NOOP_LEADERBOARDS_REFETCH}
+            walletAddress={leaderboardsProps.walletAddress}
+          />
+        );
+      } else {
+        activePanel = (
+          <LazyLeaderboards
+            activeTab={activeTab}
+            isPageVisible={leaderboardsProps.isPageVisible}
+            walletAddress={leaderboardsProps.walletAddress}
+          />
+        );
+      }
       break;
     }
     case "whitepaper": {

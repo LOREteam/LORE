@@ -128,7 +128,16 @@ export async function GET(request: NextRequest) {
   });
   if (rateLimited) return applyNoStoreHeaders(rateLimited, { varyCookie: true });
 
-  if (!(await readAdminSession(request))) {
+  let adminSession;
+  try {
+    adminSession = await readAdminSession(request, undefined, { throwOnStoreError: true });
+  } catch {
+    return applyNoStoreHeaders(
+      NextResponse.json({ error: "Admin session store unavailable" }, { status: 503 }),
+      { varyCookie: true },
+    );
+  }
+  if (!adminSession) {
     return applyNoStoreHeaders(
       NextResponse.json({ error: "Admin auth required" }, { status: 401 }),
       { varyCookie: true },
@@ -157,7 +166,16 @@ export async function POST(request: NextRequest) {
   });
   if (rateLimited) return applyNoStoreHeaders(rateLimited, { varyCookie: true });
 
-  if (!(await readAdminSession(request))) {
+  let adminSession;
+  try {
+    adminSession = await readAdminSession(request, undefined, { throwOnStoreError: true });
+  } catch {
+    return applyNoStoreHeaders(
+      NextResponse.json({ error: "Admin session store unavailable" }, { status: 503 }),
+      { varyCookie: true },
+    );
+  }
+  if (!adminSession) {
     return applyNoStoreHeaders(
       NextResponse.json({ error: "Admin auth required" }, { status: 401 }),
       { varyCookie: true },

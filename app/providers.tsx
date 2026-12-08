@@ -31,13 +31,18 @@ const queryClient = new QueryClient({
  * Privy tends to prefer the first RPC for raw transaction broadcast, so
  * production can pin a provider via NEXT_PUBLIC_LINEA_RPCS when needed.
  */
+const APP_NETWORK = APP_CHAIN.id === 59144 ? "mainnet" : "sepolia";
+
+const RAW_ENV_RPCS =
+  APP_NETWORK === "mainnet"
+    ? process.env.NEXT_PUBLIC_LINEA_RPCS
+    : (process.env.NEXT_PUBLIC_LINEA_SEPOLIA_RPCS ?? process.env.NEXT_PUBLIC_LINEA_RPCS);
+
 const ENV_RPCS =
-  (process.env.NEXT_PUBLIC_LINEA_RPCS ?? process.env.NEXT_PUBLIC_LINEA_SEPOLIA_RPCS)
+  RAW_ENV_RPCS
     ?.split(',')
     .map((s) => s.trim())
     .filter(Boolean) ?? [];
-
-const APP_NETWORK = APP_CHAIN.id === 59144 ? "mainnet" : "sepolia";
 
 const BROADCAST_ENV_RPCS = ENV_RPCS.filter((url) => !isDeprecatedLineaRpc(url));
 const READ_ENV_RPCS = BROADCAST_ENV_RPCS.filter((url) => !isUnstableLineaReadRpc(url, APP_NETWORK));
@@ -88,9 +93,6 @@ export default function Providers({ children }: { children: React.ReactNode }) {
   const allowPrivyFallback = APP_CHAIN.id !== 59144;
   const privyAppId = process.env.NEXT_PUBLIC_PRIVY_APP_ID?.trim()
     || (allowPrivyFallback ? DEV_PRIVY_APP_ID : undefined);
-  if (!isStaticPublicRoute && !privyAppId) {
-    throw new Error("NEXT_PUBLIC_PRIVY_APP_ID is required for mainnet/production");
-  }
 
   const privyConfig = useMemo(() => ({
     defaultChain: appChain,
@@ -123,6 +125,21 @@ export default function Providers({ children }: { children: React.ReactNode }) {
     return <>{children}</>;
   }
 
+  if (!privyAppId) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-[#0a0612] px-6 text-center text-gray-200">
+        <div className="max-w-md space-y-2">
+          <h1 className="text-lg font-bold uppercase tracking-wider text-white">
+            Wallet Provider Unavailable
+          </h1>
+          <p className="text-sm text-gray-300 leading-relaxed">
+            Wallet authentication configuration is missing for this network. Your funds remain safe on-chain.
+          </p>
+        </div>
+      </div>
+    );
+  }
+
   const secureAppTree = (
     <QueryClientProvider client={queryClient}>
       <PrivyWagmiProvider config={wagmiConfig}>
@@ -133,7 +150,7 @@ export default function Providers({ children }: { children: React.ReactNode }) {
 
   return (
     <PrivyProvider
-      appId={privyAppId!}
+      appId={privyAppId}
       config={privyConfig}
     >
       {secureAppTree}

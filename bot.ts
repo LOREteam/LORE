@@ -26,6 +26,7 @@ import {
   getDefaultLineaRpcs,
   getLineaChain,
   getPreferredLineaRpcs,
+  getStableLineaReadRpcs,
 } from "./config/publicConfig";
 import { GAME_ABI, RESOLVE_ABI } from "./config/abi";
 import {
@@ -235,6 +236,20 @@ function expectedResolveData(epoch: bigint, action: ResolveActionName = "commitR
   });
 }
 
+const MIN_PENDING_RESOLVE_REVERT_RETRY_MS = 15_000;
+const revertAttemptByEpoch = new Map<string, number>();
+
+function computeRevertRetryDelayMs(epochKey: string) {
+  const attempt = (revertAttemptByEpoch.get(epochKey) ?? 0) + 1;
+  revertAttemptByEpoch.set(epochKey, attempt);
+  if (revertAttemptByEpoch.size > 64) {
+    const oldest = revertAttemptByEpoch.keys().next().value;
+    if (oldest !== undefined) revertAttemptByEpoch.delete(oldest);
+  }
+  const exponentialDelay = MIN_PENDING_RESOLVE_REVERT_RETRY_MS * (2 ** Math.min(attempt - 1, 5));
+  return Math.min(PENDING_RESOLVE_REVERT_RETRY_MS, exponentialDelay);
+}
+
 function assertPendingResolveIntegrity(
   pending: PendingResolve,
   expectedSigner: `0x${string}`,
@@ -245,6 +260,7 @@ function assertPendingResolveIntegrity(
     signer: expectedSigner,
     to: contractAddress,
     data: expectedResolveData(pending.epoch, pending.action ?? "commitResolve"),
+    maxCostWei: KEEPER_DAILY_BUDGET_POLICY.maxReservedCostWei,
   });
 }
 
@@ -318,29 +334,33 @@ async function readKeeperEligibility(
   publicClient: KeeperPublicClient,
   contractAddress: `0x${string}`,
 ): Promise<KeeperEligibilityObservation> {
-  const [epoch, endTime, epochEndBlockRaw, headBlock] = await Promise.all([
+  const headBlock = await publicClient.getBlockNumber();
+  const [epoch, endTime, epochEndBlockRaw] = await Promise.all([
     publicClient.readContract({
       address: contractAddress,
       abi: ABI,
       functionName: "currentEpoch",
+      blockNumber: headBlock,
     }),
     publicClient.readContract({
       address: contractAddress,
       abi: ABI,
       functionName: "epochEndTime",
+      blockNumber: headBlock,
     }),
     publicClient.readContract({
       address: contractAddress,
       abi: ABI,
       functionName: "epochEndBlock",
+      blockNumber: headBlock,
     }),
-    publicClient.getBlockNumber(),
   ]);
   const epochData = await publicClient.readContract({
     address: contractAddress,
     abi: ABI,
     functionName: "epochs",
     args: [epoch],
+    blockNumber: headBlock,
   });
   return {
     epoch,
@@ -850,6 +870,7 @@ async function tryFeeBumpPendingResolve(options: {
     contractAddress,
     signerAddress: accountAddress,
     nonce: pending.nonce,
+    bumpCount: nextBumpCount,
     epoch: pending.epoch,
     signingIntentHash,
     reservedMaxCostWei: requiredMaxCost,
@@ -910,18 +931,20 @@ async function startKeeperBot() {
   const contractAddress = getAddress(process.env.KEEPER_CONTRACT_ADDRESS ?? DEFAULT_CONTRACT);
   const rpcUrl = process.env.KEEPER_RPC_URL ?? DEFAULT_RPC_URL;
   const account = privateKeyToAccount(`0x${privateKeyRaw}`);
-  const rpcUrls = getPreferredLineaRpcs(rpcUrl, APP_NETWORK);
-  const agreementRpcUrls = selectKeeperAgreementRpcUrls(rpcUrls);
+  const broadcastRpcUrls = getPreferredLineaRpcs(rpcUrl, APP_NETWORK);
+  const readRpcUrls = getStableLineaReadRpcs(rpcUrl, APP_NETWORK);
+  const agreementRpcUrls = selectKeeperAgreementRpcUrls(readRpcUrls);
 
-  const transport = fallback(rpcUrls.map((url) => http(url)));
+  const readTransport = fallback(readRpcUrls.map((url) => http(url)));
+  const broadcastTransport = fallback(broadcastRpcUrls.map((url) => http(url)));
   const publicClient = createPublicClient({
     chain: APP_CHAIN,
-    transport,
+    transport: readTransport,
   });
   const walletClient = createWalletClient({
     account,
     chain: APP_CHAIN,
-    transport,
+    transport: broadcastTransport,
   });
   const agreementClients: KeeperAgreementClients = [
     createPublicClient({ chain: APP_CHAIN, transport: http(agreementRpcUrls[0]) }),
@@ -1039,6 +1062,7 @@ async function startKeeperBot() {
               continue;
             }
             if (receipt.status === "success") {
+              revertAttemptByEpoch.delete(pending.epoch.toString());
               pendingResolve = savePendingResolve(null);
               await delay(1500);
               continue;
@@ -1058,6 +1082,7 @@ async function startKeeperBot() {
                 console.log(
                   `\nResolve tx reverted for epoch ${pending.epoch.toString()}, but epoch is already settled on-chain. Clearing pending state.`,
                 );
+                revertAttemptByEpoch.delete(pending.epoch.toString());
                 pendingResolve = savePendingResolve(null);
                 await delay(400);
                 continue;
@@ -1070,11 +1095,15 @@ async function startKeeperBot() {
               if (
                 nextStep.step === "already_resolved" ||
                 nextStep.step === "solo_standing_paused" ||
-                (pending.action && nextStep.step !== pending.action && nextStep.step !== "wait_reveal")
+                nextStep.step === "wait_reveal" ||
+                (pending.action && nextStep.step !== pending.action)
               ) {
                 console.log(
                   `\nResolve tx reverted for epoch ${pending.epoch.toString()}, transitioning immediately (${pending.action ?? "unknown"} -> ${nextStep.step}).`,
                 );
+                if (nextStep.step === "already_resolved" || nextStep.step === "solo_standing_paused") {
+                  revertAttemptByEpoch.delete(pending.epoch.toString());
+                }
                 pendingResolve = savePendingResolve(null);
                 await delay(400);
                 continue;
@@ -1087,8 +1116,9 @@ async function startKeeperBot() {
                 console.warn(`\nResolve retry window reached for epoch ${pending.epoch.toString()}.`);
                 pendingResolve = savePendingResolve(null);
               } else {
-                const retryAt = Date.now() + PENDING_RESOLVE_REVERT_RETRY_MS;
-                console.warn(`\nResolve tx reverted for epoch ${pending.epoch.toString()}; retry deferred until ${new Date(retryAt).toISOString()}.`);
+                const retryDelayMs = computeRevertRetryDelayMs(pending.epoch.toString());
+                const retryAt = Date.now() + retryDelayMs;
+                console.warn(`\nResolve tx reverted for epoch ${pending.epoch.toString()}; retry deferred until ${new Date(retryAt).toISOString()} (${Math.round(retryDelayMs / 1000)}s backoff).`);
                 pendingResolve = savePendingResolve({ ...pending, retryAt });
                 await delay(1500);
                 continue;

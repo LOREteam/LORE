@@ -1,4 +1,4 @@
-import { timingSafeEqual } from "node:crypto";
+import { createHash, timingSafeEqual } from "node:crypto";
 import { createPublicClient, fallback, http } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { GAME_ABI, RESOLVE_ABI } from "../../../config/abi";
@@ -252,12 +252,9 @@ export function isAuthorizedBootstrapRequest(request: Request) {
   }
   if (!isBootstrapResolveSecretPurposeSeparated(secret)) return false;
   if (!provided) return false;
-  const secretBuf = Buffer.from(secret, "utf8");
-  const providedBuf = Buffer.from(provided, "utf8");
-  return (
-    providedBuf.length === secretBuf.length &&
-    timingSafeEqual(providedBuf, secretBuf)
-  );
+  const secretDigest = createHash("sha256").update(secret, "utf8").digest();
+  const providedDigest = createHash("sha256").update(provided, "utf8").digest();
+  return timingSafeEqual(providedDigest, secretDigest);
 }
 
 export { APP_CHAIN, CONTRACT_ADDRESS };

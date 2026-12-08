@@ -32,9 +32,9 @@ import {
 import { resolveNextDistDir } from "./next-dist-dir.mjs";
 
 const PROTECTED_DATABASE_RELATIVE_PATHS = [
-  join("data", "lore-v10.sqlite"),
-  join("data", "lore-v10.sqlite-wal"),
-  join("data", "lore-v10.sqlite-shm"),
+  join("data", "lore.sqlite"),
+  join("data", "lore.sqlite-wal"),
+  join("data", "lore.sqlite-shm"),
 ];
 const BUILD_OUTPUT_LOCK_ROOT_NAME = "lore-build-output-locks";
 const BUILD_OUTPUT_LOCK_WAIT_MS = 15 * 60 * 1000;

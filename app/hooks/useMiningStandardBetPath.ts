@@ -18,7 +18,6 @@ import { log } from "../lib/logger";
 import {
   attachPendingMiningTxHash,
   clearVerifiedPendingMiningTxState,
-  createPendingMiningAgreementClients,
   PendingMiningTxSafetyError,
   readPendingMiningTxState,
   recoverAndClearPendingMiningTx,
@@ -27,6 +26,7 @@ import {
   type PendingMiningTxRecovery,
   type PendingMiningTxState,
 } from "../lib/miningTxPath";
+import { getSharedPendingMiningAgreementClients } from "../lib/sharedAgreementClients";
 import { tileIdsToMask, tryEncodePackedBetWord } from "../lib/tileMask";
 import { ensureExpiredEpochReadyForBet } from "../lib/mining/dormantEpochWakeup";
 import { isUserRejection } from "../lib/utils";
@@ -142,6 +142,7 @@ export function createMiningEpochWriteGuard({
   assertBeforeSend,
 }: CreateMiningEpochWriteGuardOptions) {
   let targetEpoch: bigint | null = null;
+  let piggybackSettlement = false;
 
   const readAndAssertCurrent = async (expected: bigint | undefined) => {
     if (typeof expected !== "bigint" || expected < 1n) {
@@ -161,6 +162,9 @@ export function createMiningEpochWriteGuard({
           `Epoch changed before wallet write: expected ${expected.toString()}, current ${currentEpoch.toString()}. Refresh and retry.`,
         );
       }
+      piggybackSettlement = true;
+    } else {
+      piggybackSettlement = false;
     }
     return expected;
   };
@@ -170,6 +174,7 @@ export function createMiningEpochWriteGuard({
       targetEpoch = await readAndAssertCurrent(expectedEpoch);
       return targetEpoch;
     },
+    wasPiggyback: () => piggybackSettlement,
     assertBeforeWalletWrite: async () => {
       if (targetEpoch === null) {
         throw new Error("Epoch write guard was not established before wallet submission.");
@@ -193,6 +198,7 @@ interface UseMiningStandardBetPathOptions {
     functionName: "betPacked" | "placeBatchBetsBitmapForEpoch",
     args: readonly unknown[],
     extraBuffer: bigint,
+    isPiggyback?: boolean,
   ) => Promise<bigint>;
   getBumpedFees: (bumpBps?: bigint) => Promise<GasOverrides | undefined>;
   waitReceipt: (
@@ -223,7 +229,7 @@ export function useMiningStandardBetPath({
   getActorAddress,
   onBetStageChange,
 }: UseMiningStandardBetPathOptions) {
-  const agreementClients = useMemo(() => createPendingMiningAgreementClients(), []);
+  const agreementClients = useMemo(() => getSharedPendingMiningAgreementClients(), []);
 
   const readVaultBalanceSafe = useCallback(
     async (actor: string | null) => {
@@ -506,6 +512,7 @@ export function useMiningStandardBetPath({
         betInvocation.functionName,
         betInvocation.args,
         25_000n,
+        epochWriteGuard.wasPiggyback(),
       );
       const resolvedFees = hasCompleteFeeOverrides(gasOverrides)
         ? undefined
@@ -675,6 +682,7 @@ export function useMiningStandardBetPath({
         silentBetInvocation.functionName,
         silentBetInvocation.args,
         35_000n,
+        epochWriteGuard.wasPiggyback(),
       );
       const resolvedSilentFees = hasCompleteFeeOverrides(gasOverrides)
         ? undefined

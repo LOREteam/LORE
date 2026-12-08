@@ -418,7 +418,7 @@ export const ManualBetPanelBody = React.memo(function ManualBetPanelBody({
 
         {manualInsufficient && (
           <div id="manual-bet-insufficient-reason" className="mb-1.5 flex w-full min-w-0 items-start gap-2 rounded-lg border border-red-400/35 bg-red-500/12 px-2.5 py-1.5">
-            <svg className="mt-0.5 h-4 w-4 shrink-0 text-red-300" viewBox="0 0 20 20" fill="currentColor">
+            <svg aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0 text-red-300" viewBox="0 0 20 20" fill="currentColor">
               <path fillRule="evenodd" d="M8.485 2.495c.673-1.167 2.357-1.167 3.03 0l6.28 10.875c.673 1.167-.17 2.625-1.516 2.625H3.72c-1.347 0-2.189-1.458-1.515-2.625L8.485 2.495zM10 5a.75.75 0 01.75.75v3.5a.75.75 0 01-1.5 0v-3.5A.75.75 0 0110 5zm0 9a1 1 0 100-2 1 1 0 000 2z" clipRule="evenodd" />
             </svg>
             <div className="min-w-0">
@@ -468,6 +468,7 @@ export const ManualBetPanelBody = React.memo(function ManualBetPanelBody({
 
         <UiButton
           data-testid="manual-bet-action"
+          aria-busy={isPending || undefined}
           aria-describedby={manualButtonDescriptionId}
           onClick={handleManualActionClick}
           disabled={manualAction.disabled}
@@ -492,7 +493,7 @@ export const ManualBetPanelBody = React.memo(function ManualBetPanelBody({
           <span className="lore-display lore-stone-text relative z-10 flex items-center justify-center gap-2">
             {isPending ? (
               <>
-                <svg className="h-3.5 w-3.5 animate-spin" fill="none" viewBox="0 0 24 24">
+                <svg aria-hidden="true" className="h-3.5 w-3.5 animate-spin" fill="none" viewBox="0 0 24 24">
                   <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
                   <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
                 </svg>

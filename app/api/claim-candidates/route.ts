@@ -1,6 +1,9 @@
 import { NextRequest } from "next/server";
 import { getAddress } from "viem";
-import { getUserParticipatingEpochPage } from "../../../server/storage";
+import {
+  getClaimCandidatesProvenance,
+  getUserParticipatingEpochPage,
+} from "../../../server/storage";
 import { enforceSharedRateLimit } from "../_lib/sharedRateLimit";
 import { applyNoStoreHeaders, jsonNoStore } from "../_lib/responseHeaders";
 import { parseBoundedPositiveIntegerParam, parsePositiveIntegerParam } from "../_lib/queryParams";
@@ -42,7 +45,11 @@ export async function GET(request: NextRequest) {
       beforeEpoch,
       limit: requestedLimit,
     });
-    return jsonNoStore(page);
+    const provenance = getClaimCandidatesProvenance();
+    return jsonNoStore({
+      ...page,
+      ...provenance,
+    });
   } catch (error) {
     logRouteError("api/claim-candidates", error, { user });
     return jsonNoStore({ error: "Claim candidates temporarily unavailable" }, 503);

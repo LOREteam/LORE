@@ -204,11 +204,15 @@ async function runRecentWinsIndexedWorker() {
   const route = await import("../app/api/recent-wins/route");
   const response = await route.GET(routeRequest("https://playlore.xyz/api/recent-wins"));
   const payload = await response.json();
+  const routeSnapshotPersisted = storage.getMetaJson("snapshot:recent-wins:v2") !== null;
+  const data = await import("../app/api/recent-wins/data");
+  const indexedBuild = await data.buildRecentWinsPayload({ allowSlowRecovery: false });
   return {
     scenario: "recent-wins-indexed",
     status: response.status,
     payload,
-    snapshotPersisted: storage.getMetaJson("snapshot:recent-wins:v2") !== null,
+    routeSnapshotPersisted,
+    indexedSnapshotEligible: indexedBuild.durableSnapshotEligible,
   };
 }
 
@@ -334,7 +338,12 @@ function validateRecentWinsIndexed(result: Record<string, unknown>) {
   const payload = result.payload as Record<string, unknown>;
   assert.equal((payload.wins as unknown[]).length, 1);
   assert.equal(
-    result.snapshotPersisted,
+    result.routeSnapshotPersisted,
+    false,
+    "GET /api/recent-wins must perform zero SQLite snapshot writes",
+  );
+  assert.equal(
+    result.indexedSnapshotEligible,
     true,
     "normalized indexed data must retain the durable render-snapshot fast path",
   );

@@ -229,10 +229,10 @@ async function testTask3And14aVaultSafetyAndErrors() {
   assert.doesNotMatch(vaultSource, /functionName:\s*"MAX_STANDING_EPOCHS"/, "dead MAX_STANDING_EPOCHS RPC call must be removed");
   assert.match(vaultSource, /inFlightRef\.current/, "useVaultAndStandingOrder must guard concurrent sends with inFlightRef");
 
-  // Lock ordering check in source: ensureAllowance before acquireEoaNonceLockLease, and release before waitReceipt
+  // Lock ordering check in source: ensureAllowance before acquireEoaNonceLockLease (2-step path), and release before waitReceipt
   const ensureIdx = vaultSource.indexOf("await ensureAllowance(");
-  const acquireIdx = vaultSource.indexOf("acquireEoaNonceLockLease(");
-  const waitIdx = vaultSource.indexOf("waitForPendingMiningReceiptAgreement(");
+  const acquireIdx = vaultSource.indexOf("lease = await acquireEoaNonceLockLease(", ensureIdx);
+  const waitIdx = vaultSource.indexOf("waitForPendingMiningReceiptAgreement(", acquireIdx);
   const innerFinallyReleaseIdx = vaultSource.indexOf("lease?.release();", acquireIdx);
   assert.ok(ensureIdx > 0 && acquireIdx > ensureIdx, "ensureAllowance must execute before acquireEoaNonceLockLease");
   assert.ok(innerFinallyReleaseIdx > acquireIdx && innerFinallyReleaseIdx < waitIdx, "EOA nonce lease must release right after broadcast before receipt wait");

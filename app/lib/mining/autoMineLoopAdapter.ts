@@ -15,13 +15,11 @@ import {
 import { getNetworkRetryDelayMs } from "./networkRetry";
 import type {
   AutoMineLoopConfirmedRoundOutcome,
-  AutoMineLoopRoundAttemptOutcome,
-  AutoMineLoopRoundRecoveryOutcome,
-} from "./autoMineLoopRoundOutcome";
-import type {
   AutoMineLoopPrepareRoundCommandResult,
   AutoMineLoopReadyRoundCommand,
-} from "./autoMineLoopRoundCommand";
+  AutoMineLoopRoundAttemptOutcome,
+  AutoMineLoopRoundRecoveryOutcome,
+} from "./autoMineLoopModel";
 import type { GasOverrides } from "../../hooks/useMining.types";
 import type { PendingBetState } from "../../hooks/useMining.stateTypes";
 

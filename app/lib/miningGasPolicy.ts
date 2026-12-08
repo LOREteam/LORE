@@ -21,7 +21,8 @@ export function assertSufficientNativeGasBalance(balance: bigint, requiredCost: 
 }
 
 export function getDynamicPlaceBatchMinGas(tileCount: number, isPiggyback = false): bigint {
-  const clampedTiles = BigInt(Math.max(1, Math.min(25, Math.trunc(tileCount))));
+  const safeTiles = Number.isFinite(tileCount) ? Math.trunc(tileCount) : 1;
+  const clampedTiles = BigInt(Math.max(1, Math.min(25, safeTiles)));
   return 140_000n + clampedTiles * 12_000n + (isPiggyback ? 110_000n : 0n);
 }
 

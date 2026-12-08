@@ -6,6 +6,7 @@ export interface PendingApproveState {
   hash?: `0x${string}`;
   submittedAt: number;
   nonce: number;
+  approvedAmount?: string;
 }
 
 export interface PendingBetState {

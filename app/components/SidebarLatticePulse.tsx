@@ -2,6 +2,7 @@
 
 import React, { useEffect, useState } from "react";
 import { cn } from "../lib/cn";
+import { useReducedMotion } from "../hooks/useReducedMotion";
 import { RasterLayer } from "./ui/RasterAsset";
 import { UI_ASSETS } from "../../config/uiAssets";
 
@@ -112,12 +113,20 @@ export const SidebarLatticePulse = React.memo(function SidebarLatticePulse({
   onOpenRewards,
   onOpenLeaderboards,
 }: SidebarLatticePulseProps) {
+  const { reducedMotion } = useReducedMotion();
+  const [expanded, setExpanded] = useState(true);
   const [data, setData] = useState<SidebarTelemetryResponse>({
     onlineCount: 1,
     activeMiners: 0,
     totalSeasonXp: 0,
     recentTiles: [],
   });
+
+  useEffect(() => {
+    if (typeof window !== "undefined" && window.innerWidth < 1024) {
+      setExpanded(false);
+    }
+  }, []);
 
   const epochKey = currentEpoch ? currentEpoch.toString() : "";
   const walletKey = walletAddress?.trim() ?? "";
@@ -260,77 +269,59 @@ export const SidebarLatticePulse = React.memo(function SidebarLatticePulse({
 
         {/* Carved Plaque Header: Live Pulse · Online · LINEA Price */}
         <div className="relative z-20 space-y-1">
-          <div className="flex items-center justify-between gap-2 text-[11px] leading-none">
-            <div className="group relative flex min-w-0 items-center">
-              <button
-                type="button"
-                aria-describedby="lore-pulse-online-tip"
-                className="flex min-w-0 items-center gap-1.5 rounded text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300/80"
-              >
-                <span className="relative flex h-2 w-2 shrink-0" aria-hidden="true">
+          <div className="flex items-center justify-between gap-2 text-[11px] leading-tight">
+            <div
+              className="flex min-w-0 items-center gap-1.5"
+              title={`Active players live: ${onlineCount} · Season miners: ${formatCompactCount(activeMiners)}`}
+            >
+              <span className="relative flex h-2 w-2 shrink-0" aria-hidden="true">
+                {!reducedMotion && (
                   <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-75" />
-                  <span className="relative inline-flex h-2 w-2 rounded-full bg-emerald-400 shadow-[0_0_6px_rgba(52,211,153,0.7)]" />
-                </span>
-                <span className="lore-display text-[10.5px] font-bold uppercase tracking-[0.05em] text-amber-200/90">
-                  Pulse
-                </span>
-                <span className="lore-nums font-bold text-[#f5eee2]">{onlineCount}</span>
-                <span className="truncate font-medium text-[#cbbda9]">online</span>
-              </button>
-              <TelemetryTooltip id="lore-pulse-online-tip" align="left" text="Active players currently viewing LORE live." />
+                )}
+                <span className="relative inline-flex h-2 w-2 rounded-full bg-emerald-400 shadow-[0_0_6px_rgba(52,211,153,0.7)]" />
+              </span>
+              <span className="lore-display text-[11px] font-bold uppercase tracking-[0.04em] text-amber-200/90">
+                Pulse
+              </span>
+              <span className="lore-nums font-bold text-[#f5eee2]">{onlineCount}</span>
+              <span className="truncate font-medium text-[#cbbda9]">online</span>
             </div>
 
-            <div className="group relative flex shrink-0 items-center">
-              <button
-                type="button"
-                aria-describedby="lore-pulse-price-tip"
-                className="lore-nums flex shrink-0 items-baseline gap-1 rounded font-bold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300/80"
-              >
-                <span className="text-[10.5px] font-semibold text-[#b8aa96]">LINEA</span>
-                <span className="text-[#fff5e4]">{formatUsdPrice(data.lineaPriceUsd)}</span>
-                {changeFormatted && (
-                  <span
-                    className={cn(
-                      "text-[10.5px] font-semibold",
-                      (change24h ?? 0) >= 0 ? "text-emerald-300" : "text-rose-300",
-                    )}
-                  >
-                    {changeFormatted}
-                  </span>
-                )}
-              </button>
-              <TelemetryTooltip id="lore-pulse-price-tip" align="right" text="Live LINEA / USD market price and 24h change." />
+            <div
+              className="lore-nums flex shrink-0 items-baseline gap-1 font-bold"
+              title="Live LINEA / USD market price and 24h change"
+            >
+              <span className="text-[11px] font-semibold text-[#b8aa96]">LINEA</span>
+              <span className="text-[#fff5e4]">{formatUsdPrice(data.lineaPriceUsd)}</span>
+              {changeFormatted && (
+                <span
+                  className={cn(
+                    "text-[11px] font-semibold",
+                    (change24h ?? 0) >= 0 ? "text-emerald-300" : "text-rose-300",
+                  )}
+                >
+                  {changeFormatted}
+                </span>
+              )}
             </div>
           </div>
 
-          <div className="flex items-center justify-between gap-2 text-[11px] leading-none">
-            <div className="group relative flex min-w-0 items-center">
-              <button
-                type="button"
-                aria-describedby="lore-pulse-miners-tip"
-                className="lore-nums flex min-w-0 items-center gap-1 rounded text-[#cbbda9] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300/80"
-              >
-                <span className="font-bold text-[#f3ece1]">{formatCompactCount(activeMiners)}</span>
-                <span className="truncate">miners</span>
-              </button>
-              <TelemetryTooltip id="lore-pulse-miners-tip" align="left" text="Unique wallets that mined during the current season." />
-            </div>
-
-            <div className="group relative">
+          <div className="flex items-center justify-between gap-1.5 text-[11px] leading-tight">
+            <div className="group relative min-w-0">
               <button
                 type="button"
                 onClick={onOpenRewards}
                 aria-describedby="lore-pulse-xp-tip"
-                className="lore-nums flex shrink-0 items-center gap-1 rounded border border-amber-300/20 bg-amber-500/10 px-1.5 py-0.5 font-bold text-amber-200 transition-colors hover:border-amber-300/45 hover:bg-amber-500/18 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300/80"
+                className="lore-nums inline-flex min-h-11 lg:min-h-7 items-center gap-1.5 rounded-md border border-amber-300/25 bg-amber-500/10 px-2 py-0.5 font-bold text-amber-200 transition-colors hover:border-amber-300/50 hover:bg-amber-500/18 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300/80"
               >
-                <span className="text-[10.5px] font-semibold uppercase tracking-[0.04em] text-[#cbbda9]">
+                <span className="text-[11px] font-semibold uppercase tracking-[0.03em] text-[#cbbda9]">
                   {hasUserXp ? "Your XP" : "Season XP"}
                 </span>
                 <span>{formatCompactCount(hasUserXp ? data.userXp! : totalSeasonXp)}</span>
               </button>
               <TelemetryTooltip
                 id="lore-pulse-xp-tip"
-                align="right"
+                align="left"
                 text={
                   hasUserXp
                     ? `Your Season XP: ${data.userXp!.toLocaleString("en-US")} (Rank #${data.userRank ?? "—"}) · Total pool XP: ${totalSeasonXp.toLocaleString("en-US")}. Click for Rewards.`
@@ -338,151 +329,130 @@ export const SidebarLatticePulse = React.memo(function SidebarLatticePulse({
                 }
               />
             </div>
+
+            <button
+              type="button"
+              aria-expanded={expanded}
+              aria-controls="sidebar-lattice-pulse-details"
+              onClick={() => setExpanded((prev) => !prev)}
+              className="inline-flex min-h-11 lg:min-h-7 shrink-0 items-center gap-1 rounded-md border border-[#535965]/60 bg-[#1b1e26]/90 px-2 py-0.5 text-[11px] font-semibold text-[#dfd4c3] transition-colors hover:border-amber-300/45 hover:text-[#fff8ec] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300/80"
+            >
+              <span>{expanded ? "Hide" : "Quick Picks"}</span>
+              <svg
+                aria-hidden="true"
+                className={cn("h-3 w-3 transition-transform duration-150", expanded && "rotate-180")}
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2.2"
+              >
+                <path strokeLinecap="round" strokeLinejoin="round" d="M19 9l-7 7-7-7" />
+              </svg>
+            </button>
           </div>
         </div>
 
-        {/* Carved Telemetry Chips: Last 5 Winners + Cold / Top Win / Peak / Surge Odds */}
-        <div className="relative z-20 mt-1.5 space-y-1.5 border-t border-[#8c6b4d]/35 pt-1.5">
-          <div className="flex items-center gap-1">
-            <div className="group relative shrink-0">
-              <button
-                type="button"
-                aria-describedby="lore-pulse-last5-tip"
-                className="rounded text-[10.5px] font-semibold uppercase tracking-[0.04em] text-[#b4a48f] underline decoration-dotted decoration-amber-300/40 underline-offset-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300/80"
+        {/* Collapsible Carved Telemetry Chips: Last 5 Winners + Coldest / Top Win */}
+        {expanded && (
+          <div
+            id="sidebar-lattice-pulse-details"
+            className="relative z-20 mt-1.5 space-y-1.5 border-t border-[#8c6b4d]/35 pt-1.5"
+          >
+            <div className="flex items-center gap-1.5">
+              <span
+                className="shrink-0 text-[11px] font-semibold uppercase tracking-[0.03em] text-[#b4a48f]"
+                title="Last 5 winning tiles on the grid (newest highlighted in gold). Click any tile to toggle it."
               >
                 Last 5
-              </button>
-              <TelemetryTooltip id="lore-pulse-last5-tip" align="left" text="Last 5 winning tiles on the grid (newest highlighted in gold). Click any tile to select it." />
+              </span>
+              <div className="grid min-w-0 flex-1 grid-cols-5 gap-1">
+                {recentTiles.length > 0
+                  ? recentTiles.map((hit, idx) => {
+                      const isSelected = Boolean(selectedTiles?.includes(hit.tileId));
+                      const isNewest = idx === 0;
+                      return (
+                        <div key={`${hit.epoch}-${hit.tileId}`} className="group relative">
+                          <button
+                            type="button"
+                            onClick={() => onSelectTile?.(hit.tileId)}
+                            className={cn(
+                              "lore-nums flex min-h-11 lg:min-h-7 w-full items-center justify-center rounded border text-[11px] font-bold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300/80",
+                              isSelected
+                                ? "border-cyan-300/70 bg-cyan-500/22 text-cyan-100"
+                                : isNewest
+                                  ? "border-amber-300/60 bg-amber-500/20 text-amber-200 hover:bg-amber-500/30"
+                                  : "border-[#535965]/65 bg-[#1b1e26]/95 text-[#e6dac6] hover:border-amber-300/50 hover:text-[#fff8ec]",
+                            )}
+                          >
+                            #{hit.tileId}
+                          </button>
+                          <TelemetryTooltip
+                            align={idx <= 1 ? "left" : idx >= 3 ? "right" : "center"}
+                            text={`Round #${hit.epoch}: winning tile #${hit.tileId}. Click to toggle #${hit.tileId} on the grid.`}
+                          />
+                        </div>
+                      );
+                    })
+                  : Array.from({ length: 5 }, (_, idx) => (
+                      <span
+                        key={idx}
+                        aria-hidden="true"
+                        className="flex min-h-7 items-center justify-center rounded border border-[#454a54]/40 bg-[#161920]/90 text-[11px] text-[#7c7368]"
+                      >
+                        —
+                      </span>
+                    ))}
+              </div>
             </div>
-            <div className="grid min-w-0 flex-1 grid-cols-5 gap-1">
-              {recentTiles.length > 0
-                ? recentTiles.map((hit, idx) => {
-                    const isSelected = Boolean(selectedTiles?.includes(hit.tileId));
-                    const isNewest = idx === 0;
-                    return (
-                      <div key={`${hit.epoch}-${hit.tileId}`} className="group relative">
-                        <button
-                          type="button"
-                          onClick={() => onSelectTile?.(hit.tileId)}
-                          className={cn(
-                            "lore-nums flex min-h-7 w-full items-center justify-center rounded border text-[11px] font-bold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300/80",
-                            isSelected
-                              ? "border-cyan-300/70 bg-cyan-500/22 text-cyan-100"
-                              : isNewest
-                                ? "border-amber-300/60 bg-amber-500/20 text-amber-200 hover:bg-amber-500/30"
-                                : "border-[#535965]/65 bg-[#1b1e26]/95 text-[#e6dac6] hover:border-amber-300/50 hover:text-[#fff8ec]",
-                          )}
-                        >
-                          #{hit.tileId}
-                        </button>
-                        <TelemetryTooltip
-                          align={idx <= 1 ? "left" : idx >= 3 ? "right" : "center"}
-                          text={`Round #${hit.epoch}: winning tile #${hit.tileId}. Click to toggle #${hit.tileId} on the grid.`}
-                        />
-                      </div>
-                    );
-                  })
-                : Array.from({ length: 5 }, (_, idx) => (
-                    <span
-                      key={idx}
-                      aria-hidden="true"
-                      className="flex min-h-7 items-center justify-center rounded border border-[#454a54]/40 bg-[#161920]/90 text-[11px] text-[#7c7368]"
-                    >
-                      —
-                    </span>
-                  ))}
+
+            <div className="grid grid-cols-2 gap-1.5 text-[11px] leading-tight">
+              <div className="group relative min-w-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (coldest) onSelectTile?.(coldest.tileId);
+                  }}
+                  disabled={!coldest}
+                  className="lore-nums flex min-h-11 lg:min-h-7 w-full min-w-0 items-center justify-between gap-1 rounded border border-[#564838]/60 bg-[#15171e]/95 px-2 py-1 text-left transition-colors hover:border-cyan-300/55 disabled:cursor-default focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300/80"
+                >
+                  <span className="shrink-0 text-[#b0a08b]">Coldest</span>
+                  <span className="truncate font-bold text-cyan-200">
+                    {coldest ? `#${coldest.tileId} · ${coldest.roundsAgo}r` : "—"}
+                  </span>
+                </button>
+                <TelemetryTooltip
+                  align="left"
+                  text={
+                    coldest
+                      ? `Tile #${coldest.tileId} hasn't won for ${coldest.roundsAgo} rounds. Click to select it on the 5×5 grid.`
+                      : "Tile with the longest streak without winning."
+                  }
+                />
+              </div>
+
+              <div className="group relative min-w-0">
+                <button
+                  type="button"
+                  onClick={onOpenLeaderboards}
+                  className="lore-nums flex min-h-11 lg:min-h-7 w-full min-w-0 items-center justify-between gap-1 rounded border border-[#564838]/60 bg-[#15171e]/95 px-2 py-1 text-left transition-colors hover:border-amber-300/55 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300/80"
+                >
+                  <span className="shrink-0 text-[#b0a08b]">Top Win</span>
+                  <span className="truncate font-bold text-amber-200">
+                    {data.biggestWin ? `${data.biggestWin}` : maxPoolStr ? `${maxPoolStr} L` : "—"}
+                  </span>
+                </button>
+                <TelemetryTooltip
+                  align="right"
+                  text={
+                    data.biggestWin
+                      ? `Largest single-round win this season: ${data.biggestWin} LINEA (Peak pool: ${maxPoolStr ?? "—"} LINEA, Avg: ${avgPoolStr ?? "—"} LINEA). Click for Leaderboards.`
+                      : `Open Leaderboards (Surge odds: 1/${SURGE_PITY_ROUNDS}).`
+                  }
+                />
+              </div>
             </div>
           </div>
-
-          <div className="grid grid-cols-2 gap-1.5 text-[11px] leading-tight">
-            <div className="group relative min-w-0">
-              <button
-                type="button"
-                onClick={() => {
-                  if (coldest) onSelectTile?.(coldest.tileId);
-                }}
-                disabled={!coldest}
-                className="lore-nums flex min-h-7 w-full min-w-0 items-center justify-between gap-1 rounded border border-[#564838]/60 bg-[#15171e]/95 px-1.5 py-1 text-left transition-colors hover:border-cyan-300/55 disabled:cursor-default focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300/80"
-              >
-                <span className="shrink-0 text-[#b0a08b]">Coldest</span>
-                <span className="truncate font-bold text-cyan-200">
-                  {coldest ? `#${coldest.tileId} · ${coldest.roundsAgo}r` : "—"}
-                </span>
-              </button>
-              <TelemetryTooltip
-                align="left"
-                text={
-                  coldest
-                    ? `Tile #${coldest.tileId} hasn't won for ${coldest.roundsAgo} rounds. Click to select it on the 5×5 grid.`
-                    : "Tile with the longest streak without winning."
-                }
-              />
-            </div>
-
-            <div className="group relative min-w-0">
-              <button
-                type="button"
-                onClick={onOpenLeaderboards}
-                className="lore-nums flex min-h-7 w-full min-w-0 items-center justify-between gap-1 rounded border border-[#564838]/60 bg-[#15171e]/95 px-1.5 py-1 text-left transition-colors hover:border-amber-300/55 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300/80"
-              >
-                <span className="shrink-0 text-[#b0a08b]">Top Win</span>
-                <span className="truncate font-bold text-amber-200">
-                  {data.biggestWin ? `${data.biggestWin}` : "—"}
-                </span>
-              </button>
-              <TelemetryTooltip
-                align="right"
-                text={
-                  data.biggestWin
-                    ? `Largest single-round win this season: ${data.biggestWin} LINEA. Click to open Leaderboards.`
-                    : "Largest single-round payout this season. Click to open Leaderboards."
-                }
-              />
-            </div>
-
-            <div className="group relative min-w-0">
-              <button
-                type="button"
-                aria-describedby="lore-pulse-peak-tip"
-                className="lore-nums flex min-h-7 w-full min-w-0 items-center justify-between gap-1 rounded border border-[#564838]/60 bg-[#15171e]/95 px-1.5 py-1 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300/80"
-              >
-                <span className="shrink-0 text-[#b0a08b]">Peak Pool</span>
-                <span className="truncate font-bold text-[#f3ece1]">
-                  {maxPoolStr ? `${maxPoolStr} L` : "—"}
-                </span>
-              </button>
-              <TelemetryTooltip
-                id="lore-pulse-peak-tip"
-                align="left"
-                text={
-                  maxPoolStr || avgPoolStr
-                    ? `Highest single-round total pool: ${maxPoolStr ?? "—"} LINEA (Avg: ${avgPoolStr ?? "—"} LINEA).`
-                    : "Highest single-round LINEA pool recorded."
-                }
-              />
-            </div>
-
-            <div className="group relative min-w-0">
-              <button
-                type="button"
-                aria-describedby="lore-pulse-surge-tip"
-                className="lore-nums flex min-h-7 w-full min-w-0 items-center justify-between gap-1 rounded border border-[#564838]/60 bg-[#15171e]/95 px-1.5 py-1 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300/80"
-              >
-                <span className="shrink-0 text-[#b0a08b]">Surge</span>
-                <span className="truncate font-bold text-amber-300">
-                  {data.surgeActiveRounds !== null && data.surgeActiveRounds !== undefined
-                    ? `1/${SURGE_PITY_ROUNDS}`
-                    : "—"}
-                </span>
-              </button>
-              <TelemetryTooltip
-                id="lore-pulse-surge-tip"
-                align="right"
-                text={`Constant 1-in-${SURGE_PITY_ROUNDS} Surge Jackpot odds on every active multi-player round (${data.surgeActiveRounds ?? 0} active rounds since last hit).`}
-              />
-            </div>
-          </div>
-        </div>
+        )}
       </div>
     </div>
   );

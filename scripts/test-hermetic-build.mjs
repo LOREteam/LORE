@@ -40,9 +40,9 @@ function createFixture() {
   const dataDir = join(root, "data");
   mkdirSync(dataDir);
   for (const [name, contents] of [
-    ["lore-v10.sqlite", "main-database"],
-    ["lore-v10.sqlite-wal", "write-ahead-log"],
-    ["lore-v10.sqlite-shm", "shared-memory"],
+    ["lore.sqlite", "main-database"],
+    ["lore.sqlite-wal", "write-ahead-log"],
+    ["lore.sqlite-shm", "shared-memory"],
   ]) {
     writeFileSync(join(dataDir, name), contents, "utf8");
   }
@@ -62,7 +62,7 @@ function runFixtureChild(root, source, markerName, extraEnv = {}, timeoutMs) {
     env: {
       ...process.env,
       HERMETIC_BUILD_TEST_MARKER: markerPath,
-      LORE_DB_PATH: join(root, "data", "lore-v10.sqlite"),
+      LORE_DB_PATH: join(root, "data", "lore.sqlite"),
       LORE_ALLOW_CONTRACT_SCOPE_PURGE: "1",
       LORE_HERMETIC_BUILD: "spoofed",
       NEXT_DIST_DIR: ".next-test-output",
@@ -1062,17 +1062,17 @@ for (const testCase of [
 for (const testCase of [
   {
     label: "existence",
-    source: `require("node:fs").rmSync(require("node:path").join(process.cwd(), "data", "lore-v10.sqlite-shm"));`,
+    source: `require("node:fs").rmSync(require("node:path").join(process.cwd(), "data", "lore.sqlite-shm"));`,
   },
   {
     label: "hash",
-    source: `require("node:fs").writeFileSync(require("node:path").join(process.cwd(), "data", "lore-v10.sqlite-wal"), "changed-content");`,
+    source: `require("node:fs").writeFileSync(require("node:path").join(process.cwd(), "data", "lore.sqlite-wal"), "changed-content");`,
   },
   {
     label: "mtime",
     source: `
       const fs = require("node:fs");
-      const path = require("node:path").join(process.cwd(), "data", "lore-v10.sqlite");
+      const path = require("node:path").join(process.cwd(), "data", "lore.sqlite");
       const stats = fs.statSync(path);
       fs.utimesSync(path, stats.atime, new Date(stats.mtimeMs + 5000));
     `,
@@ -1094,13 +1094,13 @@ for (const testCase of [
   const root = createFixture();
   const target = mkdtempSync(join(systemTempRoot, "lore-hermetic-protected-target-"));
   const sentinelPath = join(target, "sentinel.txt");
-  const protectedPath = join(root, "data", "lore-v10.sqlite");
+  const protectedPath = join(root, "data", "lore.sqlite");
   try {
     writeFileSync(sentinelPath, "must-survive", "utf8");
     const source = `
       const fs = require("node:fs");
       const path = require("node:path");
-      const protectedPath = path.join(process.cwd(), "data", "lore-v10.sqlite");
+      const protectedPath = path.join(process.cwd(), "data", "lore.sqlite");
       fs.rmSync(protectedPath, { force: true });
       fs.symlinkSync(process.env.HERMETIC_BUILD_TEST_TARGET, protectedPath, "junction");
     `;
@@ -1128,7 +1128,7 @@ for (const testCase of [
       const fs = require("node:fs");
       const path = require("node:path");
       fs.writeFileSync(process.env.HERMETIC_BUILD_TEST_MARKER, path.join(process.env.LORE_HERMETIC_BUILD_DB_ROOT, "nonzero-drift.sqlite"));
-      fs.writeFileSync(path.join(process.cwd(), "data", "lore-v10.sqlite-wal"), "changed-and-failed");
+      fs.writeFileSync(path.join(process.cwd(), "data", "lore.sqlite-wal"), "changed-and-failed");
       process.exit(7);
     `;
     let caught;

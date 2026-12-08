@@ -25,6 +25,7 @@ export type KeeperDailyBudgetReservationInput = {
   contractAddress: string;
   signerAddress: string;
   nonce: number;
+  bumpCount?: number;
   epoch: bigint;
   signingIntentHash: string;
   reservedMaxCostWei: bigint;
@@ -104,17 +105,20 @@ function parseKeeperDailyBudgetState(
   const reservations: Record<string, KeeperDailyBudgetReservation> = {};
   let computedTotal = 0n;
   for (const [reservationKey, rawReservation] of Object.entries(parsed.reservations)) {
-    const keyMatch = /^(0x[0-9a-f]{40}):(0|[1-9]\d*)$/.exec(reservationKey);
+    const keyMatch = /^(0x[0-9a-f]{40}):(0|[1-9]\d*)(?::b([1-9]\d*))?$/.exec(reservationKey);
     if (!keyMatch || !isJsonRecord(rawReservation)) {
       throw keeperDailyBudgetError("state invalid; manual reconciliation required");
     }
     const nonce = Number(keyMatch[2]);
+    const bumpCount = keyMatch[3] === undefined ? 0 : Number(keyMatch[3]);
     const cost = parseCanonicalStoredBigInt(rawReservation.reservedMaxCostWei, {
       positive: true,
     });
     if (
       !Number.isSafeInteger(nonce) ||
       nonce < 0 ||
+      !Number.isSafeInteger(bumpCount) ||
+      bumpCount < 0 ||
       typeof rawReservation.epoch !== "string" ||
       !/^(?:0|[1-9]\d*)$/.test(rawReservation.epoch) ||
       typeof rawReservation.signingIntentHash !== "string" ||
@@ -172,11 +176,14 @@ export function reserveKeeperDailyBudget(
     "signerAddress",
   );
   const nowMs = input.nowMs ?? Date.now();
+  const bumpCount = input.bumpCount ?? 0;
   if (
     !Number.isSafeInteger(input.chainId) ||
     input.chainId <= 0 ||
     !Number.isSafeInteger(input.nonce) ||
     input.nonce < 0 ||
+    !Number.isSafeInteger(bumpCount) ||
+    bumpCount < 0 ||
     input.epoch < 0n ||
     typeof input.signingIntentHash !== "string" ||
     !/^0x[0-9a-f]{64}$/.test(input.signingIntentHash) ||
@@ -198,7 +205,8 @@ export function reserveKeeperDailyBudget(
     contractAddress,
     utcDay,
   ].join(":");
-  const reservationKey = `${signerAddress}:${input.nonce}`;
+  const reservationKey =
+    bumpCount > 0 ? `${signerAddress}:${input.nonce}:b${bumpCount}` : `${signerAddress}:${input.nonce}`;
   const expectedState = { chainId: input.chainId, contractAddress, utcDay };
 
   return runInTransaction(() => {

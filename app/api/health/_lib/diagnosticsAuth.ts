@@ -1,4 +1,4 @@
-import { timingSafeEqual } from "node:crypto";
+import { createHash, timingSafeEqual } from "node:crypto";
 import type { NextRequest } from "next/server";
 
 const MIN_HEALTH_DIAGNOSTICS_SECRET_LENGTH = 32;
@@ -116,9 +116,9 @@ export function matchesHealthDiagnosticsSecret(
   const secret = normalizeHealthDiagnosticsSecret(configured);
   const candidate = normalizeHealthDiagnosticsSecret(provided);
   if (!secret || !candidate) return false;
-  const secretBuf = Buffer.from(secret, "utf8");
-  const candidateBuf = Buffer.from(candidate, "utf8");
-  return candidateBuf.length === secretBuf.length && timingSafeEqual(candidateBuf, secretBuf);
+  const secretDigest = createHash("sha256").update(secret, "utf8").digest();
+  const candidateDigest = createHash("sha256").update(candidate, "utf8").digest();
+  return timingSafeEqual(candidateDigest, secretDigest);
 }
 
 export async function isAuthorizedHealthDiagnosticsRequest(
@@ -126,7 +126,11 @@ export async function isAuthorizedHealthDiagnosticsRequest(
   headerName = "x-health-diagnostics-secret",
 ) {
   const { readAdminSession } = await import("../../_lib/adminSession");
-  if (await readAdminSession(request)) return true;
+  try {
+    if (await readAdminSession(request)) return true;
+  } catch {
+    // Fall through to independent diagnostics secret header check on transient session-store faults.
+  }
   return matchesHealthDiagnosticsSecret(
     process.env.HEALTH_DIAGNOSTICS_SECRET,
     request.headers.get(headerName),

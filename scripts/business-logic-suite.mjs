@@ -15,7 +15,6 @@ import { runHistoryPresentationTests } from "./test-business-history-presentatio
 import { runClientRuntimeContentSuite } from "./test-business-client-runtime-content-suite.mjs";
 import { runPublicApiReadModelTests } from "./test-business-public-api-read-models.mjs";
 import { runCleanupWorkspaceBehaviorTests } from "./test-business-cleanup-workspace.mjs";
-import { runCleanupLoopManagerBehaviorTests } from "./test-business-cleanup-loop-manager.mjs";
 import { runWalletPresentationTests } from "./test-business-wallet-presentation.mjs";
 import { runWalletBoundarySuite } from "./test-business-wallet-boundary-suite.mjs";
 import { runJackpotBannerPresentationTests } from "./test-business-jackpot-banner-presentation.mjs";
@@ -101,7 +100,6 @@ export async function runBusinessLogicSuite() {
   await runDependencyAuditBehaviorTests();
   runWalletDependencyAuditBehaviorTests();
   await runGasShadowBehaviorTests();
-  await runCleanupLoopManagerBehaviorTests();
   runHostProofPolicyTests();
   await runRuntimeSmokeRedactionBehaviorTests();
   await runClientIdentityAndRateLimitTests();

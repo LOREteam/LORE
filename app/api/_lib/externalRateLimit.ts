@@ -10,6 +10,7 @@ export type ExternalKeeperDailyBudgetReservationInput = {
   contractAddress: string;
   signerAddress: string;
   nonce: number;
+  bumpCount?: number;
   epoch: bigint;
   signingIntentHash: string;
   reservedMaxCostWei: bigint;
@@ -41,10 +42,15 @@ const RATE_LIMIT_SCRIPT = `
 local count = redis.call("INCR", KEYS[1])
 if count == 1 then redis.call("PEXPIRE", KEYS[1], ARGV[1]) end
 local ttl = redis.call("PTTL", KEYS[1])
+if ttl < 0 then
+  redis.call("PEXPIRE", KEYS[1], ARGV[1])
+  ttl = tonumber(ARGV[1])
+end
 return {count, ttl}
 `;
 
 const KEEPER_DAILY_BUDGET_SCRIPT = `
+if redis.replicate_commands then redis.replicate_commands() end
 local function canonical_decimal(value)
   if type(value) ~= "string" then return false end
   if value == "0" then return true end
@@ -86,7 +92,14 @@ if field_count > 0 then
   local stored_day = redis.call("HGET", KEYS[1], "__day")
   if not canonical_decimal(stored_day) then return {"invalid_state"} end
   local stored_day_number = tonumber(stored_day)
-  if stored_day_number > utc_day_number then return {"invalid_state"} end
+  if stored_day_number > utc_day_number then
+    if stored_day_number == utc_day_number + 1 and ((stored_day_number * 86400) - now_seconds) <= 60 then
+      utc_day_number = stored_day_number
+      utc_day = stored_day
+    else
+      return {"invalid_state"}
+    end
+  end
   if stored_day_number < utc_day_number then
     redis.call("DEL", KEYS[1])
     field_count = 0
@@ -127,7 +140,7 @@ if compare_decimal(next_cost, ARGV[5]) > 0 then return {"cost_exhausted"} end
 local next_count = count + 1
 local next_count_text = string.format("%d", next_count)
 redis.call("HSET", KEYS[1], "__day", utc_day, "__count", next_count_text, "__cost", next_cost, ARGV[1], ARGV[2])
-local ttl_seconds = ((utc_day_number + 1) * 86400) - now_seconds
+local ttl_seconds = math.max(1, ((utc_day_number + 1) * 86400) - now_seconds)
 redis.call("PEXPIRE", KEYS[1], ttl_seconds * 1000)
 return {"reserved", utc_day, next_count_text, next_cost}
 `;
@@ -427,6 +440,7 @@ export async function reserveExternalKeeperDailyBudget(
 
   const contractAddress = normalizeKeeperBudgetAddress(input.contractAddress);
   const signerAddress = normalizeKeeperBudgetAddress(input.signerAddress);
+  const bumpCount = input.bumpCount ?? 0;
   if (
     contractAddress === null ||
     signerAddress === null ||
@@ -434,6 +448,8 @@ export async function reserveExternalKeeperDailyBudget(
     input.chainId <= 0 ||
     !Number.isSafeInteger(input.nonce) ||
     input.nonce < 0 ||
+    !Number.isSafeInteger(bumpCount) ||
+    bumpCount < 0 ||
     input.epoch < 0n ||
     !/^0x[0-9a-f]{64}$/.test(input.signingIntentHash) ||
     input.reservedMaxCostWei <= 0n ||
@@ -448,13 +464,16 @@ export async function reserveExternalKeeperDailyBudget(
   const scopeHash = createHash("sha256")
     .update(`${input.chainId}:${contractAddress}`)
     .digest("hex");
+  const reservationIdentity =
+    bumpCount > 0 ? `${signerAddress}:${input.nonce}:b${bumpCount}` : `${signerAddress}:${input.nonce}`;
   const reservationField = `r:${createHash("sha256")
-    .update(`${signerAddress}:${input.nonce}`)
+    .update(reservationIdentity)
     .digest("hex")}`;
   const reservationFingerprint = createHash("sha256")
     .update([
       signerAddress,
       input.nonce,
+      ...(bumpCount > 0 ? [`b${bumpCount}`] : []),
       input.epoch.toString(),
       input.signingIntentHash,
       input.reservedMaxCostWei.toString(),

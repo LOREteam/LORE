@@ -1,7 +1,7 @@
 import { delay } from "../utils";
 import { log } from "../logger";
-import type { AutoMineLoopRuntimeCommand } from "./autoMineLoopRuntimeCommand";
 import type {
+  AutoMineLoopRuntimeCommand,
   AutoMineLoopSelection,
   AutoMineLoopSessionCheckpoint,
   AutoMineLoopState,

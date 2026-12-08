@@ -70,7 +70,11 @@ export function isTrustedAuthUri(uri: string, trustedOrigin: string, expectedPat
 
 const STATE_CHANGING_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
 
-export function isSameOriginBrowserRequest(request: Request, nodeEnv = process.env.NODE_ENV): boolean {
+export function isSameOriginBrowserRequest(
+  request: Request,
+  nodeEnv = process.env.NODE_ENV,
+  options?: { stateChanging?: boolean },
+): boolean {
   const secFetchSite = request.headers.get("sec-fetch-site")?.trim().toLowerCase() ?? "";
   if (secFetchSite && secFetchSite !== "same-origin" && secFetchSite !== "none") {
     return false;
@@ -79,7 +83,10 @@ export function isSameOriginBrowserRequest(request: Request, nodeEnv = process.e
   const referer = !origin ? (request.headers.get("referer")?.trim() ?? "") : "";
   const candidateUrl = origin || referer;
   if (!candidateUrl) {
-    if (nodeEnv === "production" && STATE_CHANGING_METHODS.has(request.method.toUpperCase())) {
+    if (
+      nodeEnv === "production" &&
+      (options?.stateChanging || STATE_CHANGING_METHODS.has(request.method.toUpperCase()))
+    ) {
       return secFetchSite === "same-origin";
     }
     return true;

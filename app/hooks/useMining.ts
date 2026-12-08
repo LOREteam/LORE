@@ -27,6 +27,8 @@ export function useMining({
   onAutoMineBetConfirmed,
   onNotify,
   writeContractAsync,
+  readOnlyReason = null,
+  wrongNetwork = false,
 }: UseMiningOptions) {
   const { address } = useAccount();
   const publicClient = usePublicClient({ chainId: APP_CHAIN_ID });
@@ -131,6 +133,8 @@ export function useMining({
     activateAutoMineUi,
     deactivateAutoMineUi,
     setAutoMinePhase,
+    readOnlyReason,
+    wrongNetwork,
   });
 
   return useMemo(

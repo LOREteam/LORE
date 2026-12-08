@@ -19,10 +19,11 @@ export function parsePositiveLineaAmountWeiOrFallback(value: string | undefined,
 }
 
 export function formatLineaAmountFixed(wei: bigint, fractionDigits = 2) {
+  const safeWei = wei < 0n ? 0n : wei;
   const safeFractionDigits = Math.max(0, Math.min(18, Math.trunc(fractionDigits)));
   const precision = 10n ** BigInt(safeFractionDigits);
   const roundingScale = 10n ** BigInt(18 - safeFractionDigits);
-  const rounded = (wei + (roundingScale / 2n)) / roundingScale;
+  const rounded = (safeWei + (roundingScale / 2n)) / roundingScale;
   const whole = rounded / precision;
   const fraction = rounded % precision;
 

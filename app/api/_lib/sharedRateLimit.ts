@@ -283,6 +283,18 @@ export async function enforceSharedRateLimit(
   const key = hashIdentity(identity.key);
   const now = Date.now();
 
+  const externalStoreConfigured = hasExternalRateLimitStore();
+  const externalStoreConfigurationPresent = Boolean(
+    process.env.UPSTASH_REDIS_REST_URL?.trim() ||
+    process.env.UPSTASH_REDIS_REST_TOKEN?.trim(),
+  );
+  const externalStoreRequired =
+    process.env.NODE_ENV === "production" && (
+      externalStoreConfigurationPresent ||
+      process.env.RATE_LIMIT_EXTERNAL_FAIL_CLOSED === "1" ||
+      requiresExternalSharedLock()
+    );
+
   if (identity.weak) {
     if (
       process.env.NODE_ENV === "production"
@@ -297,6 +309,26 @@ export async function enforceSharedRateLimit(
       weakIdentityWarnedBuckets.add(warnKey);
       console.warn(`[rate-limit:${formatRateLimitLogBucket(bucket)}] weak identity - using fallback rate limiting`);
     }
+    if (process.env.NODE_ENV === "production" && !externalStoreConfigured && externalStoreRequired) {
+      return rateLimitServiceUnavailableResponse();
+    }
+    if (process.env.NODE_ENV === "production" && externalStoreConfigured) {
+      try {
+        const result = await consumeExternalRateLimit(bucket, `weak:${key}`, limit, windowMs, now);
+        if (result.allowed) return null;
+        return rateLimitExceededResponse(result.retryAfter ?? 1);
+      } catch (error) {
+        const externalWarnKey = `${bucket}:weak-external`;
+        if (!externalLimiterWarnedBuckets.has(externalWarnKey)) {
+          externalLimiterWarnedBuckets.add(externalWarnKey);
+          const details = describeSafeRouteError(error);
+          console.warn(`[rate-limit:${formatRateLimitLogBucket(bucket)}] external store fallback: ${details.name}`);
+        }
+        if (externalStoreRequired) {
+          return rateLimitServiceUnavailableResponse();
+        }
+      }
+    }
     return enforceWeakIdentityFallback(bucket, key, limit, windowMs, now);
   }
 
@@ -304,15 +336,6 @@ export async function enforceSharedRateLimit(
     return enforceLocalFallback(bucket, key, limit, windowMs, now);
   }
 
-  const externalStoreConfigured = hasExternalRateLimitStore();
-  const externalStoreConfigurationPresent = Boolean(
-    process.env.UPSTASH_REDIS_REST_URL?.trim() ||
-    process.env.UPSTASH_REDIS_REST_TOKEN?.trim(),
-  );
-  const externalStoreRequired =
-    externalStoreConfigurationPresent ||
-    process.env.RATE_LIMIT_EXTERNAL_FAIL_CLOSED === "1" ||
-    requiresExternalSharedLock();
   if (!externalStoreConfigured && externalStoreRequired) {
     return rateLimitServiceUnavailableResponse();
   }
@@ -349,8 +372,8 @@ export async function enforceSharedRateLimit(
     if (!sharedLimiterMisconfigBuckets.has(warnKey)) {
       sharedLimiterMisconfigBuckets.add(warnKey);
       const details = describeSafeRouteError(error);
-      console.warn(`[rate-limit:${formatRateLimitLogBucket(bucket)}] sqlite fallback: ${details.name}: ${details.message}`);
+      console.warn(`[rate-limit:${formatRateLimitLogBucket(bucket)}] sqlite failure: ${details.name}: ${details.message}`);
     }
-    return enforceLocalFallback(bucket, key, limit, windowMs, now);
+    return rateLimitServiceUnavailableResponse();
   }
 }

@@ -37,6 +37,7 @@ async function runAudit(report, {
   resolveError = null,
   rawOutput = null,
   env = {},
+  knownDevToolchainHighAdvisoryIds,
 } = {}) {
   const logs = [];
   const errors = [];
@@ -94,6 +95,7 @@ async function runAudit(report, {
     log: (value) => logs.push(String(value)),
     errorLog: (value) => errors.push(String(value)),
     now: () => new Date("2026-08-14T10:00:00.000Z"),
+    ...(knownDevToolchainHighAdvisoryIds ? { knownDevToolchainHighAdvisoryIds } : {}),
   });
   const summary = logs.length > 0 && logs.at(-1).startsWith("{")
     ? JSON.parse(logs.at(-1))
@@ -145,9 +147,23 @@ export async function runDependencyAuditBehaviorTests() {
   );
   assert.equal(launcherFailure.invocation, null);
 
-  const eslintHigh = canonicalAuditReport({ eslint: vulnerability("eslint", "high") });
+  const reviewedGhsa = "GHSA-1234-5678-9abc";
+  const eslintHigh = canonicalAuditReport({
+    eslint: vulnerability("eslint", "high", {
+      via: [{ url: `https://github.com/advisories/${reviewedGhsa}` }],
+    }),
+  });
+  // Empty default GHSA allowlist must block unreviewed advisories even on dev-toolchain package names.
+  const defaultBlocksUnreviewedName = await runAudit(eslintHigh, {
+    argv: ["--include-dev", "--allow-known-dev-toolchain-high", "--summary-only"],
+  });
+  assert.equal(defaultBlocksUnreviewedName.result.exitCode, 1);
+  assert.equal(defaultBlocksUnreviewedName.summary.knownDevToolchainHigh, 0);
+  assert.equal(defaultBlocksUnreviewedName.summary.blockingHighCritical, 1);
+
   const allowedDev = await runAudit(eslintHigh, {
     argv: ["--include-dev", "--allow-known-dev-toolchain-high", "--summary-only"],
+    knownDevToolchainHighAdvisoryIds: new Set([reviewedGhsa]),
   });
   assert.equal(allowedDev.result.exitCode, 0);
   assert.equal(allowedDev.summary.scope, "all");
@@ -159,7 +175,10 @@ export async function runDependencyAuditBehaviorTests() {
     ["--include-dev", "--summary-only"],
     ["--allow-known-dev-toolchain-high", "--summary-only"],
   ]) {
-    const rejected = await runAudit(eslintHigh, { argv });
+    const rejected = await runAudit(eslintHigh, {
+      argv,
+      knownDevToolchainHighAdvisoryIds: new Set([reviewedGhsa]),
+    });
     assert.equal(rejected.result.exitCode, 1);
     assert.equal(rejected.summary.status, "fail");
     assert.equal(rejected.summary.knownDevToolchainHigh, 0);
@@ -167,11 +186,21 @@ export async function runDependencyAuditBehaviorTests() {
   }
 
   for (const [name, report] of [
-    ["critical allowlisted name", canonicalAuditReport({ eslint: vulnerability("eslint", "critical") })],
-    ["unrelated high", canonicalAuditReport({ "runtime-package": vulnerability("runtime-package", "high") })],
+    ["critical allowlisted ghsa", canonicalAuditReport({
+      eslint: vulnerability("eslint", "critical", {
+        via: [{ url: `https://github.com/advisories/${reviewedGhsa}` }],
+      }),
+    })],
+    ["unreviewed ghsa on eslint", canonicalAuditReport({
+      eslint: vulnerability("eslint", "high", {
+        via: [{ url: "https://github.com/advisories/GHSA-ffff-eeee-dddd" }],
+      }),
+    })],
+    ["unrelated high without ghsa", canonicalAuditReport({ "runtime-package": vulnerability("runtime-package", "high") })],
   ]) {
     const blocked = await runAudit(report, {
       argv: ["--include-dev", "--allow-known-dev-toolchain-high", "--summary-only"],
+      knownDevToolchainHighAdvisoryIds: new Set([reviewedGhsa]),
     });
     assert.equal(blocked.result.exitCode, 1, name);
     assert.equal(blocked.summary.blockingHighCritical, 1, name);

@@ -11,13 +11,65 @@ import {
 } from "./useMining.shared";
 
 const TAB_ID = getStableTabId();
+const LOCK_CHANNEL_NAME = `lore-tab-lock:${APP_CHAIN_ID}:${CONTRACT_ADDRESS.toLowerCase()}`;
 
-const lockChannel =
-  typeof window !== "undefined" && typeof BroadcastChannel !== "undefined"
-    ? new BroadcastChannel(`lore-tab-lock:${APP_CHAIN_ID}:${CONTRACT_ADDRESS.toLowerCase()}`)
-    : null;
+let lockChannel: BroadcastChannel | null = null;
+let pageHideCleanupBound = false;
 
 const pendingLockPingResolvers = new Map<string, (ownerAlive: boolean) => void>();
+
+function handleLockChannelMessage(event: MessageEvent) {
+  const data = event.data as
+    | { type?: "lock-ping"; from?: string; target?: string; requestId?: string }
+    | { type?: "lock-pong"; from?: string; requestId?: string }
+    | { type?: "lock-released"; from?: string }
+    | null;
+  if (!data?.type) return;
+
+  if (data.type === "lock-ping") {
+    if (!data.requestId || data.from === TAB_ID || data.target !== TAB_ID) return;
+    const lock = readTabLock();
+    if (!lock || lock.id !== TAB_ID || Date.now() - lock.ts >= TAB_LOCK_TTL_MS) return;
+    lockChannel?.postMessage({ type: "lock-pong", from: TAB_ID, requestId: data.requestId });
+    return;
+  }
+
+  if (data.type === "lock-pong") {
+    if (!data.requestId) return;
+    const resolve = pendingLockPingResolvers.get(data.requestId);
+    if (!resolve) return;
+    pendingLockPingResolvers.delete(data.requestId);
+    resolve(true);
+  }
+}
+
+export function closeTabLockChannel() {
+  if (!lockChannel) return;
+  try {
+    lockChannel.onmessage = null;
+    lockChannel.close();
+  } catch {
+    // ignore channel teardown errors
+  }
+  lockChannel = null;
+}
+
+function getLockChannel(): BroadcastChannel | null {
+  if (typeof window === "undefined" || typeof BroadcastChannel === "undefined") return null;
+  if (!lockChannel) {
+    try {
+      lockChannel = new BroadcastChannel(LOCK_CHANNEL_NAME);
+      lockChannel.onmessage = handleLockChannelMessage;
+      if (!pageHideCleanupBound) {
+        pageHideCleanupBound = true;
+        window.addEventListener("pagehide", closeTabLockChannel);
+      }
+    } catch {
+      lockChannel = null;
+    }
+  }
+  return lockChannel;
+}
 
 interface NativeTabLockManager {
   request: (
@@ -44,7 +96,10 @@ export function createNativeTabLockController(
       if (!lockManager) return false;
 
       return new Promise((resolve) => {
-        const { promise: hold, resolve: release } = Promise.withResolvers<void>();
+        let release!: () => void;
+        const hold = new Promise<void>((resolveHold) => {
+          release = resolveHold;
+        });
 
         try {
           void lockManager
@@ -110,7 +165,7 @@ function clearTabLock(lockId?: string | null): boolean {
     if (!current) return true;
     if (lockId && current.id !== lockId) return false;
     window.localStorage.removeItem(TAB_LOCK_KEY);
-    lockChannel?.postMessage({ type: "lock-released", from: TAB_ID });
+    getLockChannel()?.postMessage({ type: "lock-released", from: TAB_ID });
     return true;
   } catch {
     return false;
@@ -125,7 +180,8 @@ export async function recoverOrphanedTabLock(): Promise<boolean> {
     return clearTabLock(lock.id);
   }
 
-  if (!lockChannel) return false;
+  const channel = getLockChannel();
+  if (!channel) return false;
 
   const requestId = createTabId();
   const ownerAlive = await new Promise<boolean>((resolve) => {
@@ -139,7 +195,7 @@ export async function recoverOrphanedTabLock(): Promise<boolean> {
       resolve(alive);
     };
     pendingLockPingResolvers.set(requestId, resolvePing);
-    lockChannel.postMessage({ type: "lock-ping", from: TAB_ID, target: lock.id, requestId });
+    channel.postMessage({ type: "lock-ping", from: TAB_ID, target: lock.id, requestId });
     timeoutId = window.setTimeout(() => {
       const pending = pendingLockPingResolvers.get(requestId);
       if (!pending) return;
@@ -188,31 +244,4 @@ export function releaseTabLock() {
   } catch {
     clearInvalidStoredTabLock();
   }
-}
-
-if (lockChannel) {
-  lockChannel.onmessage = (event) => {
-    const data = event.data as
-      | { type?: "lock-ping"; from?: string; target?: string; requestId?: string }
-      | { type?: "lock-pong"; from?: string; requestId?: string }
-      | { type?: "lock-released"; from?: string }
-      | null;
-    if (!data?.type) return;
-
-    if (data.type === "lock-ping") {
-      if (!data.requestId || data.from === TAB_ID || data.target !== TAB_ID) return;
-      const lock = readTabLock();
-      if (!lock || lock.id !== TAB_ID || Date.now() - lock.ts >= TAB_LOCK_TTL_MS) return;
-      lockChannel.postMessage({ type: "lock-pong", from: TAB_ID, requestId: data.requestId });
-      return;
-    }
-
-    if (data.type === "lock-pong") {
-      if (!data.requestId) return;
-      const resolve = pendingLockPingResolvers.get(data.requestId);
-      if (!resolve) return;
-      pendingLockPingResolvers.delete(data.requestId);
-      resolve(true);
-    }
-  };
 }

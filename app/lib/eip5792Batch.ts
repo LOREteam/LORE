@@ -7,6 +7,8 @@ interface Eip1193LikeProvider {
   request: (args: { method: string; params?: unknown[] }) => Promise<unknown>;
 }
 
+const TX_HASH_RE = /^0x[0-9a-fA-F]{64}$/;
+
 export interface AtomicBatchCall {
   to: Address;
   data: Hex;
@@ -15,7 +17,16 @@ export interface AtomicBatchCall {
 
 export type AtomicBatchResult =
   | { supported: false }
-  | { supported: true; hash: Hex | null; batchId: string };
+  | { supported: true; hash: Hex | null; batchId: string; status: "confirmed" | "pending" };
+
+function isSuccessfulReceiptStatus(status: unknown): boolean {
+  if (status === 1 || status === 1n || status === true) return true;
+  if (typeof status === "string") {
+    const normalized = status.trim().toLowerCase();
+    return normalized === "0x1" || normalized === "0x01" || normalized === "1" || normalized === "success";
+  }
+  return false;
+}
 
 function supportsAtomicCapability(capabilities: unknown, chainIdHex: string): boolean {
   if (!capabilities || typeof capabilities !== "object") return false;
@@ -161,15 +172,26 @@ export async function trySendEip5792AtomicBatch({
         throw new Error("Batched wallet transaction failed or was reverted.");
       }
       if (isConfirmed) {
-        const lastReceipt = statusRaw?.receipts?.[statusRaw.receipts.length - 1];
+        const receipts = Array.isArray(statusRaw?.receipts) ? statusRaw.receipts : [];
+        if (receipts.length === 0) {
+          throw new Error("Batched wallet transaction confirmed without receipts.");
+        }
+        const anyReceiptFailed = receipts.some((receipt) => !isSuccessfulReceiptStatus(receipt?.status));
+        if (anyReceiptFailed) {
+          throw new Error("Batched wallet transaction failed or was reverted.");
+        }
+        const lastReceipt = receipts[receipts.length - 1];
         const txHash =
-          typeof lastReceipt?.transactionHash === "string" && lastReceipt.transactionHash.startsWith("0x")
+          typeof lastReceipt?.transactionHash === "string" && TX_HASH_RE.test(lastReceipt.transactionHash)
             ? (lastReceipt.transactionHash as Hex)
             : null;
-        return { supported: true, hash: txHash, batchId };
+        if (!txHash) {
+          throw new Error("Batched wallet transaction confirmed without a valid transaction hash.");
+        }
+        return { supported: true, hash: txHash, batchId, status: "confirmed" };
       }
     } catch (error) {
-      if (error instanceof Error && error.message.includes("Batched wallet transaction failed")) {
+      if (error instanceof Error && error.message.startsWith("Batched wallet transaction")) {
         throw error;
       }
       // Transient polling error; retry until deadline.
@@ -177,5 +199,5 @@ export async function trySendEip5792AtomicBatch({
     await new Promise((resolve) => setTimeout(resolve, 1_000));
   }
 
-  return { supported: true, hash: null, batchId };
+  return { supported: true, hash: null, batchId, status: "pending" };
 }

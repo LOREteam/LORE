@@ -91,8 +91,12 @@ type DataSyncHealth = {
   };
   indexer?: {
     run?: {
+      startedAt?: number;
+      completedAt?: number;
       totalLogs?: number;
       runCompletedAgeMs?: number | null;
+      runHeartbeatAgeMs?: number | null;
+      active?: boolean;
       stale?: boolean;
     };
     repair?: {
@@ -295,10 +299,10 @@ function statusToneClass(status?: string | null) {
   return "border-white/10 bg-white/4 text-slate-300";
 }
 
-function staleToneClass(stale?: boolean) {
-  return stale
-    ? "border-red-500/30 bg-red-500/10 text-red-200"
-    : "border-emerald-500/30 bg-emerald-500/10 text-emerald-200";
+function staleToneClass(stale?: boolean | null) {
+  if (stale === true) return "border-red-500/30 bg-red-500/10 text-red-200";
+  if (stale === false) return "border-emerald-500/30 bg-emerald-500/10 text-emerald-200";
+  return "border-white/10 bg-white/4 text-slate-300";
 }
 
 function modeToneClass(value?: string | null) {
@@ -699,7 +703,17 @@ export default function AdminOpsClient() {
     const effectiveLagBlocks = lagToFinalityTargetBlocks ?? lagBlocks;
     const effectiveLagLabel = lagToFinalityTargetBlocks != null ? "finality-target lag" : "head lag";
     const lagWarnBlocks = dataSyncHealth?.env?.lagWarnBlocks ?? 200;
-    const freshRun = dataSyncHealth?.indexer?.run?.stale === false;
+    const indexerRun = dataSyncHealth?.indexer?.run;
+    const hasIndexerRunHeartbeat = Boolean(
+      indexerRun && (
+        indexerRun.active ||
+        indexerRun.runCompletedAgeMs != null ||
+        indexerRun.runHeartbeatAgeMs != null ||
+        indexerRun.completedAt != null ||
+        indexerRun.startedAt != null
+      ),
+    );
+    const freshRun = Boolean(hasIndexerRunHeartbeat && indexerRun?.stale === false);
     const missingLatestTailOnly =
       missingCount > 0 &&
       missingLatestCount === missingCount;
@@ -1339,9 +1353,39 @@ export default function AdminOpsClient() {
           </div>
           <div className="space-y-2 rounded border border-white/10 bg-white/2 p-4">
             <div className="text-xs uppercase tracking-wider text-gray-400">Indexer Run</div>
-            <div className={`inline-flex items-center rounded-full border px-3 py-1 text-[11px] font-semibold uppercase tracking-[0.18em] ${staleToneClass(dataSyncHealth?.indexer?.run?.stale)}`}>
-              {dataSyncHealth?.indexer?.run?.stale ? "stale" : "fresh"}
-            </div>
+            {(() => {
+              const run = dataSyncHealth?.indexer?.run;
+              const hasRunEvidence = Boolean(
+                run && (
+                  run.active ||
+                  run.runCompletedAgeMs != null ||
+                  run.runHeartbeatAgeMs != null ||
+                  run.completedAt != null ||
+                  run.startedAt != null
+                ),
+              );
+              const badgeLabel = run?.stale === true
+                ? "stale"
+                : run?.active === true
+                  ? "active"
+                  : hasRunEvidence && run?.stale === false
+                    ? "fresh"
+                    : loading && !dataSyncHealth
+                      ? "loading"
+                      : dataSyncHealth
+                        ? "no run"
+                        : "unknown";
+              const badgeStale = run?.stale === true
+                ? true
+                : (run?.active === true || (hasRunEvidence && run?.stale === false))
+                  ? false
+                  : null;
+              return (
+                <div className={`inline-flex items-center rounded-full border px-3 py-1 text-[11px] font-semibold uppercase tracking-[0.18em] ${staleToneClass(badgeStale)}`}>
+                  {badgeLabel}
+                </div>
+              );
+            })()}
             <div className="text-sm text-gray-400">
               Age: <b className="text-slate-200">{fmtAge(dataSyncHealth?.indexer?.run?.runCompletedAgeMs)}</b>
             </div>

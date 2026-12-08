@@ -144,8 +144,8 @@ export async function runCheckLocalPolicyTests() {
 
   const behaviorRoot = mkdtempSync(join(tmpdir(), "lore-check-local-policy-"));
   try {
-    const protectedDb = join(behaviorRoot, "lore-v10.sqlite");
-    const protectedWal = join(behaviorRoot, "lore-v10.sqlite-wal");
+    const protectedDb = join(behaviorRoot, "lore.sqlite");
+    const protectedWal = join(behaviorRoot, "lore.sqlite-wal");
     writeFileSync(protectedDb, "canonical-db");
     const before = snapshotCheckLocalDatabaseFiles([protectedDb, protectedWal]);
     assert.equal(before[0].exists, true);
@@ -161,7 +161,7 @@ export async function runCheckLocalPolicyTests() {
     assert.deepEqual(checkLocalProtectedDatabaseIssues(
       before,
       snapshotCheckLocalDatabaseFiles([protectedDb, protectedWal]),
-    ), ["protected database changed: lore-v10.sqlite"]);
+    ), ["protected database changed: lore.sqlite"]);
     writeFileSync(protectedDb, "canonical-db");
 
     let spawnCount = 0;
@@ -208,7 +208,7 @@ export async function runCheckLocalPolicyTests() {
       snapshotFiles: () => [{ ...before[0], size: "999" }, before[1]],
     });
     assert.equal(removedPath, tempDir);
-    assert.match(dbFailure?.message ?? "", /protected database changed: lore-v10\.sqlite/);
+    assert.match(dbFailure?.message ?? "", /protected database changed: lore\.sqlite/);
     assert.equal(statSync(protectedDb).isFile(), true);
     assert.equal(readFileSync(protectedDb, "utf8"), "canonical-db");
   } finally {

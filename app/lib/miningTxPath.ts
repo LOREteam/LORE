@@ -110,6 +110,7 @@ export interface PendingMiningApprovalState {
   spender: `0x${string}`;
   actor: `0x${string}`;
   nonce: number;
+  approvedAmount?: string;
   hash?: `0x${string}`;
   ts: number;
 }
@@ -124,7 +125,7 @@ const PENDING_TX_NOT_FOUND_GRACE_MS = 15 * 60_000;
 const HEX_32_RE = /^0x[0-9a-fA-F]{64}$/;
 const CALLDATA_RE = /^0x(?:[0-9a-fA-F]{2})+$/;
 const UINT_RE = /^(?:0|[1-9][0-9]*)$/;
-const SUPPORTED_MINING_TRANSACTION_TYPES = new Set(["legacy", "eip2930", "eip1559"]);
+export const SUPPORTED_MINING_TRANSACTION_TYPES = new Set(["legacy", "eip2930", "eip1559"]);
 const ACTIVE_PENDING_BY_KEY = new Map<string, PendingMiningTxState>();
 const ACTIVE_KEY_BY_ACTOR = new Map<string, string>();
 const ACTOR_LOCK_RELEASES = new Map<string, () => void>();
@@ -368,12 +369,26 @@ export function sanitizePendingMiningApprovalState(
   }
   const rawHash = raw.hash;
   if (rawHash !== undefined && (typeof rawHash !== "string" || !HEX_32_RE.test(rawHash))) return null;
+  const rawApprovedAmount = raw.approvedAmount;
+  let approvedAmount: string | undefined;
+  if (rawApprovedAmount !== undefined && rawApprovedAmount !== null) {
+    if (
+      typeof rawApprovedAmount !== "string" ||
+      !UINT_RE.test(rawApprovedAmount) ||
+      BigInt(rawApprovedAmount) <= 0n ||
+      BigInt(rawApprovedAmount) > maxUint256
+    ) {
+      return null;
+    }
+    approvedAmount = rawApprovedAmount;
+  }
   return {
     chainId,
     token,
     spender,
     actor,
     nonce,
+    ...(approvedAmount !== undefined ? { approvedAmount } : {}),
     ...(typeof rawHash === "string" ? { hash: rawHash.toLowerCase() as `0x${string}` } : {}),
     ts,
   };
@@ -896,7 +911,14 @@ export function attachPendingMiningTxHash(state: PendingMiningTxState, hash: `0x
     ? hash.toLowerCase() as `0x${string}`
     : null;
   if (!normalizedHash) return false;
-  return writePendingMiningTxState({ ...state, hash: normalizedHash });
+  const persisted = writePendingMiningTxState({ ...state, hash: normalizedHash });
+  if (persisted) {
+    // Release the cross-tab EOA nonce lock once the submitted hash is durably persisted
+    // so Settings nonce cancellation / repair (`cancelPendingTransaction`) is never deadlocked
+    // while `ACTIVE_PENDING_BY_KEY` + durable localStorage continue blocking duplicate mining bets.
+    releasePendingActorLock(pendingTxActorKey(state.chainId, state.actor));
+  }
+  return persisted;
 }
 
 function hasCompletePendingIntent(state: PendingMiningTxState): state is PendingMiningTxState & {
@@ -1049,10 +1071,11 @@ function approvalTransactionFingerprint(
   receipt?: PendingMiningReceipt,
 ) {
   if (!state.hash) return null;
+  const expectedAmount = state.approvedAmount ? BigInt(state.approvedAmount) : maxUint256;
   const expectedCalldata = encodeFunctionData({
     abi: TOKEN_ABI,
     functionName: "approve",
-    args: [state.spender, maxUint256],
+    args: [state.spender, expectedAmount],
   }).toLowerCase();
   try {
     if (
@@ -1236,6 +1259,34 @@ export async function waitForPendingMiningReceiptAgreement(
   return "confirmed";
 }
 
+async function isResolvedEmptyEpoch(
+  client: PendingMiningTxClient,
+  contract: `0x${string}`,
+  epoch: bigint,
+): Promise<boolean> {
+  if (!client.readContract) return false;
+  try {
+    const raw = await client.readContract({
+      address: contract,
+      abi: GAME_ABI,
+      functionName: "epochs",
+      args: [epoch],
+    });
+    if (!Array.isArray(raw) || raw.length !== 12) return false;
+    const totalPool = raw[0];
+    const winningTile = raw[5];
+    const resolved = raw[7];
+    return (
+      typeof totalPool === "bigint" &&
+      totalPool === 0n &&
+      Number(winningTile) === 0 &&
+      resolved === true
+    );
+  } catch {
+    return false;
+  }
+}
+
 export async function recoverPendingMiningTx(
   clients: PendingMiningTxClients,
   state: PendingMiningTxState,
@@ -1303,7 +1354,32 @@ export async function recoverPendingMiningTx(
       const index = tile - 1;
       return BigInt(bets[0][index]) >= BigInt(state.baselineBets[index]) + BigInt(state.amountRawPerTile);
     });
-    return deltaMatches ? "confirmed" : "manual-reconciliation-required";
+    if (deltaMatches) return "confirmed";
+
+    // Handle V11 empty-epoch rollover: submitting `expectedEpoch = N` right as empty epoch N
+    // expires closes N empty (`totalPool == 0, winningTile == 0, resolved == true`) and lands
+    // the bet in `N + 1`. Confirm only when both RPC origins agree on both facts.
+    const expectedEpochBigInt = BigInt(state.expectedEpoch);
+    const expectedEpochHasZeroBets = bets[0].every((amount) => BigInt(amount) === 0n);
+    if (expectedEpochHasZeroBets) {
+      const [emptyFlags, nextBets] = await Promise.all([
+        Promise.all(clients.map((client) => isResolvedEmptyEpoch(client, state.contract, expectedEpochBigInt))),
+        Promise.all(clients.map((client) => readBetObservation(client, {
+          contract: state.contract,
+          actor: state.actor,
+          expectedEpoch: expectedEpochBigInt + 1n,
+        }))),
+      ]);
+      if (
+        emptyFlags[0] &&
+        emptyFlags[1] &&
+        observationsAgree(nextBets[0], nextBets[1]) &&
+        state.tileIds.every((tile) => BigInt(nextBets[0][tile - 1]) >= BigInt(state.amountRawPerTile))
+      ) {
+        return "confirmed";
+      }
+    }
+    return "manual-reconciliation-required";
   } catch {
     return "pending";
   }

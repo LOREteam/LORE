@@ -8,6 +8,7 @@ import { getConfiguredReadOnlyMode } from "../../config/publicConfig";
 import { APP_CHAIN_ID, APP_CHAIN_NAME, CONTRACT_ADDRESS, GAME_ABI, TX_RECEIPT_TIMEOUT_MS } from "../lib/constants";
 import { acquireEoaNonceLockLease } from "../lib/eoaNonceLock";
 import { buildLineaOreClientRuntimeViewProps } from "../lib/buildLineaOreClientRuntimeViewProps";
+import { createLineaOreClientSectionStabilizers } from "../lib/lineaOreClientSectionBuilders";
 import { isUserRejection } from "../lib/utils";
 import { type LiveStateApiResponse } from "./useGameLiveStateSnapshot";
 import { DEMO_ROUND_DURATION_SEC, useDemoHubSimulation } from "./useDemoMode";
@@ -49,7 +50,7 @@ export function useLineaOreClientRuntime({
     initialLiveState,
     initialTab,
   });
-  const { uiHydrated, motion, sound, wallet, shell, gameData, chart, normalizedEmbeddedAddress, publicClient } =
+  const { uiHydrated, motion, sound, wallet, shell, gameData, normalizedEmbeddedAddress, publicClient } =
     baseState;
   const demoSimulation = useDemoHubSimulation();
   const isDemoActive = demoSimulation.demoState.enabled;
@@ -142,20 +143,14 @@ export function useLineaOreClientRuntime({
 
 
   const refetchGameTokenBalance = gameData.refetchTokenBalance;
+  const hubScanRewardsRef = useRef<(() => Promise<void>) | null>(null);
   const handleAncillaryRewardClaimed = useCallback(() => {
     void refetchGameTokenBalance();
+    void hubScanRewardsRef.current?.();
   }, [refetchGameTokenBalance]);
 
   const ancillaryState = usePageAncillaryData({
-    activeTab: shell.activeTab,
-    isPageVisible: shell.isPageVisible,
-    embeddedWalletAddress: wallet.embeddedWalletAddress,
-    externalWalletAddress: wallet.externalWalletAddress,
     initialRecentWins,
-    notify: shell.notify,
-    sendTransactionSilent: wallet.sendTransactionSilent,
-    writeContractAsync: forwardWriteContractAsync,
-    onRewardClaimed: handleAncillaryRewardClaimed,
   });
 
   const walletRuntime = useLineaOreWalletRuntime({
@@ -173,12 +168,11 @@ export function useLineaOreClientRuntime({
     sendTransactionSilent: wallet.sendTransactionSilent,
     sendTransactionFromExternal: wallet.sendTransactionFromExternal,
     publicClient,
-    walletTransfers: ancillaryState.walletTransfers,
-    fetchWalletTransfers: ancillaryState.fetchWalletTransfers,
     notify: shell.notify,
     openWalletSettings: shell.openWalletSettings,
     minEthForGas: MIN_ETH_FOR_GAS,
     minEthWithdrawReserveWei: MIN_ETH_WITHDRAW_RESERVE_WEI,
+    onRewardClaimed: handleAncillaryRewardClaimed,
   });
 
   const isTimeLeftZero = gameData.timeLeft <= 0;
@@ -248,7 +242,10 @@ export function useLineaOreClientRuntime({
     openWalletSettings: shell.openWalletSettings,
     minEthForGas: MIN_ETH_FOR_GAS,
     readOnlyReason,
+    wrongNetwork,
+    getExternalWalletProvider: wallet.getExternalWalletProvider,
   });
+  hubScanRewardsRef.current = hubRuntime.scanRewards;
 
 
   const seasonClaimInFlightRef = useRef(false);
@@ -347,6 +344,11 @@ export function useLineaOreClientRuntime({
     ],
   );
 
+  const sectionStabilizersRef = useRef<ReturnType<typeof createLineaOreClientSectionStabilizers> | null>(null);
+  if (!sectionStabilizersRef.current) {
+    sectionStabilizersRef.current = createLineaOreClientSectionStabilizers();
+  }
+
   const viewProps = useMemo(
     () =>
       buildLineaOreClientRuntimeViewProps({
@@ -379,6 +381,7 @@ export function useLineaOreClientRuntime({
               durationSec: DEMO_ROUND_DURATION_SEC,
             }
           : null,
+        sectionStabilizers: sectionStabilizersRef.current!,
       }),
     [
       alreadyBetInCurrentRound,
@@ -413,11 +416,10 @@ export function useLineaOreClientRuntime({
       activeTab: shell.activeTab,
       handleTabChange: shell.handleTabChange,
       realTotalStaked: isDemoActive ? demoSimulation.totalPool : gameData.realTotalStaked,
-      linePath: isDemoActive ? "" : chart.linePath,
+      linePath: "",
       ...viewProps,
     }),
     [
-      chart.linePath,
       demoSimulation.totalPool,
       gameData.realTotalStaked,
       isDemoActive,

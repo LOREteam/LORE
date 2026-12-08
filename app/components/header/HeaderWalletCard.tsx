@@ -405,15 +405,15 @@ export const HeaderWalletCard = React.memo(function HeaderWalletCard({
         fit="fill"
         className="drop-shadow-[0_8px_14px_rgba(0,0,0,0.72)]"
       />
-      <div className="relative z-10 flex flex-1 flex-col justify-between gap-1.5 px-[1.125rem] pt-[1.05rem] pb-3 min-[900px]:px-[1.375rem] min-[900px]:pt-[1.125rem] min-[900px]:pb-2.5">
+      <div className="relative z-10 flex flex-1 flex-col justify-between gap-1 sm:gap-1.5 px-3 py-2 sm:px-[1.125rem] sm:pt-[1.05rem] sm:pb-3 min-[900px]:px-[1.375rem] min-[900px]:pt-[1.125rem] min-[900px]:pb-2.5">
         {!authenticated ? (
-          <div className="flex h-full flex-col justify-between gap-1.5">
+          <div className="flex h-full flex-col justify-between gap-1 sm:gap-1.5">
             <span id="header-privy-login-status" className="sr-only" role="status" aria-live="polite" aria-atomic="true">
               {loginState.statusAnnouncement}
             </span>
 
             {/* Guest Top Strip */}
-            <div className="flex w-full items-center justify-between gap-2 border-b border-[#454a54]/45 px-0.5 pb-1">
+            <div className="hidden sm:flex w-full items-center justify-between gap-2 border-b border-[#454a54]/45 px-0.5 pb-1">
               <span className="inline-flex min-w-0 items-center gap-1.5">
                 <span
                   aria-hidden="true"
@@ -433,8 +433,8 @@ export const HeaderWalletCard = React.memo(function HeaderWalletCard({
             </div>
 
             {/* Guest Concise Vault Status + Tactile Stone Login CTA */}
-            <div className="flex flex-col items-center justify-center gap-1.5">
-              <p className="w-full min-w-0 truncate text-center text-xs font-medium leading-tight text-[#dfd4c3]">
+            <div className="flex flex-col items-center justify-center gap-1 sm:gap-1.5">
+              <p className="hidden sm:block w-full min-w-0 truncate text-center text-xs font-medium leading-tight text-[#dfd4c3]">
                 1,000 virtual LINEA in Demo or connect wallet
               </p>
               <UiButton
@@ -498,7 +498,7 @@ export const HeaderWalletCard = React.memo(function HeaderWalletCard({
             />
           </div>
         ) : embeddedWalletAddress ? (
-          <div className="flex flex-1 flex-col justify-between gap-1.5">
+          <div className="flex flex-1 flex-col justify-between gap-1 sm:gap-1.5">
             {/* Authenticated Top Strip: Identity + Gas Readiness */}
             <div className="flex w-full items-center justify-between gap-1.5 border-b border-[#454a54]/45 px-0.5 pb-1">
               <div className="flex min-w-0 items-center gap-1">

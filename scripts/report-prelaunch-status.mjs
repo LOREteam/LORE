@@ -7,6 +7,8 @@ import {
   trustedNpmEnvironment,
 } from "./trusted-npm-cli.mjs";
 
+process.env.NoDefaultCurrentDirectoryInExePath = "1";
+
 const rawRequireP1PerformanceRc = process.env.REQUIRE_P1_PERFORMANCE_RC ?? "";
 if (!["", "0", "1"].includes(rawRequireP1PerformanceRc)) {
   console.error(JSON.stringify({ status: "fail", issue: "invalid-require-p1-performance-rc" }));
@@ -43,7 +45,6 @@ const checks = [
   { label: "full dependency/toolchain audit", script: "proof:deps:all:summary", requiredLocal: true },
   { label: "wallet dependencies", script: "proof:wallet-deps:summary", requiredLocal: true },
   { label: "workspace cleanup dry-run", script: "cleanup:workspace:dry-run:summary", requiredLocal: true },
-  { label: "workspace cleanup loop", script: "cleanup:workspace:loop:status", requiredLocal: true },
   { label: "launch docs", script: "proof:launch-docs:summary", requiredLocal: true },
   { label: "proof templates", script: "proof:templates:summary", requiredLocal: true },
   { label: "proof drafts", script: "proof:drafts:summary", requiredLocal: true },
@@ -271,18 +272,25 @@ function runScript(script, args = []) {
     ...(args.length > 0 ? ["--", ...args] : []),
   ], npmLauncher);
   const startedAt = Date.now();
+  const hasExplicitPrelaunchTimeout = Boolean(process.env.PRELAUNCH_CHECK_TIMEOUT_MS?.trim());
+  const logicInnerTimeoutMs = hasExplicitPrelaunchTimeout
+    ? Math.max(180_000, checkTimeoutMs)
+    : Math.max(480_000, checkTimeoutMs);
+  const outerTimeoutMs = script === "test:logic:summary"
+    ? (hasExplicitPrelaunchTimeout ? checkTimeoutMs : logicInnerTimeoutMs + 30_000)
+    : checkTimeoutMs;
   const scriptEnv = script === "test:logic:summary"
     ? {
       ...quietNpmEnv,
-      BUSINESS_LOGIC_SUMMARY_TIMEOUT_MS: String(Math.max(180_000, checkTimeoutMs)),
+      BUSINESS_LOGIC_SUMMARY_TIMEOUT_MS: String(logicInnerTimeoutMs),
     }
     : quietNpmEnv;
   const result = spawnSync(command.command, command.args, {
     cwd: npmLauncher.repoRoot,
     env: scriptEnv,
     encoding: "utf8",
-    maxBuffer: 1024 * 1024,
-    timeout: checkTimeoutMs,
+    maxBuffer: 2 * 1024 * 1024,
+    timeout: outerTimeoutMs,
   });
   return { ...result, elapsedMs: Date.now() - startedAt };
 }
@@ -318,7 +326,21 @@ function stripAnsi(value) {
 
 function clamp(value, max = 220) {
   const text = String(value ?? "").replace(/\s+/g, " ").trim();
-  return text.length > max ? `${text.slice(0, max - 3)}...` : text;
+  if (text.length <= max) return text;
+  const diagnosticMatches = [
+    ...text.matchAll(/,\s*((?:issue|failureDetail|childExitCode|error|failedIds)=[^,;]+)/g),
+  ].map((match) => match[1].trim());
+  if (diagnosticMatches.length > 0) {
+    const tail = `, ${diagnosticMatches.join(", ")}`;
+    if (tail.length < max - 16) {
+      const headBudget = max - tail.length - 3;
+      const head = text.slice(0, headBudget);
+      if (!diagnosticMatches.every((token) => head.includes(token))) {
+        return `${head}...${tail}`;
+      }
+    }
+  }
+  return `${text.slice(0, max - 3)}...`;
 }
 
 function formatRoleCounts(value) {
@@ -630,7 +652,14 @@ function summarizeJson(text) {
       return `status=pass, alerts=${nonNegativeIntegerField(parsed.alerts)}, recoveries=${nonNegativeIntegerField(parsed.recoveries)}, duplicateAfterRestart=${nonNegativeIntegerField(parsed.duplicateAlertsAfterRestart)}, stateCleared=${parsed.stateCleared === true}`;
     }
     if (parsed && typeof parsed === "object" && "businessLogic" in parsed && "assertionFailures" in parsed) {
-      return `status=${formatStatus(parsed.status)}, businessLogic=${parsed.businessLogic === true}, localProof=${parsed.localProof === true}, apiBoundaryProof=${parsed.apiBoundaryProof === true}, walletTxStateMachineProof=${parsed.walletTxStateMachineProof === true}, walletClaimStateMachineProof=${parsed.walletClaimStateMachineProof === true}, authBoundaryProof=${parsed.authBoundaryProof === true}, replicaRateLimitBoundaryProof=${parsed.replicaRateLimitBoundaryProof === true}, browserBaselineCompactPerformance=${parsed.browserBaselineCompactPerformance === true}, jsonNoStoreRoutes=${parsed.jsonNoStoreRoutes === true}, sessionVaryCookie=${parsed.sessionVaryCookie === true}, boundedJsonRoutes=${parsed.boundedJsonRoutes === true}, rateLimitNoStore=${parsed.rateLimitNoStore === true}, routeErrorRedaction=${parsed.routeErrorRedaction === true}, depositsRecoveryGlobalBound=${parsed.depositsRecoveryGlobalBound === true}, miningPendingRecoveryScoped=${parsed.miningPendingRecoveryScoped === true}, miningReceiptRevertExplicit=${parsed.miningReceiptRevertExplicit === true}, walletHashlessNonceRecovery=${parsed.walletHashlessNonceRecovery === true}, manualMinePendingAmbiguousSafe=${parsed.manualMinePendingAmbiguousSafe === true}, approvalDuplicateSendSafe=${parsed.approvalDuplicateSendSafe === true}, autoMinerNonceRecoverySafe=${parsed.autoMinerNonceRecoverySafe === true}, autoMinerRpcReconnectSafe=${parsed.autoMinerRpcReconnectSafe === true}, rewardClaimStateSafe=${parsed.rewardClaimStateSafe === true}, resolverClaimStateSafe=${parsed.resolverClaimStateSafe === true}, authTrustedOriginFailClosed=${parsed.authTrustedOriginFailClosed === true}, authReplayNonceBoundary=${parsed.authReplayNonceBoundary === true}, authCanonicalNonceBoundary=${parsed.authCanonicalNonceBoundary === true}, authSessionCookieBoundary=${parsed.authSessionCookieBoundary === true}, sharedRateLimitRetryAfterBound=${parsed.sharedRateLimitRetryAfterBound === true}, externalRateLimitPublicEndpoint=${parsed.externalRateLimitPublicEndpoint === true}, externalRateLimitResponseBound=${parsed.externalRateLimitResponseBound === true}, externalSharedLockCanonical=${parsed.externalSharedLockCanonical === true}, replicaRateLimitStrictConfig=${parsed.replicaRateLimitStrictConfig === true}, warnings=${nonNegativeIntegerField(parsed.expectedWarnings)}, assertionFailures=${nonNegativeIntegerField(parsed.assertionFailures)}`;
+      const issuePart = typeof parsed.issue === "string" && parsed.issue ? `, issue=${formatInfoToken(parsed.issue)}` : "";
+      const childExitPart = Number.isSafeInteger(parsed.childExitCode) && parsed.childExitCode !== 0
+        ? `, childExitCode=${parsed.childExitCode}`
+        : "";
+      const detailPart = typeof parsed.failureDetail === "string" && parsed.failureDetail
+        ? `, failureDetail=${formatLineToken(parsed.failureDetail, 96)}`
+        : "";
+      return `status=${formatStatus(parsed.status)}${issuePart}${childExitPart}${detailPart}, businessLogic=${parsed.businessLogic === true}, localProof=${parsed.localProof === true}, apiBoundaryProof=${parsed.apiBoundaryProof === true}, walletTxStateMachineProof=${parsed.walletTxStateMachineProof === true}, walletClaimStateMachineProof=${parsed.walletClaimStateMachineProof === true}, authBoundaryProof=${parsed.authBoundaryProof === true}, replicaRateLimitBoundaryProof=${parsed.replicaRateLimitBoundaryProof === true}, browserBaselineCompactPerformance=${parsed.browserBaselineCompactPerformance === true}, jsonNoStoreRoutes=${parsed.jsonNoStoreRoutes === true}, sessionVaryCookie=${parsed.sessionVaryCookie === true}, boundedJsonRoutes=${parsed.boundedJsonRoutes === true}, rateLimitNoStore=${parsed.rateLimitNoStore === true}, routeErrorRedaction=${parsed.routeErrorRedaction === true}, depositsRecoveryGlobalBound=${parsed.depositsRecoveryGlobalBound === true}, miningPendingRecoveryScoped=${parsed.miningPendingRecoveryScoped === true}, miningReceiptRevertExplicit=${parsed.miningReceiptRevertExplicit === true}, walletHashlessNonceRecovery=${parsed.walletHashlessNonceRecovery === true}, manualMinePendingAmbiguousSafe=${parsed.manualMinePendingAmbiguousSafe === true}, approvalDuplicateSendSafe=${parsed.approvalDuplicateSendSafe === true}, autoMinerNonceRecoverySafe=${parsed.autoMinerNonceRecoverySafe === true}, autoMinerRpcReconnectSafe=${parsed.autoMinerRpcReconnectSafe === true}, rewardClaimStateSafe=${parsed.rewardClaimStateSafe === true}, resolverClaimStateSafe=${parsed.resolverClaimStateSafe === true}, authTrustedOriginFailClosed=${parsed.authTrustedOriginFailClosed === true}, authReplayNonceBoundary=${parsed.authReplayNonceBoundary === true}, authCanonicalNonceBoundary=${parsed.authCanonicalNonceBoundary === true}, authSessionCookieBoundary=${parsed.authSessionCookieBoundary === true}, sharedRateLimitRetryAfterBound=${parsed.sharedRateLimitRetryAfterBound === true}, externalRateLimitPublicEndpoint=${parsed.externalRateLimitPublicEndpoint === true}, externalRateLimitResponseBound=${parsed.externalRateLimitResponseBound === true}, externalSharedLockCanonical=${parsed.externalSharedLockCanonical === true}, replicaRateLimitStrictConfig=${parsed.replicaRateLimitStrictConfig === true}, warnings=${nonNegativeIntegerField(parsed.expectedWarnings)}, assertionFailures=${nonNegativeIntegerField(parsed.assertionFailures)}`;
     }
     if (parsed && typeof parsed === "object" && "checks" in parsed && "failedIds" in parsed) {
       const appResolveEpochFiles = "appResolveEpochFiles" in parsed
@@ -920,6 +949,10 @@ function runBehaviorSelfTest() {
       expectedIncludes: ["status=pass", "businessLogic=true", "walletTxStateMachineProof=true", "replicaRateLimitStrictConfig=true", "warnings=2", "assertionFailures=0"],
     },
     {
+      input: JSON.stringify({ status: "fail", businessLogic: false, localProof: false, childExitCode: 1, assertionFailures: 1, issue: "local-proof-summary-missing", failureDetail: "AssertionError: expected null at test-wallet.mjs:42" }),
+      expectedIncludes: ["status=fail", "issue=local-proof-summary-missing", "childExitCode=1", "failureDetail=assertionerror-expected-null-at-test-wallet-mjs-42"],
+    },
+    {
       input: JSON.stringify({ status: "pass", compiled: true, proxy: true, warnings: 11, warningKinds: ["sqlite-experimental", "../../secret"], warningKindCounts: { "sqlite-experimental": 11, "../secret": 9 }, classifiedWarnings: 11, unclassifiedWarnings: 0, notices: 0, noticeKinds: [], errors: 0 }),
       expected: "status=pass, compiled=true, proxy=true, warnings=11, warningKinds=sqlite-experimental, warningKindCounts=sqlite-experimental:11, classifiedWarnings=11, unclassifiedWarnings=0, notices=0, noticeKinds=none, errors=0",
     },
@@ -1038,10 +1071,12 @@ function runBehaviorSelfTest() {
     execution.toolFailures.length === 0 &&
     execution.timings.map((item) => item.elapsedMs).join(",") === "3,2,1";
 
+  const clampPreservesTail = clamp(`status=fail, ${"flag=false, ".repeat(25)}issue=suite-failed, failureDetail=assertion-failed`).includes("issue=suite-failed, failureDetail=assertion-failed");
   const checks = [
     [`summaries-${summaryResults.map((passed, index) => passed ? "" : index + 1).filter(Boolean).join("-") || "all"}`, summariesPass],
     ["redaction", redactionPass],
     ["execution", executionPass],
+    ["clamp-diagnostics", clampPreservesTail],
     ["local-classification", classifyFailedCheck({ status: 1 }, true, "local")?.disposition === "required-local-failure"],
     ["external-classification", classifyFailedCheck({ status: 1 }, false, "external")?.disposition === "launch-blocking"],
     ["external-evidence", !isExternalEvidenceIssue(true, "status=fail, issue=missing") && isExternalEvidenceIssue(false, "status=fail, issue=missing")],

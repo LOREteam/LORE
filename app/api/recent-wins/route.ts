@@ -18,7 +18,6 @@ import {
   buildRecentWinsPayload,
   getRecentWinsDataWatermark,
   loadRecentWinsSnapshot,
-  saveRecentWinsSnapshot,
   type RecentWinsPayload,
 } from "./data";
 
@@ -43,7 +42,6 @@ function commitRecentWinsCache(
   ttlMs: number,
   seq: number,
   watermark: string | null,
-  durableSnapshotEligible: boolean,
 ) {
   if (seq < recentWinsAppliedSeq) {
     return recentWinsCache?.payload ?? payload;
@@ -54,9 +52,6 @@ function commitRecentWinsCache(
     payload,
     expiresAt: computeReadModelExpiresAt(ttlMs),
   };
-  if (durableSnapshotEligible && !hasPendingRecentWinsRecovery(payload)) {
-    saveRecentWinsSnapshot(payload, watermark);
-  }
   return payload;
 }
 
@@ -87,13 +82,12 @@ function startRecentWinsRefresh(watermark: string | null) {
   markRouteBackgroundRefresh(ROUTE_METRIC_KEY);
   const seq = ++recentWinsBuildSeq;
   recentWinsRefreshPromise = buildRecentWinsPayload({ allowSlowRecovery: true })
-    .then(({ payload, durableSnapshotEligible }) => {
+    .then(({ payload }) => {
       commitRecentWinsCache(
         payload,
         RECENT_WINS_STALE_REFRESH_MS,
         seq,
         watermark,
-        durableSnapshotEligible,
       );
     })
     .catch((error) => {
@@ -117,7 +111,6 @@ function startRecentWinsRequestBuild(watermark: string | null) {
       RECENT_WINS_ROUTE_CACHE_MS,
       seq,
       watermark,
-      result.durableSnapshotEligible,
     );
   })().finally(() => {
     if (recentWinsInflight === task) {

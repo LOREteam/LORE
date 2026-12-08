@@ -12,6 +12,7 @@ import {
 } from "../lib/roundPresentation";
 import type { CurrentRoundEvidence } from "../lib/currentRoundEvidence";
 import { formatTime } from "../lib/utils";
+import { formatCompactTokenDisplay } from "../lib/compactNumber";
 import { usePrivyLoginAccessibility } from "../hooks/usePrivyLoginAccessibility";
 import { WALLET_LOGIN_REQUEST_EVENT } from "../lib/walletLoginRequest";
 import { WinsTicker } from "./WinsTicker";
@@ -263,7 +264,9 @@ export const Header = React.memo(function Header({
       roundNowMs,
     ],
   );
-  const isDemoRoundActive = Boolean(demoRound);
+  const isHubTab = !activeTab || activeTab === "hub";
+  const isNonHubTab = Boolean(activeTab && activeTab !== "hub");
+  const isDemoRoundActive = Boolean(demoRound) && isHubTab;
   const demoDurationSec = Math.max(1, demoRound?.durationSec ?? 15);
   const showNumericTimer = isDemoRoundActive || roundPresentation.timerDisplay === "countdown";
   const epochHeadingLabel = isDemoRoundActive ? "Demo" : roundPresentation.epochHeading;
@@ -344,9 +347,24 @@ export const Header = React.memo(function Header({
       })
       .catch(() => {});
   }, [embeddedWalletAddress]);
-  const isHubTab = !activeTab || activeTab === "hub";
-  const isNonHubTab = Boolean(activeTab && activeTab !== "hub");
   const activeJackpotInfo = isDemoRoundActive ? DEMO_JACKPOT_INFO : jackpotInfo;
+  const effectiveRolloverAmount = isDemoRoundActive ? 0 : rolloverAmount;
+  const effectiveLiveStateReady = isDemoRoundActive ? true : liveStateReady;
+  const effectiveColdBootDefaults = isDemoRoundActive ? false : coldBootDefaults;
+  const mobileDisplayRollover =
+    effectiveRolloverAmount > 0
+      ? effectiveRolloverAmount
+      : !effectiveLiveStateReady && effectiveColdBootDefaults && realTotalStaked > 0
+        ? realTotalStaked
+        : 0;
+  const mobileTotalPoolDisplay = useMemo(
+    () => formatCompactTokenDisplay(realTotalStaked, { decimals: 2 }),
+    [realTotalStaked],
+  );
+  const mobileRolloverDisplay = useMemo(
+    () => formatCompactTokenDisplay(mobileDisplayRollover, { decimals: 2 }),
+    [mobileDisplayRollover],
+  );
 
   const statusVisualKind: StatusMedallionKind = isDemoRoundActive
     ? demoRound!.isRevealing
@@ -390,7 +408,7 @@ export const Header = React.memo(function Header({
               <div
                 data-testid="header-jackpots-skeleton"
                 aria-hidden="true"
-                className="grid grid-cols-1 gap-2 sm:gap-2.5 sm:grid-cols-2"
+                className="grid grid-cols-2 gap-1.5 sm:gap-2.5"
               >
                 {[UI_ASSETS.header.bannerForge, UI_ASSETS.header.bannerMoon].map((bannerSrc, idx) => (
                   <div
@@ -400,11 +418,11 @@ export const Header = React.memo(function Header({
                     <div className="pointer-events-none absolute inset-0 overflow-visible">
                       <RasterLayer src={bannerSrc} fit="fill" />
                     </div>
-                    <div className="relative z-30 flex min-h-[3.25rem] items-center gap-2 py-1 pl-2 pr-7 sm:min-h-[5.25rem] sm:py-2 sm:pl-2.5 sm:pr-9">
-                      <div className="-my-2 -ml-2 h-[2.85rem] w-[2.85rem] shrink-0 sm:-my-3 sm:-ml-2.5 sm:h-[5rem] sm:w-[5rem]" />
-                      <div className="flex min-w-0 flex-1 flex-col items-center gap-1.5">
-                        <span className="h-3.5 w-24 animate-pulse rounded bg-[#f3ece1]/14" />
-                        <span className="h-5 w-28 animate-pulse rounded bg-[#f3ece1]/18" />
+                    <div className="relative z-30 flex min-h-[2.45rem] items-center gap-2 px-2.5 py-1 sm:min-h-[5.25rem] sm:py-2 sm:pl-2.5 sm:pr-9">
+                      <div className="hidden sm:block -my-3 -ml-2.5 h-[5rem] w-[5rem] shrink-0" />
+                      <div className="flex min-w-0 flex-1 flex-col items-center gap-1">
+                        <span className="h-3 w-20 sm:h-3.5 sm:w-24 animate-pulse rounded bg-[#f3ece1]/14" />
+                        <span className="h-4 w-20 sm:h-5 sm:w-28 animate-pulse rounded bg-[#f3ece1]/18" />
                       </div>
                     </div>
                   </div>
@@ -449,7 +467,7 @@ export const Header = React.memo(function Header({
                         className="flex shrink-0 flex-col items-start justify-center"
                         title={blockRangeTitle}
                       >
-                        <span className="lore-display text-[10.5px] sm:text-[11px] font-semibold tracking-[0.03em] text-[#d7c8b2] leading-none mb-1">
+                        <span className="lore-display text-[11px] font-semibold tracking-[0.03em] text-[#d7c8b2] leading-none mb-1">
                           {isDemoRoundActive ? "Blocks left" : roundPresentation.timerHeading}
                         </span>
                         <span
@@ -559,6 +577,38 @@ export const Header = React.memo(function Header({
                   )}
                 </div>
               </div>
+
+              {!isNonHubTab && (
+                <div
+                  data-testid="header-mobile-pool-strip"
+                  className="relative z-10 flex items-center justify-between gap-2 border-t border-[#454a54]/45 px-3 py-1 text-xs sm:hidden"
+                >
+                  <span className="lore-display text-[11px] font-semibold tracking-[0.03em] text-[#dfd4c3]">
+                    Total pool
+                  </span>
+                  <div className="flex min-w-0 items-baseline gap-1.5">
+                    {effectiveLiveStateReady || effectiveColdBootDefaults ? (
+                      <span
+                        className="lore-hud-number lore-stone-text truncate text-[13px] font-bold text-[#fff8ec]"
+                        title={`${mobileTotalPoolDisplay.full} LINEA`}
+                      >
+                        {mobileTotalPoolDisplay.compact}{" "}
+                        <span className="lore-display text-[11px] font-bold text-amber-200">LINEA</span>
+                      </span>
+                    ) : (
+                      <span className="inline-block h-3.5 w-16 animate-pulse rounded bg-white/10" />
+                    )}
+                    {mobileDisplayRollover > 0 && (
+                      <span
+                        className="lore-hud-number shrink-0 text-[11px] font-bold text-emerald-300"
+                        title={`Rollover +${mobileRolloverDisplay.full} LINEA`}
+                      >
+                        +{mobileRolloverDisplay.compact} rollover
+                      </span>
+                    )}
+                  </div>
+                </div>
+              )}
 
               {epochDurationChange && (
                 <div className="border-t border-[#454a54]/45 bg-[#1b1d21]/75 px-2 py-1">

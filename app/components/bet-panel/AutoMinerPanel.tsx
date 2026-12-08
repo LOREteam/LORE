@@ -1,12 +1,15 @@
 "use client";
 
 import React from "react";
+import { formatUnits } from "viem";
 import type { AutoMinePhase } from "../../hooks/useMining.types";
 import type { RecentWin } from "../../hooks/useRecentWins";
 import { GRID_SIZE } from "../../lib/constants";
 import { commitAutoMinerIntegerDraft } from "../../hooks/useAutoMinerForm";
 import { formatHubCompactAmount } from "../../lib/hubNumbers";
+import { requestWalletLogin } from "../../lib/walletLoginRequest";
 import { cn } from "../../lib/cn";
+import { VaultCompactBar, type BatchAndVaultViewProps } from "../BatchOrderPanel";
 import { UiButton } from "../ui/UiButton";
 import { uiTokens } from "../ui/tokens";
 import { UI_ASSETS } from "../../../config/uiAssets";
@@ -59,6 +62,8 @@ export interface AutoMinerProps {
   recentWins?: RecentWin[];
   walletAddress?: string | null;
   tileViewData?: BetPanelTileView[];
+  vaultProps?: BatchAndVaultViewProps | null;
+  walletBalanceWei?: bigint | null;
   onToggle: (betStr: string, blocks: number, rounds: number) => void;
   onWalletSetup?: () => void;
 }
@@ -96,6 +101,8 @@ export const AutoMinerPanelBody = React.memo(function AutoMinerPanelBody({
   recentWins = [],
   walletAddress = null,
   tileViewData,
+  vaultProps = null,
+  walletBalanceWei = null,
   onToggle,
   onWalletSetup,
 }: AutoMinerPanelBodyProps) {
@@ -178,6 +185,10 @@ export const AutoMinerPanelBody = React.memo(function AutoMinerPanelBody({
       onToggle(betSize, targets, cycles);
       return;
     }
+    if (autoMinePhase === "session-expired") {
+      requestWalletLogin();
+      return;
+    }
     if (demoMode) return;
     onDispatchWalletCta(walletCta, onWalletSetup, () => {
       form.handleTargetsBlur?.();
@@ -185,6 +196,17 @@ export const AutoMinerPanelBody = React.memo(function AutoMinerPanelBody({
       onToggle(betSize, committedTargetsForStart(), committedCyclesForStart());
     });
   };
+
+  const vaultDisplay = React.useMemo(() => {
+    if (!vaultProps || typeof vaultProps.vaultBalanceWei !== "bigint") return null;
+    const parsed = Number.parseFloat(formatUnits(vaultProps.vaultBalanceWei, 18));
+    return Number.isFinite(parsed) ? formatPanelNumber(parsed, 2, "0.00") : null;
+  }, [vaultProps]);
+  const walletOnlyDisplay = React.useMemo(() => {
+    if (typeof walletBalanceWei !== "bigint") return null;
+    const parsed = Number.parseFloat(formatUnits(walletBalanceWei, 18));
+    return Number.isFinite(parsed) ? formatPanelNumber(parsed, 2, "0.00") : null;
+  }, [walletBalanceWei]);
 
   const autoStoneCta = getStoneCtaPresentation({
     variant: autoAction.variant,
@@ -505,7 +527,7 @@ export const AutoMinerPanelBody = React.memo(function AutoMinerPanelBody({
 
             {insufficientBalance && (
               <div className="mb-1.5 flex w-full min-w-0 items-start gap-2 rounded-lg border border-red-400/35 bg-red-500/12 px-2.5 py-1.5">
-                <svg className="mt-0.5 h-4 w-4 shrink-0 text-red-300" viewBox="0 0 20 20" fill="currentColor">
+                <svg aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0 text-red-300" viewBox="0 0 20 20" fill="currentColor">
                   <path
                     fillRule="evenodd"
                     d="M8.485 2.495c.673-1.167 2.357-1.167 3.03 0l6.28 10.875c.673 1.167-.17 2.625-1.516 2.625H3.72c-1.347 0-2.189-1.458-1.515-2.625L8.485 2.495zM10 5a.75.75 0 01.75.75v3.5a.75.75 0 01-1.5 0v-3.5A.75.75 0 0110 5zm0 9a1 1 0 100-2 1 1 0 000 2z"
@@ -552,6 +574,14 @@ export const AutoMinerPanelBody = React.memo(function AutoMinerPanelBody({
       </div>
 
       <div className="min-w-0 w-full max-w-full">
+        {!demoMode && !compact && vaultProps && walletConnected && (
+          <VaultCompactBar
+            vaultProps={vaultProps}
+            walletBalanceWei={walletBalanceWei}
+            walletConnected={walletConnected}
+            disabled={!liveStateReady || isPending || isAutoMining || Boolean(readOnlyReason)}
+          />
+        )}
         {!compact && (
           <div
             className={`${READOUT_BAR_CLASS} ${
@@ -568,6 +598,11 @@ export const AutoMinerPanelBody = React.memo(function AutoMinerPanelBody({
                   {costPerRoundCompact.display}/rnd
                 </span>
               </div>
+              {walletConnected && (vaultDisplay !== null || walletOnlyDisplay !== null) && (
+                <div className="lore-nums truncate text-[11px] font-medium text-[#b4a390]">
+                  Avail: Vault {vaultDisplay ?? "0.00"} + Wallet {walletOnlyDisplay ?? balanceDisplay} L
+                </div>
+              )}
             </div>
             {totalCostCompact.isCompact ? (
               <span
@@ -587,6 +622,7 @@ export const AutoMinerPanelBody = React.memo(function AutoMinerPanelBody({
 
         <UiButton
           data-testid="auto-miner-action"
+          aria-busy={isPending || undefined}
           aria-describedby={autoButtonDescriptionId}
           onClick={handleAutoActionClick}
           disabled={autoAction.disabled}

@@ -34,6 +34,7 @@ import {
   parseStoredPositiveIntegerOrZero,
 } from "../_lib/storedNumberParsing";
 import { logRouteError } from "../_lib/routeError";
+import { acquireResponseConcurrencySlot } from "../_lib/responseConcurrencyBudget";
 import { enforceSharedRateLimit } from "../_lib/sharedRateLimit";
 import { createRouteCache } from "../_lib/routeCache";
 import { startVersionedBackgroundRefresh, startVersionedInflightBuild } from "../_lib/versionedRouteCache";
@@ -127,6 +128,9 @@ type DepositsBuildResult = {
 const DEPOSITS_LOG_SCAN_TIMEOUT_MS = 6_000;
 const DEPOSITS_LOG_SCAN_MAX_RPC_CALLS = 16;
 const DEPOSITS_USER_COOLDOWN_MAX_ENTRIES = 256;
+const DEPOSITS_GLOBAL_RECOVERY_MIN_INTERVAL_MS = 5_000;
+const DEPOSITS_INLINE_REWARDS_CONCURRENCY_BUDGET_KEY = "api-deposits-inline-rewards";
+const MAX_CONCURRENT_DEPOSITS_INLINE_REWARDS = 8;
 
 const depositsRouteCache = createRouteCache<DepositsPayload>(DEPOSITS_ROUTE_CACHE_MAX_KEYS);
 const depositsCacheWatermarks = createRouteCache<string>(DEPOSITS_ROUTE_CACHE_MAX_KEYS);
@@ -134,6 +138,7 @@ let currentEpochCache: { value: number | null; expiresAt: number; source: "index
 let currentEpochInflight: Promise<number | null> | null = null;
 let currentEpochBackgroundRefresh: Promise<void> | null = null;
 let depositsRecoveryInflight: Promise<DepositRow[]> | null = null;
+let lastGlobalDepositsRecoveryAt = 0;
 const depositsRecoveryStartedByUser = new Map<string, number>();
 
 function getDepositsDataWatermark() {
@@ -508,11 +513,13 @@ async function recoverDepositsWithGlobalBound(user: string, currentEpochNum: num
   const userLastStartedAt = depositsRecoveryStartedByUser.get(normalizedUser) ?? 0;
   if (
     depositsRecoveryInflight ||
+    now - lastGlobalDepositsRecoveryAt < DEPOSITS_GLOBAL_RECOVERY_MIN_INTERVAL_MS ||
     now - userLastStartedAt < DEPOSITS_BACKGROUND_RECOVERY_COOLDOWN_MS
   ) {
     return null;
   }
 
+  lastGlobalDepositsRecoveryAt = now;
   if (depositsRecoveryStartedByUser.has(normalizedUser)) {
     depositsRecoveryStartedByUser.delete(normalizedUser);
   } else if (depositsRecoveryStartedByUser.size >= DEPOSITS_USER_COOLDOWN_MAX_ENTRIES) {
@@ -584,6 +591,23 @@ async function buildDepositsPayload(
       .map((row) => parseStoredEpochNumber(row.epoch))
       .filter(isSafePositiveInteger),
   )].slice(0, INLINE_REWARD_EPOCH_LIMIT);
+  const releaseRewardSlot = acquireResponseConcurrencySlot(
+    DEPOSITS_INLINE_REWARDS_CONCURRENCY_BUDGET_KEY,
+    MAX_CONCURRENT_DEPOSITS_INLINE_REWARDS,
+  );
+  if (!releaseRewardSlot) {
+    return {
+      payload: {
+        deposits,
+        ...provenance,
+        ...firstBetWonField,
+        epochs: {},
+        rewards: {},
+        rewardsStatus: "unavailable",
+      },
+      recoveryNeeded: shouldAttemptRecovery,
+    };
+  }
   try {
     const rewardSummaryPromise = loadRewardMapsForUserEpochs(user, epochs);
     // Avoid unhandled rejection if the timeout wins while reward enrichment finishes warming cache in the background.
@@ -634,6 +658,8 @@ async function buildDepositsPayload(
       },
       recoveryNeeded: shouldAttemptRecovery,
     };
+  } finally {
+    releaseRewardSlot();
   }
 }
 

@@ -121,8 +121,7 @@ export function MobileTabNav({ activeTab, onTabChange }: MobileTabNavProps) {
                 onClick={() => onTabChange(tab)}
                 aria-label={title}
                 aria-current={active ? "page" : undefined}
-                aria-pressed={active}
-                className={`group flex min-h-11 h-11 w-full min-w-0 flex-col items-center justify-center gap-0.5 rounded-xl border px-0.5 text-[10.5px] sm:text-[11px] font-semibold tracking-tight leading-none transition-colors duration-150 active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300/85 focus-visible:ring-offset-1 focus-visible:ring-offset-[#120e17] ${
+                className={`group flex min-h-11 h-11 w-full min-w-0 flex-col items-center justify-center gap-0.5 rounded-xl border px-0.5 text-[11px] sm:text-xs font-semibold tracking-tight leading-none transition-colors duration-150 active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300/85 focus-visible:ring-offset-1 focus-visible:ring-offset-[#120e17] ${
                   active
                     ? "border-amber-300/45 bg-linear-to-b from-[#332419]/95 to-[#241929]/95 text-[#fff6e5] shadow-[inset_0_1px_0_rgba(255,232,198,0.16)]"
                     : "border-transparent bg-transparent text-[#d5c7b4] hover:bg-[#f3ece1]/[0.06] hover:text-[#f3ece1]"

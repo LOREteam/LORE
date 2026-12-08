@@ -119,6 +119,9 @@ try {
   });
   mock.module(new URL("./server/storage.ts", root).href, {
     namedExports: {
+      getBetRowsByEpochs: () => [],
+      getMetaBigInt: () => 0n,
+      getPublicReadModelRevision: () => "rev:1",
       getEpochMapByIds: (epochs) => {
         storageMockCalls += 1;
         if (epochs.length !== 1 || epochs[0] !== 7) {

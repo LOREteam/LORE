@@ -3,23 +3,22 @@
 import { log } from "../lib/logger";
 import { writeAutoMineDiagnostics } from "../lib/mining/autoMineDiagnostics";
 import { isEpochWaitTimeoutError, isInsufficientFundsError, isNetworkError } from "./useMining.shared";
-import { createAutoMineLoopState, reduceAutoMineLoopEvent } from "../lib/mining/autoMineLoopModel";
-import { planAutoMineLoopPrelude } from "../lib/mining/autoMineLoopPreludePlanner";
-import { planAutoMineLoopNetworkRetry } from "../lib/mining/autoMineLoopRetryPlanner";
-import { formatRetryWaitSeconds } from "../lib/mining/networkRetry";
 import {
-  toAutoMineLoopConfirmedEvent,
-  type AutoMineLoopConfirmedRoundOutcome,
-} from "../lib/mining/autoMineLoopRoundOutcome";
-import type { AutoMineLoopReadyRoundCommand } from "../lib/mining/autoMineLoopRoundCommand";
-import {
+  createAutoMineLoopState,
   planAutoMineAttemptTransition,
   planAutoMineLoopCompletionTransition,
+  planAutoMineLoopNetworkRetry,
+  planAutoMineLoopPrelude,
   planAutoMineNetworkErrorTransition,
   planAutoMinePreparedRoundTransition,
   planAutoMineRecoveryTransition,
+  reduceAutoMineLoopEvent,
+  toAutoMineLoopConfirmedEvent,
+  type AutoMineLoopConfirmedRoundOutcome,
+  type AutoMineLoopReadyRoundCommand,
   type AutoMineLoopTransitionAction,
-} from "../lib/mining/autoMineLoopTransitionPlanner";
+} from "../lib/mining/autoMineLoopModel";
+import { formatRetryWaitSeconds } from "../lib/mining/networkRetry";
 import type { AutoMineLoopAdapter } from "../lib/mining/autoMineLoopAdapter";
 import type { AutoMineLoopRuntime } from "../lib/mining/autoMineLoopRuntime";
 

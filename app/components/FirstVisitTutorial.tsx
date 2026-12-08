@@ -49,13 +49,13 @@ const TUTORIAL_TAB_LABELS: Partial<Record<TabId, string>> = {
 
 export const TUTORIAL_STEPS: TutorialStep[] = [
   {
-    eyebrow: "Step 1 · Mining Grid",
-    title: "Pick tiles, check live multipliers, or try Demo Mode",
-    body: "Select any tile on the 5×5 grid before the epoch countdown ends. Live payout multipliers and heatmap intensity update on every tile, and Demo Mode lets you test rounds risk-free.",
+    eyebrow: "Step 1 · How LORE Works",
+    title: "Pick 1–25 tiles, bet LINEA, and split 94% of the pool",
+    body: "Choose 1–25 tiles on the 5×5 grid before the block countdown ends and stake LINEA (with a tiny amount of Linea L2 ETH for gas). One winning tile splits 94% of the round pool plus jackpots, and adjacent tiles earn Near-Miss shares.",
     bullets: [
       "Use Coldest 5 to pick the lightest pools or Repeat Last to restore your previous manual selection.",
-      "Toggle Demo Mode right on the Hub or in Wallet Settings to practice with virtual LINEA before playing live.",
-      "Auto-Miner automates multiple consecutive rounds once your Bet Size, Targets, and Cycles are set.",
+      "Toggle Demo Mode right on the Hub or in Wallet Settings to practice with 1,000 virtual LINEA before playing live.",
+      "Automate multi-round play with Auto-Miner (keeps funds in your wallet while the tab stays open) or Batch (1 on-chain tx, ~77% less gas, runs offline with Solo Guard).",
     ],
     tab: "hub",
   },
@@ -179,7 +179,11 @@ export function FirstVisitTutorial({
     dismiss();
   }, [activeTab, dismiss, onTabChange, onTryDemo, setDemoEnabled]);
 
-  const dialogRef = useDialogFocusTrap<HTMLDivElement>(visible, dismiss);
+  const dialogRef = useDialogFocusTrap<HTMLDivElement>(
+    visible,
+    dismiss,
+    "[data-testid='tutorial-next-step']",
+  );
 
   if (!visible) return null;
 
@@ -289,6 +293,7 @@ export function FirstVisitTutorial({
               )}
 
               <UiButton
+                data-testid="tutorial-next-step"
                 variant={isLastStep ? "success" : "primary"}
                 size="sm"
                 className="min-h-11 min-w-11 px-5"

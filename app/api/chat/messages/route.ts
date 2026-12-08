@@ -1,20 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
 import {
-  getBetRowsByEpochs,
   getChatMessages,
-  getMetaJsonMap,
-  getMetaNumber,
-  getRecentEpochs,
+  getChatProfile,
   insertChatMessage,
-  patchMetaJsonMap,
-  runChatTransaction,
-  setMetaNumber,
 } from "../../../../server/storage";
-import {
-  BOT_SENDER_ADDRESS,
-  BOT_SENDER_NAME,
-  evaluateBotEpochAnnouncements,
-} from "../../../lib/chatBotAnnouncements";
 import { clearChatSession, readChatSession } from "../../_lib/chatSession";
 import { applyNoStoreHeaders, jsonNoStore } from "../../_lib/responseHeaders";
 import { createRouteCache } from "../../_lib/routeCache";
@@ -42,9 +31,6 @@ const CHAT_MESSAGES_CACHE_MS = 1_000;
 const MAX_CHAT_CACHE_ENTRIES = 4;
 const ROUTE_METRIC_KEY = "api/chat/messages";
 
-const CHAT_BADGES_META_KEY = "chat:badges:v1";
-const VALID_BADGE_ID_RE = /^[a-z0-9_]{3,32}$/;
-
 type ChatMessagePayload = {
   text?: unknown;
   sender?: unknown;
@@ -53,12 +39,8 @@ type ChatMessagePayload = {
   senderBadgeId?: unknown;
 };
 
-type ChatMessageWithBadge = ReturnType<typeof getChatMessages>[number] & {
-  senderBadgeId?: string | null;
-};
-
 type ChatMessagesPayload = {
-  messages: ChatMessageWithBadge[];
+  messages: ReturnType<typeof getChatMessages>;
   error?: string;
 };
 
@@ -143,14 +125,21 @@ export async function POST(request: NextRequest) {
       return response;
     }
 
-    const senderName = typeof body.senderName === "string" ? body.senderName.trim() : null;
-    if (senderName !== null && senderName.length > MAX_NAME_LENGTH) {
+    const rawSenderName = typeof body.senderName === "string" ? body.senderName.trim() : null;
+    if (rawSenderName !== null && rawSenderName.length > MAX_NAME_LENGTH) {
       failRouteMetric(metric, 400);
       return applyNoStoreHeaders(NextResponse.json({ error: "Sender name is too long" }, { status: 400 }), { varyCookie: true });
     }
-    const senderAvatar = sanitizeChatAvatarValue(body.senderAvatar, MAX_AVATAR_LENGTH);
-    const rawBadgeId = typeof body.senderBadgeId === "string" ? body.senderBadgeId.trim() : "";
-    const senderBadgeId = VALID_BADGE_ID_RE.test(rawBadgeId) ? rawBadgeId : null;
+
+    const verifiedProfile = getChatProfile(sender);
+    const senderName =
+      typeof verifiedProfile?.name === "string" && verifiedProfile.name.trim().length > 0
+        ? verifiedProfile.name.trim().slice(0, MAX_NAME_LENGTH)
+        : null;
+    const senderAvatar = sanitizeChatAvatarValue(
+      verifiedProfile?.customAvatar ?? verifiedProfile?.avatar ?? null,
+      MAX_AVATAR_LENGTH,
+    );
 
     const message = insertChatMessage({
       sender,
@@ -159,91 +148,16 @@ export async function POST(request: NextRequest) {
       text,
       timestamp: Date.now(),
     });
-    if (senderBadgeId) {
-      patchMetaJsonMap(CHAT_BADGES_META_KEY, { [sender]: senderBadgeId });
-    }
-    const responseMessage: ChatMessageWithBadge = senderBadgeId
-      ? { ...message, senderBadgeId }
-      : message;
 
     invalidateCachedChatMessages(cacheKey);
 
     finishRouteMetric(metric, 200);
-    return applyNoStoreHeaders(NextResponse.json({ ok: true, message: responseMessage } satisfies ChatMessageWritePayload), { varyCookie: true });
+    return applyNoStoreHeaders(NextResponse.json({ ok: true, message } satisfies ChatMessageWritePayload), { varyCookie: true });
   } catch (error) {
     logRouteError(ROUTE_METRIC_KEY, error, { method: "POST" });
     invalidateCachedChatMessages(cacheKey);
     failRouteMetric(metric, 500);
     return applyNoStoreHeaders(NextResponse.json({ error: "Internal error" }, { status: 500 }), { varyCookie: true });
-  }
-}
-
-const CHAT_BOT_ANNOUNCED_EPOCH_META_KEY = "chat:bot:last-announced-epoch:v1";
-const CHAT_BOT_SYNC_MIN_INTERVAL_MS = 10_000;
-let lastBotSyncCheckedAt = 0;
-
-function syncBotChatAnnouncements() {
-  const now = Date.now();
-  if (now - lastBotSyncCheckedAt < CHAT_BOT_SYNC_MIN_INTERVAL_MS) {
-    return;
-  }
-  lastBotSyncCheckedAt = now;
-  try {
-    const epochs = getRecentEpochs(30);
-    const epochKeys = Object.keys(epochs)
-      .map((key) => Number.parseInt(key, 10))
-      .filter((n) => Number.isSafeInteger(n) && n > 0)
-      .sort((a, b) => a - b);
-    if (epochKeys.length === 0) return;
-
-    const latestEpoch = epochKeys[epochKeys.length - 1]!;
-    const initialCursor = getMetaNumber(CHAT_BOT_ANNOUNCED_EPOCH_META_KEY);
-    if (initialCursor !== null && Number.isSafeInteger(initialCursor) && latestEpoch <= initialCursor) {
-      return;
-    }
-
-    runChatTransaction(() => {
-      const storedCursor = getMetaNumber(CHAT_BOT_ANNOUNCED_EPOCH_META_KEY);
-      const alreadyAnnouncedEpoch =
-        storedCursor !== null && Number.isSafeInteger(storedCursor) && storedCursor >= 0
-          ? storedCursor
-          : Math.max(0, latestEpoch - 1);
-
-      if (latestEpoch <= alreadyAnnouncedEpoch) {
-        if (storedCursor === null) {
-          setMetaNumber(CHAT_BOT_ANNOUNCED_EPOCH_META_KEY, latestEpoch);
-        }
-        return;
-      }
-
-      const recentEpochsSlice = epochKeys.slice(-25);
-      const recentEpochsMap: typeof epochs = {};
-      for (const ep of recentEpochsSlice) {
-        const key = String(ep);
-        if (epochs[key]) recentEpochsMap[key] = epochs[key];
-      }
-      const bets = getBetRowsByEpochs(recentEpochsSlice);
-      const { messages, latestEpoch: nextCursor } = evaluateBotEpochAnnouncements({
-        epochs: recentEpochsMap,
-        bets,
-        alreadyAnnouncedEpoch,
-      });
-
-      for (const item of messages) {
-        insertChatMessage({
-          sender: BOT_SENDER_ADDRESS,
-          senderName: BOT_SENDER_NAME,
-          senderAvatar: null,
-          text: item.text,
-          timestamp: item.timestamp,
-        });
-      }
-      if (nextCursor > alreadyAnnouncedEpoch) {
-        setMetaNumber(CHAT_BOT_ANNOUNCED_EPOCH_META_KEY, nextCursor);
-      }
-    });
-  } catch {
-    // Non-critical bot announcement failure must never block chat reads
   }
 }
 
@@ -279,14 +193,7 @@ export async function GET(request: NextRequest) {
             cacheKey,
             ttlMs: CHAT_MESSAGES_CACHE_MS,
             build: async () => {
-              syncBotChatAnnouncements();
-              const badgesMap = getMetaJsonMap(CHAT_BADGES_META_KEY);
-              const messages: ChatMessageWithBadge[] = sortChatMessagesAsc(getChatMessages()).map((msg) => {
-                const rawBadge = badgesMap[msg.sender.toLowerCase()];
-                return typeof rawBadge === "string" && VALID_BADGE_ID_RE.test(rawBadge)
-                  ? { ...msg, senderBadgeId: rawBadge }
-                  : msg;
-              });
+              const messages = sortChatMessagesAsc(getChatMessages());
               return { messages };
             },
             toPayload: (result) => result,

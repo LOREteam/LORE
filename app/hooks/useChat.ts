@@ -127,11 +127,9 @@ async function postMessage(payload: Record<string, unknown>, signal?: AbortSigna
 }
 
 export function useChat(walletAddress: string | null, options?: { open?: boolean; auth?: ChatAuthControls }) {
-  const [messages, setMessages] = useState<ChatMessage[]>(() => loadCachedMessages());
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [connected, setConnected] = useState(false);
-  const [isPageVisible, setIsPageVisible] = useState(() =>
-    typeof document === "undefined" ? true : document.visibilityState === "visible",
-  );
+  const [isPageVisible, setIsPageVisible] = useState(true);
   const [sendCooldownRemainingMs, setSendCooldownRemainingMs] = useState(0);
   const [isSending, setIsSending] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
@@ -142,7 +140,7 @@ export function useChat(walletAddress: string | null, options?: { open?: boolean
   const messagesRef = useRef(messages);
   const pollWarnAtRef = useRef(0);
   const sendWarnAtRef = useRef(0);
-  const localAuth = useChatAuth(walletAddress, "Verify wallet for chat");
+  const localAuth = useChatAuth(options?.auth ? null : walletAddress, "Verify wallet for chat");
   const { authReady, ensureChatAuth, refreshAuth, clearAuth } = options?.auth ?? localAuth;
 
   const commitMessages = useCallback((nextMessages: ChatMessage[]) => {
@@ -167,9 +165,18 @@ export function useChat(walletAddress: string | null, options?: { open?: boolean
   }, [messages]);
 
   useEffect(() => {
+    const cached = loadCachedMessages();
+    if (cached.length > 0 && messagesRef.current.length === 0) {
+      messagesRef.current = cached;
+      setMessages(cached);
+    }
+  }, []);
+
+  useEffect(() => {
     const syncVisibility = () => {
       setIsPageVisible(document.visibilityState === "visible");
     };
+    syncVisibility();
     document.addEventListener("visibilitychange", syncVisibility);
     return () => {
       document.removeEventListener("visibilitychange", syncVisibility);
@@ -200,6 +207,7 @@ export function useChat(walletAddress: string | null, options?: { open?: boolean
   }, []);
 
   useEffect(() => {
+    if (!open || !isPageVisible) return;
     const controller = new AbortController();
     let pollRunning = false;
     let cancelled = false;

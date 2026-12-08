@@ -74,7 +74,7 @@ const LINEA_SEPOLIA_CHAIN_ID = 59141;
 // Public fee estimators often return tiny values here, so a high hard floor
 // can block epoch resolution entirely despite the network accepting the tx.
 const LINEA_SEPOLIA_KEEPER_PRIORITY_FLOOR = parseGwei("0.001");
-const LINEA_MAINNET_KEEPER_GAS_PRICE_FLOOR = parseGwei("0.05");
+const LINEA_MAINNET_KEEPER_GAS_PRICE_FLOOR = parseGwei("0.25");
 const LINEA_SEPOLIA_KEEPER_GAS_PRICE_FLOOR = parseGwei("0.001");
 // The keeper is a fallback for stranded funded rounds, not the primary epoch
 // advancement path. One signature per hour on average is a deliberately
@@ -109,6 +109,34 @@ const LINEA_SEPOLIA_NORMAL_FEE_POLICY: NormalFeePolicy = {
   maxGasPrice: parseGwei("2"),
   maxCostWei: parseEther("0.004"),
 };
+// Generous safety ceilings for user fund-exit actions (withdraw, claim, cancel, settle)
+// so players can ALWAYS exit funds during Linea L1-DA fee spikes without hitting bet caps.
+const LINEA_MAINNET_USER_EXIT_FEE_POLICY: NormalFeePolicy = {
+  maxFeePerGas: parseGwei("25"),
+  maxPriorityFeePerGas: parseGwei("5"),
+  maxGasPrice: parseGwei("25"),
+  maxCostWei: parseEther("0.05"),
+};
+const LINEA_SEPOLIA_USER_EXIT_FEE_POLICY: NormalFeePolicy = {
+  maxFeePerGas: parseGwei("50"),
+  maxPriorityFeePerGas: parseGwei("10"),
+  maxGasPrice: parseGwei("50"),
+  maxCostWei: parseEther("0.1"),
+};
+
+export const USER_EXIT_CONTRACT_FUNCTIONS = new Set([
+  "withdraw",
+  "claim",
+  "claimAll",
+  "claimAndWithdraw",
+  "claimSeasonReward",
+  "cancelStandingOrder",
+  "settleStandingOrder",
+]);
+
+export function isUserExitContractFunction(functionName?: string | null): boolean {
+  return typeof functionName === "string" && USER_EXIT_CONTRACT_FUNCTIONS.has(functionName);
+}
 
 function feePolicyError(message: string) {
   const error = new Error(message);
@@ -218,6 +246,12 @@ function getNormalFeePolicy(chainId?: number): NormalFeePolicy {
   throw feePolicyError(`linea_fee_policy_unsupported_chain chainId=${String(chainId ?? "missing")}`);
 }
 
+function getUserExitFeePolicy(chainId?: number): NormalFeePolicy {
+  if (chainId === LINEA_MAINNET_CHAIN_ID) return LINEA_MAINNET_USER_EXIT_FEE_POLICY;
+  if (chainId === LINEA_SEPOLIA_CHAIN_ID) return LINEA_SEPOLIA_USER_EXIT_FEE_POLICY;
+  throw feePolicyError(`linea_fee_policy_unsupported_chain chainId=${String(chainId ?? "missing")}`);
+}
+
 export function getLineaTransactionFeePolicyCaps(
   chainId?: number,
 ): LineaTransactionFeePolicyCaps {
@@ -279,12 +313,27 @@ function assertKeeperFeeFieldsWithinPolicy(
   assertFeeFieldsWithinPolicy(feeOverrides, chainId, getKeeperFeePolicy(chainId));
 }
 
-export function assertNormalFeeBudget(
+export type NormalFeeBudgetOptions = {
+  mode?: "bet" | "exit";
+  functionName?: string | null;
+};
+
+export function assertUserExitFeeBudget(
   feeOverrides: FeeOverrides | undefined,
   gasLimit: bigint | undefined,
   chainId?: number,
 ): bigint {
-  const policy = getNormalFeePolicy(chainId);
+  return assertNormalFeeBudget(feeOverrides, gasLimit, chainId, { mode: "exit" });
+}
+
+export function assertNormalFeeBudget(
+  feeOverrides: FeeOverrides | undefined,
+  gasLimit: bigint | undefined,
+  chainId?: number,
+  options?: NormalFeeBudgetOptions,
+): bigint {
+  const isExit = options?.mode === "exit" || isUserExitContractFunction(options?.functionName);
+  const policy = isExit ? getUserExitFeePolicy(chainId) : getNormalFeePolicy(chainId);
   assertFeeFieldsWithinPolicy(feeOverrides, chainId, policy);
   if (gasLimit === undefined) {
     throw feePolicyError("linea_fee_policy_missing_gas_limit");
@@ -299,7 +348,7 @@ export function assertNormalFeeBudget(
   }
   const maximumCostWei = gasLimit * feePerGas;
   if (maximumCostWei > policy.maxCostWei) {
-    throw feePolicyError(`linea_fee_total_cap_exceeded kind=normal chainId=${String(chainId)}`);
+    throw feePolicyError(`linea_fee_total_cap_exceeded kind=${isExit ? "exit" : "normal"} chainId=${String(chainId)}`);
   }
   return maximumCostWei;
 }
@@ -370,10 +419,11 @@ export function getLineaFeeOverrides(
   chainId?: number,
   baseBumpPercent = 102n,
   priorityBumpPercent = 100n,
+  options?: { preserveQuotedPriority?: boolean },
 ): FeeOverrides | undefined {
   if (!fees) return undefined;
 
-  const priorityCap = getPriorityCap(chainId);
+  const priorityCap = options?.preserveQuotedPriority ? undefined : getPriorityCap(chainId);
   const priorityFloor = getPriorityFloor(chainId);
   if (fees.maxFeePerGas !== undefined) {
     const rawPriority = fees.maxPriorityFeePerGas ?? 0n;

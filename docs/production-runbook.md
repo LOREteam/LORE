@@ -155,16 +155,6 @@ It removes only `.next/cache`, `playwright-report`, `test-results`, `coverage`,
 and `.tmp` children older than `CLEANUP_MIN_AGE_HOURS` (default `8`). It does
 not target env files, dependencies, contracts, database/WAL files, proof docs,
 lockfiles, or arbitrary repo paths.
-If Windows Task Scheduler access is unavailable in Codex, run the repository
-fallback loop as a detached local process. It writes its PID to
-`logs/workspace-cleanup-loop.pid` and exits immediately on duplicate starts with
-the same live PID. This fallback does not survive logout or reboot.
-
-```powershell
-npm.cmd run cleanup:workspace:loop:start
-npm.cmd run cleanup:workspace:loop:status
-npm.cmd run cleanup:workspace:loop:stop
-```
 For V10, set `RUNTIME_MONITOR_MAX_ACCRUED_PROTOCOL_FEES_WEI` to the maximum
 accepted combined owner/burn accrual in token base units. Exceeding it emits an
 alert only: the monitor never calls `flushProtocolFees()` or sends a transaction.

@@ -37,6 +37,18 @@ export function runV11SepoliaDeploymentManifestTests({ verifyGitArtifact = false
   assert.equal(v11Result.contractAddress, "0xb5a2ef4521b47654f2c7939465af0514a7a8916f");
   assert.equal(v11Result.historicalTargetsExcluded, true);
   assert.equal(v11Result.transactionSent, false);
+  assert.equal(typeof v11Result.workspaceMatchesDeployed, "boolean");
+  if (!v11Result.workspaceMatchesDeployed) {
+    assert.throws(
+      () =>
+        verifyV11SepoliaDeploymentManifest({
+          projectRoot: root,
+          verifyGitArtifact: false,
+          requireWorkspaceCompilationMatch: true,
+        }),
+      /does not match deployment manifest/,
+    );
+  }
   assert.equal(
     verifyActiveSepoliaDeploymentManifest({ projectRoot: root, verifyGitArtifact: false }).contractAddress,
     "0xb5a2ef4521b47654f2c7939465af0514a7a8916f",
@@ -44,6 +56,6 @@ export function runV11SepoliaDeploymentManifestTests({ verifyGitArtifact = false
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  runV11SepoliaDeploymentManifestTests();
+  runV11SepoliaDeploymentManifestTests({ verifyGitArtifact: true });
   console.log("V11 Sepolia deployment manifest behavior tests passed");
 }

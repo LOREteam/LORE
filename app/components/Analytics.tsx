@@ -12,6 +12,7 @@ import { UiButton } from "./ui/UiButton";
 import { UiPanel } from "./ui/UiPanel";
 import { UiTabs, type UiTabItem } from "./ui/UiTabs";
 import { AnalyticsDepositsPanel } from "./analytics/AnalyticsDepositsPanel";
+import { PanelErrorBoundary } from "./PanelErrorBoundary";
 
 const AnalyticsPanelFallback = () => (
   <div
@@ -402,24 +403,26 @@ export const Analytics = React.memo(function Analytics({
         aria-labelledby="analytics-tab-deposits"
         hidden={activeTab !== "deposits"}
       >
-        <AnalyticsDepositsPanel
-          deposits={enrichedDeposits}
-          depositsError={depositsError}
-          hasWallet={Boolean(walletAddress)}
-          depositsLoading={depositsLoading}
-          depositsRefreshing={depositReadState.freshness === "refreshing"}
-          depositsMetadataLoading={depositsMetadataLoading}
-          depositsLastLoadedAt={depositsLastLoadedAt}
-          depositReadState={depositReadState}
-          newDepositIds={newDepositIds}
-          onLoadDeposits={onLoadDeposits}
-          onRefreshDeposits={onRefreshDeposits}
-          showMore={showMore}
-          totalDeposited={totalDeposited}
-          visibleCount={visibleCount}
-          visibleDeposits={visibleDeposits ?? []}
-          hasMore={hasMore}
-        />
+        <PanelErrorBoundary panelName="Deposits Analytics">
+          <AnalyticsDepositsPanel
+            deposits={enrichedDeposits}
+            depositsError={depositsError}
+            hasWallet={Boolean(walletAddress)}
+            depositsLoading={depositsLoading}
+            depositsRefreshing={depositReadState.freshness === "refreshing"}
+            depositsMetadataLoading={depositsMetadataLoading}
+            depositsLastLoadedAt={depositsLastLoadedAt}
+            depositReadState={depositReadState}
+            newDepositIds={newDepositIds}
+            onLoadDeposits={onLoadDeposits}
+            onRefreshDeposits={onRefreshDeposits}
+            showMore={showMore}
+            totalDeposited={totalDeposited}
+            visibleCount={visibleCount}
+            visibleDeposits={visibleDeposits ?? []}
+            hasMore={hasMore}
+          />
+        </PanelErrorBoundary>
       </div>
 
       <div
@@ -429,13 +432,15 @@ export const Analytics = React.memo(function Analytics({
         hidden={activeTab !== "achievements"}
       >
         {(activeTab === "achievements" || visitedTabs.achievements) && (
-          <AnalyticsAchievementsPanel
-            achievementCards={achievementCards}
-            deposits={enrichedDeposits}
-            depositsLoading={depositsLoading}
-            unlockedCount={unlockedCount}
-            onLoadDeposits={onLoadDeposits}
-          />
+          <PanelErrorBoundary panelName="Achievements Analytics">
+            <AnalyticsAchievementsPanel
+              achievementCards={achievementCards}
+              deposits={enrichedDeposits}
+              depositsLoading={depositsLoading}
+              unlockedCount={unlockedCount}
+              onLoadDeposits={onLoadDeposits}
+            />
+          </PanelErrorBoundary>
         )}
       </div>
 
@@ -446,12 +451,14 @@ export const Analytics = React.memo(function Analytics({
         hidden={activeTab !== "jackpots"}
       >
         {(activeTab === "jackpots" || visitedTabs.jackpots) && (
-          <AnalyticsJackpotHistoryPanel
-            jackpotHistory={jackpotHistory}
-            jackpotHistoryError={jackpotHistoryError}
-            jackpotHistoryLoading={jackpotHistoryLoading}
-            onRefreshJackpotHistory={onRefreshJackpotHistory}
-          />
+          <PanelErrorBoundary panelName="Jackpot History">
+            <AnalyticsJackpotHistoryPanel
+              jackpotHistory={jackpotHistory}
+              jackpotHistoryError={jackpotHistoryError}
+              jackpotHistoryLoading={jackpotHistoryLoading}
+              onRefreshJackpotHistory={onRefreshJackpotHistory}
+            />
+          </PanelErrorBoundary>
         )}
       </div>
 
@@ -462,12 +469,14 @@ export const Analytics = React.memo(function Analytics({
         hidden={activeTab !== "activity"}
       >
         {(activeTab === "activity" || visitedTabs.activity) && (
-          <AnalyticsActivityPanel
-            walletAddress={walletAddress}
-            walletTransfers={walletTransfers}
-            walletTransfersLoading={walletTransfersLoading}
-            onLoadWalletTransfers={onLoadWalletTransfers}
-          />
+          <PanelErrorBoundary panelName="Wallet Activity">
+            <AnalyticsActivityPanel
+              walletAddress={walletAddress}
+              walletTransfers={walletTransfers}
+              walletTransfersLoading={walletTransfersLoading}
+              onLoadWalletTransfers={onLoadWalletTransfers}
+            />
+          </PanelErrorBoundary>
         )}
       </div>
 
@@ -478,15 +487,17 @@ export const Analytics = React.memo(function Analytics({
         hidden={activeTab !== "history"}
       >
         {(activeTab === "history" || visitedTabs.history) && (
-          <AnalyticsBlockchainHistoryPanel
-            historyViewData={historyViewData}
-            historyError={historyError}
-            historyLoading={historyLoading}
-            historyRefreshing={historyRefreshing}
-            newHistoryIds={newHistoryIds}
-            onRefreshHistory={onRefreshHistory}
-            deposits={enrichedDeposits}
-          />
+          <PanelErrorBoundary panelName="Chain History">
+            <AnalyticsBlockchainHistoryPanel
+              historyViewData={historyViewData}
+              historyError={historyError}
+              historyLoading={historyLoading}
+              historyRefreshing={historyRefreshing}
+              newHistoryIds={newHistoryIds}
+              onRefreshHistory={onRefreshHistory}
+              deposits={enrichedDeposits}
+            />
+          </PanelErrorBoundary>
         )}
       </div>
     </div>

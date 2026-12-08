@@ -5,9 +5,10 @@ import { createPublicClient, fallback, http, type PublicClient } from "viem";
 import { getStableLineaReadRpcs } from "../../config/publicConfig";
 import { APP_CHAIN, APP_NETWORK, CONTRACT_ADDRESS, GAME_ABI } from "../lib/constants";
 import type { SeasonXpMinerSummary, SeasonXpUserSummary } from "../lib/seasonXp";
+import type { RewardScanVerificationState, UnclaimedWin } from "../lib/types";
 import { formatCompactNumberString } from "../lib/compactNumber";
 import { getExplorerTxUrl } from "../lib/explorerLinks";
-import { formatLineaWeiAmountDisplay } from "../lib/tokenAmountMath";
+import { formatLineaWeiAmountDisplay, parseNonNegativeLineaWei } from "../lib/tokenAmountMath";
 import { shortenAddress } from "../lib/utils";
 import { requestWalletLogin } from "../lib/walletLoginRequest";
 import { DEMO_REOPEN_TUTORIAL_EVENT, useDemoMode } from "../hooks/useDemoMode";
@@ -48,6 +49,22 @@ interface SeasonXpApiResponse {
 export interface RewardsXpPanelProps {
   walletAddress?: string | null;
   onClaimSeasonReward?: (claim: SeasonXpClaimItem) => Promise<`0x${string}` | void>;
+  walletAuthenticated?: boolean;
+  walletConnected?: boolean;
+  embeddedWalletSyncing?: boolean;
+  walletSetupCreating?: boolean;
+  onCreateEmbeddedWallet?: () => Promise<void>;
+  unclaimedWins?: UnclaimedWin[];
+  rewardScanState?: RewardScanVerificationState;
+  isScanning?: boolean;
+  isClaiming?: boolean;
+  onScan?: () => void;
+  onClaim?: (epochId: string) => void;
+  onClaimAll?: () => void;
+  vaultBalanceWei?: bigint;
+  standingClaimableWei?: bigint;
+  isVaultBusy?: boolean;
+  onClaimAndWithdrawVault?: () => Promise<boolean | void> | void;
 }
 
 const CLAIM_DISPLAY_DECIMALS = 4;
@@ -78,6 +95,22 @@ function getSeasonReadClient(): PublicClient | null {
 export const RewardsXpPanel = React.memo(function RewardsXpPanel({
   walletAddress,
   onClaimSeasonReward,
+  walletAuthenticated = false,
+  walletConnected = false,
+  embeddedWalletSyncing = false,
+  walletSetupCreating = false,
+  onCreateEmbeddedWallet,
+  unclaimedWins,
+  rewardScanState,
+  isScanning = false,
+  isClaiming = false,
+  onScan,
+  onClaim,
+  onClaimAll,
+  vaultBalanceWei = 0n,
+  standingClaimableWei = 0n,
+  isVaultBusy = false,
+  onClaimAndWithdrawVault,
 }: RewardsXpPanelProps) {
   const [data, setData] = useState<SeasonXpApiResponse | null>(null);
   const [loading, setLoading] = useState(true);
@@ -85,8 +118,9 @@ export const RewardsXpPanel = React.memo(function RewardsXpPanel({
   const [refreshTick, setRefreshTick] = useState(0);
   const [claimedWeeks, setClaimedWeeks] = useState<Record<number, boolean>>({});
   const [claimingWeek, setClaimingWeek] = useState<number | null>(null);
+  const [claimingPhase, setClaimingPhase] = useState<"signing" | "confirming" | null>(null);
   const [claimFeedback, setClaimFeedback] = useState<{
-    tone: "success" | "danger";
+    tone: "success" | "warning" | "danger";
     message: string;
     txHash?: string;
   } | null>(null);
@@ -197,14 +231,27 @@ export const RewardsXpPanel = React.memo(function RewardsXpPanel({
     async (drop: SeasonXpClaimItem) => {
       if (!onClaimSeasonReward || claimingWeek !== null) return;
       setClaimingWeek(drop.week);
+      setClaimingPhase("signing");
       setClaimFeedback(null);
+      const phaseTimer =
+        typeof window !== "undefined"
+          ? window.setTimeout(() => setClaimingPhase("confirming"), 1400)
+          : null;
       try {
         const txHash = await onClaimSeasonReward(drop);
+        if (typeof txHash !== "string" || !txHash.startsWith("0x")) {
+          setClaimFeedback({
+            tone: "warning",
+            message: "Claim was not submitted on-chain. Unlock or connect your wallet and try again.",
+          });
+          return;
+        }
+        setClaimingPhase("confirming");
         setClaimedWeeks((prev) => ({ ...prev, [drop.week]: true }));
         setClaimFeedback({
           tone: "success",
           message: `Week #${drop.week} Season XP reward claimed on-chain.`,
-          txHash: typeof txHash === "string" ? txHash : undefined,
+          txHash,
         });
         setRefreshTick((prev) => prev + 1);
       } catch (err) {
@@ -213,7 +260,11 @@ export const RewardsXpPanel = React.memo(function RewardsXpPanel({
           message: err instanceof Error ? err.message : "Season reward claim failed.",
         });
       } finally {
+        if (phaseTimer !== null && typeof window !== "undefined") {
+          window.clearTimeout(phaseTimer);
+        }
         setClaimingWeek(null);
+        setClaimingPhase(null);
       }
     },
     [claimingWeek, onClaimSeasonReward],
@@ -253,6 +304,25 @@ export const RewardsXpPanel = React.memo(function RewardsXpPanel({
     () => (data ? formatCompactNumberString(data.totalXp.toLocaleString("en-US")) : null),
     [data],
   );
+
+  const hasEpochRewardsWiring =
+    unclaimedWins !== undefined || onScan !== undefined || onClaimAll !== undefined || vaultBalanceWei > 0n || standingClaimableWei > 0n;
+  const verifiedWalletWins = useMemo(() => {
+    if (!unclaimedWins || !walletAddress) return [];
+    if (
+      rewardScanState?.walletAddress &&
+      rewardScanState.walletAddress.toLowerCase() !== walletAddress.toLowerCase()
+    ) {
+      return [];
+    }
+    return unclaimedWins;
+  }, [rewardScanState?.walletAddress, unclaimedWins, walletAddress]);
+  const totalEpochClaimableWei = useMemo(
+    () => verifiedWalletWins.reduce((sum, win) => sum + parseNonNegativeLineaWei(win.amountWei), 0n),
+    [verifiedWalletWins],
+  );
+  const totalVaultAndStandingWei =
+    walletConnected && walletAddress ? vaultBalanceWei + standingClaimableWei : 0n;
 
   return (
     <div data-testid="rewards-xp-panel" className="w-full flex-1 pb-28 lg:pb-24 animate-fade-in">
@@ -402,6 +472,156 @@ export const RewardsXpPanel = React.memo(function RewardsXpPanel({
           </UiPanel>
         </div>
 
+        {hasEpochRewardsWiring && (
+          <UiPanel
+            data-testid="epoch-and-vault-rewards-panel"
+            tone={verifiedWalletWins.length > 0 || totalVaultAndStandingWei > 0n ? "success" : "default"}
+            padding="md"
+          >
+            <SubPanelHeader
+              title="Epoch, Near-Miss & Vault Rewards"
+              subtitle="Claim winning round payouts, orthogonal Near-Miss shares, and settled Batch/Vault balances."
+              actions={
+                <div className="flex flex-wrap items-center gap-2">
+                  {walletConnected && walletAddress && onScan && (
+                    <UiButton
+                      type="button"
+                      onClick={onScan}
+                      disabled={isScanning}
+                      loading={isScanning}
+                      variant="secondary"
+                      size="sm"
+                      className="min-h-11 min-w-11 px-3.5 sm:min-h-9"
+                    >
+                      {isScanning ? "Scanning..." : "Scan Rewards"}
+                    </UiButton>
+                  )}
+                  {walletConnected && verifiedWalletWins.length > 1 && onClaimAll && (
+                    <UiButton
+                      type="button"
+                      onClick={onClaimAll}
+                      disabled={isClaiming}
+                      loading={isClaiming}
+                      variant="primary"
+                      size="sm"
+                      className="min-h-11 min-w-11 px-4 sm:min-h-9"
+                    >
+                      {isClaiming ? "Claiming..." : `Claim All (${verifiedWalletWins.length})`}
+                    </UiButton>
+                  )}
+                </div>
+              }
+            />
+
+            {!walletAuthenticated && !walletAddress ? (
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#454a54]/45 bg-[#1b1d21]/92 px-3.5 py-3 text-sm text-[#dfd4c3]">
+                <span>Connect your wallet to scan and claim round winnings, Near-Miss rewards, and Vault balances.</span>
+                <UiButton
+                  type="button"
+                  onClick={() => requestWalletLogin()}
+                  variant="primary"
+                  size="sm"
+                  className="min-h-11 min-w-11 px-4 sm:min-h-9"
+                >
+                  Connect wallet
+                </UiButton>
+              </div>
+            ) : !walletConnected && !embeddedWalletSyncing && onCreateEmbeddedWallet ? (
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-400/38 bg-[#241c15] px-3.5 py-3 text-sm text-amber-100">
+                <span>Create your embedded LORE wallet to check and receive rewards.</span>
+                <UiButton
+                  type="button"
+                  onClick={() => void onCreateEmbeddedWallet()}
+                  disabled={walletSetupCreating}
+                  loading={walletSetupCreating}
+                  variant="primary"
+                  size="sm"
+                  className="min-h-11 min-w-11 px-4 sm:min-h-9"
+                >
+                  {walletSetupCreating ? "Creating..." : "Create wallet"}
+                </UiButton>
+              </div>
+            ) : (
+              <div className="space-y-2.5">
+                {verifiedWalletWins.length > 0 ? (
+                  <>
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-400/38 bg-[#172921]/92 px-3.5 py-2.5 text-sm">
+                      <span className="font-semibold text-[#f3ece1]">
+                        Claimable epoch &amp; Near-Miss wins ({verifiedWalletWins.length} round{verifiedWalletWins.length === 1 ? "" : "s"})
+                      </span>
+                      <span className="lore-nums font-bold text-emerald-300">
+                        {formatLineaWeiAmountDisplay(totalEpochClaimableWei, 4)} LINEA
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                      {verifiedWalletWins.slice(0, 8).map((win) => (
+                        <div
+                          key={win.epoch}
+                          className="flex items-center justify-between gap-2 rounded-xl border border-[#454a54]/50 bg-[#1b1d21]/95 px-3 py-2 text-xs"
+                        >
+                          <div className="min-w-0">
+                            <span className="lore-nums font-bold text-[#f3ece1]">Round #{win.epoch}</span>
+                            <span className="lore-nums ml-2 font-semibold text-emerald-300">
+                              +{formatLineaWeiAmountDisplay(parseNonNegativeLineaWei(win.amountWei), 4)} LINEA
+                            </span>
+                          </div>
+                          {onClaim && (
+                            <UiButton
+                              type="button"
+                              onClick={() => onClaim(win.epoch)}
+                              disabled={isClaiming}
+                              loading={isClaiming}
+                              variant="warning"
+                              size="sm"
+                              className="min-h-11 min-w-11 px-3 sm:min-h-8"
+                            >
+                              {isClaiming ? "Claiming..." : "Claim"}
+                            </UiButton>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </>
+                ) : (
+                  <div className="rounded-xl border border-[#454a54]/45 bg-[#1b1d21]/92 px-3.5 py-2.5 text-[13px] text-[#cbbda9]">
+                    {isScanning || rewardScanState?.status === "loading" || rewardScanState?.status === "refreshing"
+                      ? "Checking on-chain epoch and Near-Miss rewards..."
+                      : rewardScanState?.status === "verified"
+                        ? "No unclaimed epoch or Near-Miss rewards found for this wallet."
+                        : "Use Scan Rewards to check recent rounds for unclaimed epoch or Near-Miss payouts."}
+                  </div>
+                )}
+
+                {totalVaultAndStandingWei > 0n && (
+                  <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-400/38 bg-[#162721]/92 px-3.5 py-3 text-sm">
+                    <div className="min-w-0">
+                      <div className="font-semibold text-emerald-200">
+                        Vault{standingClaimableWei > 0n ? " + Batch Order Payouts" : " Balance"}
+                      </div>
+                      <div className="lore-nums mt-0.5 text-base font-extrabold text-[#f3ece1]">
+                        {formatLineaWeiAmountDisplay(totalVaultAndStandingWei, 4)} LINEA
+                      </div>
+                    </div>
+                    {onClaimAndWithdrawVault && (
+                      <UiButton
+                        type="button"
+                        onClick={() => void onClaimAndWithdrawVault()}
+                        disabled={isVaultBusy || isClaiming}
+                        loading={isVaultBusy}
+                        variant="success"
+                        size="sm"
+                        className="min-h-11 min-w-11 px-4 sm:min-h-9"
+                      >
+                        {isVaultBusy ? "Processing..." : "Claim & Withdraw Vault"}
+                      </UiButton>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+          </UiPanel>
+        )}
+
         {claimableDrops.length > 0 && (
           <UiPanel
             data-testid="season-xp-claim-panel"
@@ -452,7 +672,9 @@ export const RewardsXpPanel = React.memo(function RewardsXpPanel({
                   "mb-3 rounded-lg border px-3 py-2 text-[13px]",
                   claimFeedback.tone === "success"
                     ? "border-emerald-400/38 bg-[#172b23] text-emerald-100"
-                    : "border-red-400/42 bg-[#2b1418] text-red-100",
+                    : claimFeedback.tone === "warning"
+                      ? "border-amber-400/42 bg-[#2a1f14] text-amber-100"
+                      : "border-red-400/42 bg-[#2b1418] text-red-100",
                 )}
               >
                 {claimFeedback.message}
@@ -517,6 +739,7 @@ export const RewardsXpPanel = React.memo(function RewardsXpPanel({
                     ) : (
                       <UiButton
                         data-testid={`claim-season-reward-week-${drop.week}`}
+                        aria-busy={isThisClaiming || isClaimStatusLoading || undefined}
                         onClick={() => handleClaimWeek(drop)}
                         disabled={!walletAddress || !onClaimSeasonReward || claimingWeek !== null || isClaimStatusLoading}
                         loading={isThisClaiming}
@@ -527,7 +750,9 @@ export const RewardsXpPanel = React.memo(function RewardsXpPanel({
                         {!walletAddress
                           ? "Connect wallet"
                           : isThisClaiming
-                            ? "Claiming..."
+                            ? claimingPhase === "confirming"
+                              ? "Confirming..."
+                              : "Signing..."
                             : isClaimStatusLoading
                               ? "Verifying..."
                               : "Claim Season Reward"}

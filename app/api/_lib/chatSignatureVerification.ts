@@ -17,6 +17,7 @@ export type ChatSignatureRpcWitness = {
     address: Address;
     message: string;
     signature: Hex;
+    blockNumber?: bigint;
   }) => Promise<boolean>;
 };
 
@@ -84,6 +85,7 @@ export async function verifyChatWalletMessage(options: {
   message: string;
   signature: Hex;
   rpcWitnesses: readonly ChatSignatureRpcWitness[];
+  blockNumber?: bigint;
 }) {
   try {
     const recoveredAddress = await recoverMessageAddress({
@@ -111,6 +113,7 @@ export async function verifyChatWalletMessage(options: {
       address: options.address,
       message: options.message,
       signature: options.signature,
+      ...(options.blockNumber !== undefined ? { blockNumber: options.blockNumber } : {}),
     })),
   );
   return verdicts[0] === verdicts[1] && verdicts[0] === true;

@@ -44,19 +44,36 @@ function parseStoredChunkReloadAt(value: string | null, now: number): number | n
   return parsed;
 }
 
+function hasRecentChunkReloadUrlParam(now: number): boolean {
+  if (typeof window === "undefined" || !window.location?.href) return false;
+  try {
+    const url = new URL(window.location.href);
+    const paramAt = parseStoredChunkReloadAt(url.searchParams.get(CHUNK_RELOAD_PARAM), now);
+    return paramAt !== null && now - paramAt < CHUNK_RELOAD_WINDOW_MS;
+  } catch {
+    return false;
+  }
+}
+
 export function shouldAttemptChunkReloadOnce(
   storage: StorageLike | null | undefined,
   now: number = Date.now(),
 ): boolean {
-  if (!storage) return true;
   const currentNow = normalizeChunkReloadNow(now);
   if (currentNow === null) return false;
-  const raw = storage.getItem(CHUNK_RELOAD_KEY);
-  const lastAt = parseStoredChunkReloadAt(raw, currentNow);
-  const alreadyRetried = lastAt !== null && currentNow - lastAt < CHUNK_RELOAD_WINDOW_MS;
-  if (alreadyRetried) return false;
-  storage.setItem(CHUNK_RELOAD_KEY, String(currentNow));
-  return true;
+  if (hasRecentChunkReloadUrlParam(currentNow)) return false;
+  if (!storage) return false;
+  try {
+    const raw = storage.getItem(CHUNK_RELOAD_KEY);
+    const lastAt = parseStoredChunkReloadAt(raw, currentNow);
+    const alreadyRetried = lastAt !== null && currentNow - lastAt < CHUNK_RELOAD_WINDOW_MS;
+    if (alreadyRetried) return false;
+    storage.setItem(CHUNK_RELOAD_KEY, String(currentNow));
+    return true;
+  } catch {
+    // Blocked sessionStorage (private mode / strict sandbox) must not trigger infinite reload loops.
+    return false;
+  }
 }
 
 export function clearExpiredChunkReloadAttempt(

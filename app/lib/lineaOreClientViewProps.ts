@@ -11,6 +11,7 @@ import {
   buildPageTabContentProps,
   buildSidebarProps,
   buildWalletShellProps,
+  type LineaOreClientSectionStabilizers,
 } from "./lineaOreClientSectionBuilders";
 import type { CurrentRoundEvidence } from "./currentRoundEvidence";
 
@@ -32,35 +33,13 @@ interface CreateLineaOreClientViewPropsOptions {
   balanceWarningDismissed: boolean;
   chatOpen: PageTabContentProps["hubProps"]["chatOpen"];
   claimAll: SidebarProps["onClaimAll"];
-  claimAllDeep: WalletSettingsProps["onDeepClaimAll"];
-  claimConnectedResolverRewards: WalletSettingsProps["onClaimConnectedResolverRewards"];
-  claimEmbeddedResolverRewards: WalletSettingsProps["onClaimEmbeddedResolverRewards"];
   claimReward: SidebarProps["onClaim"];
   closeWalletSettings: WalletSettingsProps["onClose"];
   coldBootDefaults: boolean;
   currentRoundEvidence: CurrentRoundEvidence;
   createEmbeddedWallet: WalletSettingsProps["onCreateEmbeddedWallet"];
-  deepClaimOne: WalletSettingsProps["onDeepClaimOne"];
-  deepScan: WalletSettingsProps["onDeepScan"];
-  deepScanClaiming: WalletSettingsProps["deepScanClaiming"];
-  deepScanProgress: WalletSettingsProps["deepScanProgress"];
-  deepScanScanning: WalletSettingsProps["deepScanScanning"];
-  deepScanStop: WalletSettingsProps["onDeepScanStop"];
-  deepScanWins: WalletSettingsProps["deepScanWins"];
-  connectedResolverRewards: WalletSettingsProps["connectedResolverRewards"];
-  connectedResolverRewardsWei: WalletSettingsProps["connectedResolverRewardsWei"];
-  depositEthAmount: string;
-  depositTokenAmount: string;
-  deposits: PageTabContentProps["analyticsProps"]["deposits"];
-  depositsError: PageTabContentProps["analyticsProps"]["depositsError"];
-  depositsLastLoadedAt: PageTabContentProps["analyticsProps"]["depositsLastLoadedAt"];
-  depositsReadState: PageTabContentProps["analyticsProps"]["depositReadState"];
-  depositsLoading: PageTabContentProps["analyticsProps"]["depositsLoading"];
-  depositsMetadataLoading: PageTabContentProps["analyticsProps"]["depositsMetadataLoading"];
   dismissBalanceWarning: PageTabContentProps["onDismissBalanceWarning"];
   embeddedAddressCopied: WalletSettingsProps["embeddedAddressCopied"];
-  embeddedResolverRewards: WalletSettingsProps["embeddedResolverRewards"];
-  embeddedResolverRewardsWei: WalletSettingsProps["embeddedResolverRewardsWei"];
   embeddedWalletAddress: string | null;
   embeddedWalletSyncing: PageTabContentProps["hubProps"]["embeddedWalletSyncing"];
   walletSetupCreating: boolean;
@@ -70,10 +49,6 @@ interface CreateLineaOreClientViewPropsOptions {
   exportEmbeddedWallet: WalletSettingsProps["onExportEmbeddedWallet"];
   externalWalletAddress: string | null;
   externalWalletWrongNetwork?: WalletSettingsProps["externalWalletWrongNetwork"];
-  isReconcilingPendingTx?: WalletSettingsProps["isReconcilingPendingTx"];
-  reconcilePendingMiningTx?: WalletSettingsProps["onReconcilePendingTx"];
-  fetchDeposits: PageTabContentProps["analyticsProps"]["onLoadDeposits"];
-  fetchWalletTransfers: WalletSettingsProps["onLoadWalletTransfers"];
   formattedLineaBalance: PageTabContentProps["hubProps"]["formattedBalance"];
   tokenBalanceWei?: bigint | null;
   currentAllowance?: bigint | null;
@@ -86,14 +61,10 @@ interface CreateLineaOreClientViewPropsOptions {
   handleAutoMineWithGuard: PageTabContentProps["hubProps"]["handleAutoMineWithGuard"];
   handleBackupConfirm: WalletShellProps["backupProps"]["onConfirm"];
   handleCopyEmbeddedAddress: WalletSettingsProps["onCopyEmbeddedAddress"];
-  handleDepositEthToEmbedded: WalletSettingsProps["onDepositEthToEmbedded"];
-  handleDepositTokenToEmbedded: WalletSettingsProps["onDepositTokenToEmbedded"];
   handleManualMineWithGuard: PageTabContentProps["hubProps"]["handleManualMineWithGuard"];
   handleReinvestWithGuard?: PageTabContentProps["hubProps"]["handleReinvestWithGuard"];
   isReinvesting?: PageTabContentProps["hubProps"]["isReinvesting"];
   handleTabChange: SidebarProps["onTabChange"];
-  handleWithdrawEthToExternal: WalletSettingsProps["onWithdrawEthToExternal"];
-  handleWithdrawToExternal: WalletSettingsProps["onWithdrawToExternal"];
   hasMyWinningBet: PageTabContentProps["hubProps"]["hasMyWinningBet"];
   headerEthBalanceStatus: HeaderProps["privyEthBalanceStatus"];
   headerLineaBalance: HeaderProps["privyTokenBalance"];
@@ -104,32 +75,17 @@ interface CreateLineaOreClientViewPropsOptions {
   historyViewData: PageTabContentProps["analyticsProps"]["historyViewData"];
   isAnalyzing: PageTabContentProps["hubProps"]["isAnalyzing"];
   isAutoMining: PageTabContentProps["hubProps"]["isAutoMining"];
-  isCancellingPendingTx: WalletSettingsProps["isCancellingPendingTx"];
   isClaiming: SidebarProps["isClaiming"];
-  isClaimingConnectedResolverRewards: WalletSettingsProps["isClaimingConnectedResolverRewards"];
-  isClaimingEmbeddedResolverRewards: WalletSettingsProps["isClaimingEmbeddedResolverRewards"];
   isDailyJackpot: PageTabContentProps["hubProps"]["isDailyJackpot"];
   isDeepScanning: SidebarProps["isDeepScanning"];
-  isDepositingEth: WalletSettingsProps["isDepositingEth"];
-  isDepositingToken: WalletSettingsProps["isDepositingToken"];
-  isPageVisible: SidebarProps["isPageVisible"];
+  isPageVisible: boolean;
   isPending: PageTabContentProps["hubProps"]["isPending"];
-  isRefreshingPendingTx: WalletSettingsProps["isRefreshingPendingTx"];
   isRevealing: HeaderProps["isRevealing"];
   isScanning: SidebarProps["isScanning"];
   isWalletSettingsOpen: WalletShellProps["showWalletSettings"];
   isWeeklyJackpot: PageTabContentProps["hubProps"]["isWeeklyJackpot"];
-  isWithdrawing: WalletSettingsProps["isWithdrawing"];
-  isWithdrawingEth: WalletSettingsProps["isWithdrawingEth"];
   jackpotAmount: PageTabContentProps["hubProps"]["jackpotAmount"];
   jackpotInfo: HeaderProps["jackpotInfo"];
-  jackpotHistory: PageTabContentProps["analyticsProps"]["jackpotHistory"];
-  jackpotHistoryError: PageTabContentProps["analyticsProps"]["jackpotHistoryError"];
-  jackpotHistoryLoading: PageTabContentProps["analyticsProps"]["jackpotHistoryLoading"];
-  leaderboardsData: PageTabContentProps["leaderboardsProps"]["data"];
-  leaderboardsError: PageTabContentProps["leaderboardsProps"]["error"];
-  leaderboardsLoading: PageTabContentProps["leaderboardsProps"]["loading"];
-  leaderboardsRefetch: PageTabContentProps["leaderboardsProps"]["refetch"];
   liveStateReady: PageTabContentProps["hubProps"]["liveStateReady"];
   timerReady: HeaderProps["timerReady"];
   lowEthBalance: boolean;
@@ -138,24 +94,16 @@ interface CreateLineaOreClientViewPropsOptions {
   normalizedEmbeddedAddress?: `0x${string}`;
   onChatOpenChange: React.ComponentProps<typeof FloatingActions>["onChatOpenChange"];
   openWalletSettings: HeaderProps["onOpenWalletSettings"];
-  pendingTransactionStatus: WalletSettingsProps["pendingTransactionStatus"];
   recentWins: HeaderProps["recentWins"];
   reducedMotion: boolean;
-  refreshDeposits: PageTabContentProps["analyticsProps"]["onRefreshDeposits"];
-  refreshJackpotHistory: PageTabContentProps["analyticsProps"]["onRefreshJackpotHistory"];
-  refreshPendingTransactionStatus: WalletSettingsProps["onRefreshPendingTx"];
   rolloverAmount: HeaderProps["rolloverAmount"];
   runningParams: PageTabContentProps["hubProps"]["runningParams"];
   rewardScanState: SidebarProps["rewardScanState"];
   scanRewards: PageTabContentProps["hubProps"]["onScan"];
   selectedTilesCount: PageTabContentProps["hubProps"]["selectedTilesCount"];
   setTiles: PageTabContentProps["hubProps"]["onQuickPickTiles"];
-  setDepositEthAmount: WalletSettingsProps["onDepositEthAmountChange"];
-  setDepositTokenAmount: WalletSettingsProps["onDepositTokenAmountChange"];
   setReducedMotion: WalletSettingsProps["onReducedMotionChange"];
   setSoundEnabled: WalletSettingsProps["onSoundSettingChange"];
-  setWithdrawAmount: WalletSettingsProps["onWithdrawAmountChange"];
-  setWithdrawEthAmount: WalletSettingsProps["onWithdrawEthAmountChange"];
   showSelectionOnGrid: PageTabContentProps["hubProps"]["showSelectionOnGrid"];
   soundMuted: HeaderProps["muted"];
   soundSettings: WalletSettingsProps["soundSettings"];
@@ -163,43 +111,36 @@ interface CreateLineaOreClientViewPropsOptions {
   tileViewData: PageTabContentProps["hubProps"]["tileViewData"];
   timeLeft: HeaderProps["timeLeft"];
   toggleSoundMute: HeaderProps["onToggleMute"];
-  totalDeposited: PageTabContentProps["analyticsProps"]["totalDeposited"];
   unclaimedWins: SidebarProps["unclaimedWins"];
   visibleHotTiles: SidebarProps["hotTiles"];
   visualEpoch: HeaderProps["visualEpoch"];
-  walletTransfers: WalletSettingsProps["walletTransfers"];
-  walletTransfersLoading: WalletSettingsProps["walletTransfersLoading"];
   walletAuthenticated: PageTabContentProps["hubProps"]["walletAuthenticated"];
   walletConnected: PageTabContentProps["hubProps"]["walletConnected"];
   winningTileId: PageTabContentProps["hubProps"]["winningTileId"];
-  withdrawAmount: string;
-  withdrawEthAmount: string;
-  cancelPendingTransaction: WalletSettingsProps["onCancelPendingTx"];
   onClaimSeasonReward?: NonNullable<PageTabContentProps["rewardsProps"]>["onClaimSeasonReward"];
   wrongNetwork?: boolean;
   targetChainName?: string;
   isSwitchingNetwork?: boolean;
   onSwitchNetwork?: () => void;
-  withdrawFeedback?: WalletSettingsProps["withdrawFeedback"];
-  depositFeedback?: WalletSettingsProps["depositFeedback"];
   exportKeyError?: string | null;
   lineaBalanceWei?: bigint | null;
   ethBalanceWei?: bigint | null;
-  minEthWithdrawReserveWei?: bigint;
-  minEthForGas?: number;
+  minEthWithdrawReserveWei: bigint;
+  minEthForGas: number;
+  embeddedTokenBalance: WalletSettingsProps["embeddedTokenBalance"];
+  embeddedEthBalance: WalletSettingsProps["embeddedEthBalance"];
+  writeContractAsync: WalletSettingsProps["writeContractAsync"];
+  sendTransactionSilent?: WalletSettingsProps["sendTransactionSilent"];
+  sendTransactionFromExternal: WalletSettingsProps["sendTransactionFromExternal"];
+  publicClient?: WalletSettingsProps["publicClient"];
+  refetchEmbeddedEthBalance: WalletSettingsProps["refetchEmbeddedEthBalance"];
+  refetchEmbeddedTokenBalance: WalletSettingsProps["refetchEmbeddedTokenBalance"];
+  notify: WalletSettingsProps["notify"];
+  onRewardClaimed?: WalletSettingsProps["onRewardClaimed"];
   demoSimulation?: PageTabContentProps["hubProps"]["demoSimulation"];
   demoRound?: HeaderProps["demoRound"];
   vaultProps?: PageTabContentProps["hubProps"]["vaultProps"];
-}
-
-function findJackpotHistoryAmount(
-  entries: PageTabContentProps["analyticsProps"]["jackpotHistory"],
-  kind: "daily" | "weekly",
-  epochs: Array<string | null | undefined>,
-) {
-  const epochSet = new Set(epochs.filter((epoch): epoch is string => Boolean(epoch)));
-  const entry = entries.find((item) => item.kind === kind && epochSet.has(item.epoch));
-  return entry?.amountNum ?? 0;
+  sectionStabilizers?: LineaOreClientSectionStabilizers;
 }
 
 export function derivePreviousGridEpoch(gridDisplayEpoch: string | null | undefined): string | null {
@@ -220,36 +161,14 @@ export function createLineaOreClientViewProps({
   balanceWarningDismissed,
   chatOpen,
   claimAll,
-  claimAllDeep,
-  claimConnectedResolverRewards,
-  claimEmbeddedResolverRewards,
   claimReward,
   closeWalletSettings,
   coldBootDefaults,
   currentRoundEvidence,
   createEmbeddedWallet,
-  deepClaimOne,
-  deepScan,
-  deepScanClaiming,
-  deepScanProgress,
   vaultProps,
-  deepScanScanning,
-  deepScanStop,
-  deepScanWins,
-  connectedResolverRewards,
-  connectedResolverRewardsWei,
-  depositEthAmount,
-  depositTokenAmount,
-  deposits,
-  depositsError,
-  depositsLastLoadedAt,
-  depositsReadState,
-  depositsLoading,
-  depositsMetadataLoading,
   dismissBalanceWarning,
   embeddedAddressCopied,
-  embeddedResolverRewards,
-  embeddedResolverRewardsWei,
   embeddedWalletAddress,
   embeddedWalletSyncing,
   walletSetupCreating,
@@ -258,10 +177,8 @@ export function createLineaOreClientViewProps({
   epochBlocksChange = null,
   exportEmbeddedWallet,
   externalWalletAddress,
-  fetchDeposits,
-  fetchWalletTransfers,
   formattedLineaBalance,
-  tokenBalanceWei,
+  tokenBalanceWei = null,
   currentAllowance = null,
   manualBetStage = null,
   onLogout,
@@ -272,14 +189,10 @@ export function createLineaOreClientViewProps({
   handleAutoMineWithGuard,
   handleBackupConfirm,
   handleCopyEmbeddedAddress,
-  handleDepositEthToEmbedded,
-  handleDepositTokenToEmbedded,
   handleManualMineWithGuard,
   handleReinvestWithGuard,
-  isReinvesting,
+  isReinvesting = false,
   handleTabChange,
-  handleWithdrawEthToExternal,
-  handleWithdrawToExternal,
   hasMyWinningBet,
   headerEthBalanceStatus,
   headerLineaBalance,
@@ -290,58 +203,35 @@ export function createLineaOreClientViewProps({
   historyViewData,
   isAnalyzing,
   isAutoMining,
-  isCancellingPendingTx,
   isClaiming,
-  isClaimingConnectedResolverRewards,
-  isClaimingEmbeddedResolverRewards,
   isDailyJackpot,
   isDeepScanning,
-  isDepositingEth,
-  isDepositingToken,
   isPageVisible,
   isPending,
-  isRefreshingPendingTx,
   isRevealing,
   isScanning,
   isWalletSettingsOpen,
   isWeeklyJackpot,
-  isWithdrawing,
-  isWithdrawingEth,
   jackpotAmount,
-  jackpotHistory,
-  jackpotHistoryError,
-  jackpotHistoryLoading,
   jackpotInfo,
-  leaderboardsData,
-  leaderboardsError,
-  leaderboardsLoading,
-  leaderboardsRefetch,
   liveStateReady,
   timerReady,
   lowEthBalance,
   lowTokenBalance,
-  chatWalletAddress,
+  chatWalletAddress = null,
   normalizedEmbeddedAddress,
   onChatOpenChange,
   openWalletSettings,
-  pendingTransactionStatus,
   recentWins,
   reducedMotion,
-  refreshDeposits,
-  refreshJackpotHistory,
-  refreshPendingTransactionStatus,
   rolloverAmount,
   runningParams,
   rewardScanState,
   scanRewards,
   selectedTilesCount,
   setTiles,
-  setDepositEthAmount,
-  setDepositTokenAmount,
   setReducedMotion,
   setSoundEnabled,
-  setWithdrawAmount,
-  setWithdrawEthAmount,
   showSelectionOnGrid,
   soundMuted,
   soundSettings,
@@ -349,51 +239,38 @@ export function createLineaOreClientViewProps({
   tileViewData,
   timeLeft,
   toggleSoundMute,
-  totalDeposited,
   unclaimedWins,
   visibleHotTiles,
   visualEpoch,
-  walletTransfers,
-  walletTransfersLoading,
   walletAuthenticated,
   walletConnected,
   winningTileId,
-  withdrawAmount,
-  withdrawEthAmount,
-  cancelPendingTransaction,
   onClaimSeasonReward,
   wrongNetwork = false,
   targetChainName,
   isSwitchingNetwork = false,
   onSwitchNetwork,
-  withdrawFeedback,
-  depositFeedback,
   exportKeyError,
   lineaBalanceWei,
   ethBalanceWei,
   minEthWithdrawReserveWei,
   minEthForGas,
-  isReconcilingPendingTx,
-  reconcilePendingMiningTx,
+  embeddedTokenBalance,
+  embeddedEthBalance,
+  writeContractAsync,
+  sendTransactionSilent,
+  sendTransactionFromExternal,
+  publicClient,
+  refetchEmbeddedEthBalance,
+  refetchEmbeddedTokenBalance,
+  notify,
+  onRewardClaimed,
   externalWalletWrongNetwork = false,
   demoSimulation,
   demoRound = null,
+  sectionStabilizers,
 }: CreateLineaOreClientViewPropsOptions) {
   const previousGridEpoch = derivePreviousGridEpoch(gridDisplayEpoch);
-  const dailyHistoryAmount = isDailyJackpot
-    ? findJackpotHistoryAmount(jackpotHistory, "daily", [
-        jackpotInfo?.lastDailyJackpotEpoch,
-        gridDisplayEpoch,
-        previousGridEpoch,
-      ])
-    : 0;
-  const weeklyHistoryAmount = isWeeklyJackpot
-    ? findJackpotHistoryAmount(jackpotHistory, "weekly", [
-        jackpotInfo?.lastWeeklyJackpotEpoch,
-        gridDisplayEpoch,
-        previousGridEpoch,
-      ])
-    : 0;
   const candidateJackpotEpochs = new Set(
     [gridDisplayEpoch, previousGridEpoch].filter((item): item is string => Boolean(item)),
   );
@@ -405,12 +282,8 @@ export function createLineaOreClientViewProps({
     jackpotInfo?.lastWeeklyJackpotEpoch && candidateJackpotEpochs.has(jackpotInfo.lastWeeklyJackpotEpoch)
       ? jackpotInfo.lastWeeklyJackpotAmount
       : 0;
-  const dailyJackpotFallbackAmount = isDailyJackpot
-    ? (dailyInfoAmount || dailyHistoryAmount)
-    : 0;
-  const weeklyJackpotFallbackAmount = isWeeklyJackpot
-    ? (weeklyInfoAmount || weeklyHistoryAmount)
-    : 0;
+  const dailyJackpotFallbackAmount = isDailyJackpot ? dailyInfoAmount : 0;
+  const weeklyJackpotFallbackAmount = isWeeklyJackpot ? weeklyInfoAmount : 0;
   const jackpotFallbackAmount = dailyJackpotFallbackAmount + weeklyJackpotFallbackAmount;
 
   return {
@@ -440,7 +313,7 @@ export function createLineaOreClientViewProps({
         (vaultProps?.totalClaimable?.standingNearMiss ?? 0n),
       isVaultBusy: vaultProps?.isBusy ?? false,
       onClaimAndWithdrawVault: vaultProps?.onClaimAndWithdrawAll,
-    }),
+    }, sectionStabilizers),
     headerProps: buildHeaderProps({
       actualCurrentEpoch,
       gridDisplayEpoch,
@@ -463,13 +336,12 @@ export function createLineaOreClientViewProps({
       soundMuted,
       toggleSoundMute,
       recentWins,
-      jackpotHistory,
       reducedMotion,
       isPageVisible,
       epochDurationChange,
       epochBlocksChange,
       demoRound,
-    }),
+    }, sectionStabilizers),
     walletShellProps: buildWalletShellProps({
       backupGateVersion,
       embeddedWalletAddress,
@@ -482,59 +354,15 @@ export function createLineaOreClientViewProps({
       externalWalletAddress,
       formattedPrivyBalance,
       formattedPrivyEthBalance,
-      withdrawAmount,
-      withdrawEthAmount,
-      depositEthAmount,
-      depositTokenAmount,
-      isWithdrawing,
-      isWithdrawingEth,
-      isDepositingEth,
-      isDepositingToken,
-      setWithdrawAmount,
-      setWithdrawEthAmount,
-      setDepositEthAmount,
-      setDepositTokenAmount,
       createEmbeddedWallet,
       walletSetupCreating,
       walletSetupError,
       handleCopyEmbeddedAddress,
       embeddedAddressCopied,
-      handleWithdrawToExternal,
-      handleWithdrawEthToExternal,
-      handleDepositEthToEmbedded,
-      handleDepositTokenToEmbedded,
-      walletTransfers,
-      walletTransfersLoading,
-      fetchWalletTransfers,
-      deepScanWins,
-      deepScanScanning,
-      deepScanClaiming,
-      deepScanProgress,
-      deepScan,
-      deepScanStop,
-      deepClaimOne,
-      claimAllDeep,
-      connectedResolverRewards,
-      connectedResolverRewardsWei,
-      embeddedResolverRewards,
-      embeddedResolverRewardsWei,
-      isClaimingConnectedResolverRewards,
-      isClaimingEmbeddedResolverRewards,
-      claimConnectedResolverRewards,
-      claimEmbeddedResolverRewards,
       soundSettings,
       setSoundEnabled,
       reducedMotion,
       setReducedMotion,
-      pendingTransactionStatus,
-      isRefreshingPendingTx,
-      isCancellingPendingTx,
-      isReconcilingPendingTx,
-      refreshPendingTransactionStatus,
-      cancelPendingTransaction,
-      reconcilePendingMiningTx,
-      withdrawFeedback,
-      depositFeedback,
       exportKeyError,
       lineaBalanceWei,
       ethBalanceWei,
@@ -544,31 +372,30 @@ export function createLineaOreClientViewProps({
       isSwitchingNetwork,
       targetChainName,
       onSwitchNetwork,
-    }),
+      embeddedTokenBalance,
+      embeddedEthBalance,
+      writeContractAsync,
+      sendTransactionSilent,
+      sendTransactionFromExternal,
+      publicClient,
+      refetchEmbeddedEthBalance,
+      refetchEmbeddedTokenBalance,
+      notify,
+      openWalletSettings,
+      isPageVisible,
+      onRewardClaimed,
+    }, sectionStabilizers),
     pageTabContentProps: buildPageTabContentProps({
       activeTab,
+      isPageVisible,
+      address: address ?? null,
+      externalWalletAddress,
       alreadyBetInCurrentRound,
       normalizedEmbeddedAddress,
       historyViewData,
       historyError,
       historyLoading,
       historyRefreshing,
-      deposits,
-      depositsLoading,
-      depositsMetadataLoading,
-      depositsLastLoadedAt,
-      depositsReadState,
-      depositsError,
-      totalDeposited,
-      fetchDeposits,
-      refreshDeposits,
-      jackpotHistory,
-      jackpotHistoryLoading,
-      jackpotHistoryError,
-      refreshJackpotHistory,
-      walletTransfers,
-      walletTransfersLoading,
-      fetchWalletTransfers,
       autoMinePhase,
       autoMineProgress,
       readOnlyReason,
@@ -623,10 +450,6 @@ export function createLineaOreClientViewProps({
       hasMyWinningBet,
       rolloverAmount,
       recentWins,
-      leaderboardsData,
-      leaderboardsLoading,
-      leaderboardsError,
-      leaderboardsRefetch,
       lowTokenBalance,
       balanceWarningDismissed,
       dismissBalanceWarning,
@@ -642,11 +465,11 @@ export function createLineaOreClientViewProps({
         walletAddress: address ?? normalizedEmbeddedAddress ?? null,
         onClaimSeasonReward,
       },
-    }),
+    }, sectionStabilizers),
     floatingActionsProps: buildFloatingActionsProps({
       chatWalletAddress,
       onChatOpenChange,
       chatOpen,
-    }),
+    }, sectionStabilizers),
   };
 }

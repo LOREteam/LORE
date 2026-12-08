@@ -63,6 +63,7 @@ export interface WalletSettingsModalProps {
   isRefreshingPendingTx: boolean;
   isCancellingPendingTx: boolean;
   isReconcilingPendingTx?: boolean;
+  hasPendingMiningApproval?: boolean;
   onRefreshPendingTx: (replacementHash?: string) => void | Promise<unknown>;
   onCancelPendingTx: () => void;
   onReconcilePendingTx?: () => void | Promise<unknown>;

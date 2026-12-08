@@ -1,12 +1,15 @@
 import { NextResponse } from "next/server";
 import { encodeFunctionData, keccak256, toHex } from "viem";
-import type { Hex } from "viem";
+import type { Abi, Hex, PublicClient } from "viem";
 import {
   assertKeeperFeeBudget,
   getKeeperDailyBudgetPolicy,
   getKeeperFeeOverrides,
 } from "../../lib/lineaFees";
-import { recordLineaEstimateGasShadow } from "../../lib/lineaEstimateGasShadow";
+import {
+  estimateLineaGasAndFees,
+  recordLineaEstimateGasShadow,
+} from "../../lib/lineaEstimateGasShadow";
 import {
   assertKeeperReceiptFinality,
   assertKeeperSignedTransactionIntegrity,
@@ -55,6 +58,7 @@ import {
 
 const INSUFFICIENT_FUNDS_RETRY_MS = 300_000;
 const RESOLVE_RECEIPT_TIMEOUT_MS = 25_000;
+const BOOTSTRAP_STALE_PENDING_EXPIRY_MS = 30 * 60 * 1000;
 const RESOLVE_GAS_BUFFER_PERCENT = 150n;
 const ZERO_CONTENT_LENGTH_RE = /^0$/;
 const BOOTSTRAP_PENDING_RESOLVE_META_KEY = "bootstrap:pendingResolve:v1";
@@ -231,12 +235,14 @@ async function readBootstrapResolveStep(
   revealBlock: bigint;
   headBlock: bigint;
 }> {
-  const [epochData, headBlock, epochEndBlockRaw, soloPausedRaw] = await Promise.all([
+  const headBlock = await client.getBlockNumber();
+  const [epochData, epochEndBlockRaw] = await Promise.all([
     client.readContract({
       address: CONTRACT_ADDRESS,
       abi: BOOTSTRAP_RESOLVE_ABI,
       functionName: "epochs",
       args: [epoch],
+      blockNumber: headBlock,
     }) as Promise<
       readonly [
         bigint,
@@ -253,31 +259,30 @@ async function readBootstrapResolveStep(
         bigint | number,
       ]
     >,
-    client.getBlockNumber(),
     client.readContract({
       address: CONTRACT_ADDRESS,
       abi: BOOTSTRAP_RESOLVE_ABI,
       functionName: "epochEndBlock",
+      blockNumber: headBlock,
     }) as Promise<bigint | number>,
-    client
-      .readContract({
-        address: CONTRACT_ADDRESS,
-        abi: BOOTSTRAP_GAME_ABI,
-        functionName: "isSoloStandingPaused",
-      })
-      .catch(() => false),
   ]);
   const revealBlock = BigInt(epochData[4]);
   const resolveCommitted = Boolean(epochData[6]);
   const resolved = Boolean(epochData[7]);
   if (resolved) return { step: "already_resolved", revealBlock, headBlock };
-  if (Boolean(soloPausedRaw)) return { step: "solo_standing_paused", revealBlock: 0n, headBlock };
   if (!resolveCommitted) {
     // V11.2 block-anchored 1-tx resolve: entropy block is epochEndBlock + 1 (strictly after betting closes).
     const fastTarget = BigInt(epochEndBlockRaw) + 1n;
     if (headBlock <= fastTarget) {
       return { step: "wait_reveal", revealBlock: fastTarget, headBlock };
     }
+    const soloPausedRaw = await client.readContract({
+      address: CONTRACT_ADDRESS,
+      abi: BOOTSTRAP_GAME_ABI,
+      functionName: "isSoloStandingPaused",
+      blockNumber: headBlock,
+    });
+    if (Boolean(soloPausedRaw)) return { step: "solo_standing_paused", revealBlock: 0n, headBlock };
     if (headBlock > fastTarget + 255n) {
       return { step: "commitResolve", revealBlock: fastTarget, headBlock };
     }
@@ -286,6 +291,13 @@ async function readBootstrapResolveStep(
   if (headBlock <= revealBlock) {
     return { step: "wait_reveal", revealBlock, headBlock };
   }
+  const soloPausedRaw = await client.readContract({
+    address: CONTRACT_ADDRESS,
+    abi: BOOTSTRAP_GAME_ABI,
+    functionName: "isSoloStandingPaused",
+    blockNumber: headBlock,
+  });
+  if (Boolean(soloPausedRaw)) return { step: "solo_standing_paused", revealBlock: 0n, headBlock };
   if (headBlock > revealBlock + 255n) {
     return { step: "recommitResolve", revealBlock, headBlock };
   }
@@ -309,29 +321,33 @@ function readAgreedBootstrapResolveStep(
 async function readBootstrapEligibility(
   client: BootstrapPublicClient,
 ): Promise<KeeperEligibilityObservation> {
-  const [epoch, endTime, epochEndBlockRaw, headBlock] = await Promise.all([
+  const headBlock = await client.getBlockNumber();
+  const [epoch, endTime, epochEndBlockRaw] = await Promise.all([
     client.readContract({
       address: CONTRACT_ADDRESS,
       abi: BOOTSTRAP_RESOLVE_ABI,
       functionName: "currentEpoch",
+      blockNumber: headBlock,
     }) as Promise<bigint>,
     client.readContract({
       address: CONTRACT_ADDRESS,
       abi: BOOTSTRAP_RESOLVE_ABI,
       functionName: "epochEndTime",
+      blockNumber: headBlock,
     }) as Promise<bigint>,
     client.readContract({
       address: CONTRACT_ADDRESS,
       abi: BOOTSTRAP_RESOLVE_ABI,
       functionName: "epochEndBlock",
+      blockNumber: headBlock,
     }) as Promise<bigint | number>,
-    client.getBlockNumber(),
   ]);
   const epochData = (await client.readContract({
     address: CONTRACT_ADDRESS,
     abi: BOOTSTRAP_RESOLVE_ABI,
     functionName: "epochs",
     args: [epoch],
+    blockNumber: headBlock,
   })) as readonly [
     bigint,
     bigint,
@@ -676,7 +692,7 @@ export async function POST(request: Request) {
     }
     const { clients } = getBootstrapAgreementClients();
     const eligibility = await readAgreedBootstrapEligibility(clients);
-    const currentEpoch = eligibility.epoch;
+    let currentEpoch = eligibility.epoch;
     const totalPool = eligibility.totalPool;
     const isResolved = eligibility.isResolved;
     const nowSec = BigInt(Math.floor(Date.now() / 1000));
@@ -691,7 +707,7 @@ export async function POST(request: Request) {
       if (storedEpoch !== currentEpoch || FINAL_STATES.has(pendingRecord.state)) {
         // Stale epochs must never be rebroadcast, and mutable final-state labels
         // must never authorize a fresh signature. Only a matching two-RPC
-        // receipt may reconcile and clear such a record.
+        // receipt — or proven nonce/expiry clearance on a past epoch — may clear it.
         const confirmation = await confirmBootstrapSubmission(
           clients,
           pendingRecord,
@@ -703,6 +719,27 @@ export async function POST(request: Request) {
           !FINAL_STATES.has(pendingRecord.state)
         ) {
           return pendingResolveResponse(pendingRecord);
+        }
+        if (
+          !confirmation.receipt &&
+          !FINAL_STATES.has(pendingRecord.state) &&
+          storedEpoch < currentEpoch
+        ) {
+          const nonceConsumed = confirmation.nonce.latestNonce > pendingRecord.nonce;
+          const droppedAndExpired =
+            confirmation.nonce.latestNonce === pendingRecord.nonce &&
+            confirmation.nonce.pendingNonce === pendingRecord.nonce &&
+            Date.now() - pendingRecord.signedAt > BOOTSTRAP_STALE_PENDING_EXPIRY_MS;
+          if (nonceConsumed || droppedAndExpired) {
+            deleteMetaJson(BOOTSTRAP_PENDING_RESOLVE_META_KEY);
+            return json({
+              ok: true,
+              action: "noop",
+              reason: "stale_pending_record_cleared",
+              currentEpoch: currentEpoch.toString(),
+              clearedEpoch: pendingRecord.epoch,
+            });
+          }
         }
         if (!confirmation.receipt || !confirmation.finalized) {
           throw new BootstrapPendingResolveRecordError(
@@ -771,7 +808,7 @@ export async function POST(request: Request) {
       clients,
       account.address,
     );
-    const { latestNonce, pendingNonce } = nonceObservation;
+    let { latestNonce, pendingNonce } = nonceObservation;
     if (pendingNonce > latestNonce) {
       // A dedicated bootstrap key should only have route-owned pending work.
       // Without a durable matching record, never replace or cancel that nonce.
@@ -827,7 +864,93 @@ export async function POST(request: Request) {
     }
 
     try {
-      const resolveAction = resolveStep.step;
+      const lockedPendingRecord = readPendingResolveRecord();
+      if (lockedPendingRecord) {
+        await assertBootstrapPendingResolveIntegrity(lockedPendingRecord, account.address);
+        const lockedPendingEpoch = BigInt(lockedPendingRecord.epoch);
+        if (PENDING_STATES.has(lockedPendingRecord.state) && lockedPendingEpoch === currentEpoch) {
+          return await resumePendingResolve(
+            clients,
+            getBootstrapBroadcastClient(),
+            lockedPendingRecord,
+            account.address,
+            currentEpoch,
+          );
+        }
+        throw new BootstrapPendingResolveRecordError("pending_record_raced");
+      }
+
+      const lockedEligibility = await readAgreedBootstrapEligibility(clients);
+      currentEpoch = lockedEligibility.epoch;
+      const lockedNowSec = BigInt(Math.floor(Date.now() / 1000));
+      const lockedBlockExpired =
+        lockedEligibility.epochEndBlock !== undefined &&
+        lockedEligibility.headBlock !== undefined &&
+        lockedEligibility.headBlock >= lockedEligibility.epochEndBlock;
+      const lockedExpired = lockedNowSec >= lockedEligibility.endTime || lockedBlockExpired;
+      if (lockedEligibility.isResolved || !lockedExpired) {
+        return json({
+          ok: true,
+          action: "noop",
+          currentEpoch: currentEpoch.toString(),
+          isResolved: lockedEligibility.isResolved,
+          isExpired: lockedExpired,
+        });
+      }
+      if (lockedEligibility.totalPool === 0n) {
+        return json({
+          ok: true,
+          action: "noop",
+          reason: "epoch_empty",
+          currentEpoch: currentEpoch.toString(),
+          isResolved: lockedEligibility.isResolved,
+          isExpired: lockedExpired,
+        });
+      }
+
+      const lockedNonceObservation = await readAgreedBootstrapNonce(clients, account.address);
+      latestNonce = lockedNonceObservation.latestNonce;
+      pendingNonce = lockedNonceObservation.pendingNonce;
+      if (pendingNonce > latestNonce) {
+        return json({
+          ok: true,
+          action: "noop",
+          reason: "bootstrap_pending_nonce_unbound",
+          currentEpoch: currentEpoch.toString(),
+          retryAfter: Math.max(1, Math.ceil(RESOLVE_THROTTLE_MS / 1000)),
+        });
+      }
+
+      const lockedResolveStep = await readAgreedBootstrapResolveStep(clients, currentEpoch);
+      if (lockedResolveStep.step === "already_resolved") {
+        return json({
+          ok: true,
+          action: "noop",
+          reason: "epoch_already_resolved",
+          currentEpoch: currentEpoch.toString(),
+        });
+      }
+      if (lockedResolveStep.step === "solo_standing_paused") {
+        return json({
+          ok: true,
+          action: "noop",
+          reason: "solo_standing_paused",
+          currentEpoch: currentEpoch.toString(),
+        });
+      }
+      if (lockedResolveStep.step === "wait_reveal") {
+        return json({
+          ok: true,
+          action: "noop",
+          reason: "reveal_block_not_reached",
+          currentEpoch: currentEpoch.toString(),
+          revealBlock: lockedResolveStep.revealBlock.toString(),
+          headBlock: lockedResolveStep.headBlock.toString(),
+          retryAfter: 2,
+        });
+      }
+
+      const resolveAction = lockedResolveStep.step;
 
       const publicClient = clients[0];
       const broadcastClient = getBootstrapBroadcastClient();
@@ -848,10 +971,26 @@ export async function POST(request: Request) {
         baselineGas: gasEstimate,
         tag: "bootstrap-resolve",
       });
+      const lineaEstimate = await estimateLineaGasAndFees({
+        publicClient: publicClient as unknown as PublicClient,
+        account: account.address,
+        to: CONTRACT_ADDRESS,
+        abi: BOOTSTRAP_RESOLVE_ABI as unknown as Abi,
+        functionName: resolveAction,
+        args: [currentEpoch],
+      }).catch(() => null);
       const keeperBalance = await publicClient.getBalance({ address: account.address });
       const feeBumpSteps = [{ maxFeeBumpPercent: 115n, priorityBumpPercent: 100n }] as const;
       for (const bumpStep of feeBumpSteps) {
-        const fees = await publicClient.estimateFeesPerGas();
+        const fees =
+          lineaEstimate &&
+          lineaEstimate.baseFeePerGas !== undefined &&
+          lineaEstimate.priorityFeePerGas !== undefined
+            ? {
+                maxFeePerGas: lineaEstimate.baseFeePerGas * 2n + lineaEstimate.priorityFeePerGas,
+                maxPriorityFeePerGas: lineaEstimate.priorityFeePerGas,
+              }
+            : await publicClient.estimateFeesPerGas();
         const estimatedFeeOverrides = getKeeperFeeOverrides(
           fees,
           APP_CHAIN.id,
@@ -861,9 +1000,11 @@ export async function POST(request: Request) {
         const gas = (
           gasEstimate * RESOLVE_GAS_BUFFER_PERCENT + 99n
         ) / 100n;
+        const effectiveGas =
+          lineaEstimate && lineaEstimate.gasLimit > gas ? lineaEstimate.gasLimit : gas;
         const requiredMaxCost = assertKeeperFeeBudget(
           estimatedFeeOverrides,
-          gas,
+          effectiveGas,
           APP_CHAIN.id,
           "keeper",
         );
@@ -888,7 +1029,7 @@ export async function POST(request: Request) {
         const transactionBase = {
           chainId: APP_CHAIN.id,
           data,
-          gas,
+          gas: effectiveGas,
           nonce: latestNonce,
           to: CONTRACT_ADDRESS,
           value: 0n,
@@ -900,7 +1041,7 @@ export async function POST(request: Request) {
           CONTRACT_ADDRESS.toLowerCase(),
           currentEpoch.toString(),
           data.toLowerCase(),
-          gas.toString(),
+          effectiveGas.toString(),
           latestNonce.toString(),
           estimatedFeeOverrides.gasPrice?.toString() ?? "",
           estimatedFeeOverrides.maxFeePerGas?.toString() ?? "",

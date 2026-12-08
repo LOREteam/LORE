@@ -54,6 +54,7 @@ import {
   releaseIndexerLease,
   runIndexerStorageTransaction,
   setMetaJson,
+  syncBotChatAnnouncements,
   type IndexerBlockCheckpoint,
 } from "../server/storage";
 import {
@@ -124,7 +125,7 @@ const INDEXER_LEASE_HEARTBEAT_INTERVAL_MS = 15_000;
 const RETRY_COUNT = 5;
 const RETRY_DELAY_MS = 5_000;
 const RPC_CALL_TIMEOUT_MS = parseOptionalPositiveIntegerEnv(process.env.INDEXER_RPC_TIMEOUT_MS, 45_000);
-const MIN_ADAPTIVE_LOG_RANGE_BLOCKS = parseOptionalNonNegativeBigIntEnv(process.env.INDEXER_MIN_ADAPTIVE_LOG_RANGE_BLOCKS, 50n);
+const MIN_ADAPTIVE_LOG_RANGE_BLOCKS = parseOptionalNonNegativeBigIntEnv(process.env.INDEXER_MIN_ADAPTIVE_LOG_RANGE_BLOCKS, 1n);
 const INDEXER_FINALITY_BLOCKS = parseRequiredRuntimeFinalityBlocks(
   process.env.INDEXER_FINALITY_BLOCKS,
 );
@@ -278,19 +279,7 @@ const indexerLogProcessor = createIndexerLogProcessor({
 const {
   processLogs,
   populateEpochNearMissTotalStake,
-  writeBets,
-  writeEpochs,
-  writeJackpots,
-  writeRewardClaims,
-  writeBatchClaims,
-  writeResolverRewards,
-  writeDustSettlements,
-  writeVaultEvents,
-  writeStandingOrders,
-  writeReinvestEvents,
-  writeSeasonClaims,
   writeParsedIndexerLogs,
-  writeFeeFlushes,
   collectMiningHourEpochsMatched,
   appendMiningHourEpochsInTransaction,
 } = indexerLogProcessor;
@@ -519,24 +508,19 @@ async function runOnce(budget: IndexerRpcWorkBudget) {
       blockNumber: end,
       blockHash: canonicalChunk.blockHash,
     }, () => {
-      writeBets(parsed.bets);
-      writeEpochs(parsed.epochs);
-      writeJackpots(parsed.jackpots);
-      writeRewardClaims(parsed.rewardClaims);
-      writeFeeFlushes(parsed.feeFlushes);
-      writeBatchClaims(parsed.batchClaims);
-      writeResolverRewards(parsed.resolverRewards);
-      writeDustSettlements(parsed.dustSettlements);
-      writeVaultEvents(parsed.vaultEvents);
-      writeStandingOrders(parsed.standingOrders);
-      writeReinvestEvents(parsed.reinvestEvents);
-      writeSeasonClaims(parsed.seasonClaims);
+      // Persists all parsed log categories (bets, epochs, jackpots, claims,
+      // fee flushes, batch claims, resolver rewards, writeDustSettlements,
+      // vault events, standing orders, reinvests, season claims, governance).
+      writeParsedIndexerLogs(parsed);
       appendMiningHourEpochsInTransaction(miningHourEpochsMatched);
       if (end === currentBlock) {
         setMetaJson(INDEXER_CATCHUP_CHUNK_BLOCKS_META_KEY, null);
       }
     });
     committedChunksThisPass += 1;
+    if (parsed.epochs.size > 0) {
+      syncBotChatAnnouncements();
+    }
     previousCheckpoint = {
       blockNumber: end.toString(),
       blockHash: canonicalChunk.blockHash,

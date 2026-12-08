@@ -1,57 +1,21 @@
 import { spawnSync } from "node:child_process";
-import { fileURLToPath } from "node:url";
-import { resolve } from "node:path";
 import { redactProofText } from "./redact-proof-output.mjs";
 import { parseSummaryTimeoutEnv } from "./summary-timeout.mjs";
+import {
+  countAssertionFailures,
+  extractJsonObject,
+  isDirectRun,
+  nonNegativeInteger,
+} from "./lib/summary-runner.mjs";
 import {
   resolveTrustedNpmCli,
   trustedNpmCommand,
   trustedNpmEnvironment,
 } from "./trusted-npm-cli.mjs";
 
-const MAX_ASSERTION_FAILURE_COUNT = 9999;
-
-function extractJsonObject(text) {
-  const lines = String(text ?? "").split(/\r?\n/);
-  for (let i = lines.length - 1; i >= 0; i -= 1) {
-    const line = lines[i].trim();
-    if (!line.startsWith("{") || !line.endsWith("}")) continue;
-    try {
-      const parsed = JSON.parse(line);
-      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return parsed;
-    } catch {
-      // Ignore diagnostic lines containing braces
-    }
-  }
-  const start = text.indexOf("{");
-  const end = text.lastIndexOf("}");
-  if (start < 0 || end <= start) return null;
-  try {
-    return JSON.parse(text.slice(start, end + 1));
-  } catch {
-    return null;
-  }
-}
-
-function nonNegativeInteger(value) {
-  return Number.isSafeInteger(value) && value >= 0 ? value : 0;
-}
-
-function countAssertionFailures(text) {
-  const pattern = /\bAssertionError\b/g;
-  let count = 0;
-  let match = pattern.exec(text);
-  while (match !== null) {
-    count += 1;
-    if (count >= MAX_ASSERTION_FAILURE_COUNT) return MAX_ASSERTION_FAILURE_COUNT;
-    match = pattern.exec(text);
-  }
-  return count;
-}
-
 export function summarizeContractV11Result(result) {
   const output = redactProofText(`${result?.stdout ?? ""}\n${result?.stderr ?? ""}`);
-  const parsed = extractJsonObject(output);
+  const parsed = extractJsonObject(output, { preferLastLine: true });
   const timedOut = result?.error?.code === "ETIMEDOUT";
   const outputTooLarge = result?.error?.code === "ENOBUFS";
   const assertionFailures = countAssertionFailures(output);
@@ -132,11 +96,7 @@ export function runContractV11Summary({
   return { summary, exitCode: summary.status === "pass" ? 0 : 1 };
 }
 
-function isDirectRun() {
-  return Boolean(process.argv[1]) && resolve(process.argv[1]) === fileURLToPath(import.meta.url);
-}
-
-if (isDirectRun()) {
+if (isDirectRun(import.meta.url)) {
   try {
     const { exitCode } = runContractV11Summary();
     process.exitCode = exitCode;

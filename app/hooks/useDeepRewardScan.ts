@@ -9,7 +9,10 @@ import type { UnclaimedWin } from "../lib/types";
 import {
   collectOpenRewardScanWins,
 } from "../lib/rewardScanPolicy";
-import { formatRewardClaimError } from "./useRewardScanner";
+import {
+  formatRewardClaimError,
+  invalidateVerifiedRewardScanEpochs,
+} from "./useRewardScanner";
 import { isUserRejection } from "../lib/utils";
 import { getExplorerTxUrl } from "../lib/explorerLinks";
 import { readJsonResponse } from "../lib/readJsonResponse";
@@ -253,6 +256,26 @@ export function useDeepRewardScan(
       if (!publicClient || !address || epochIds.length === 0) {
         return new Set(epochIds);
       }
+      const summaryResults = await publicClient.multicall({
+        contracts: epochIds.map((epochId) => ({
+          address: CONTRACT_ADDRESS,
+          abi: GAME_ABI,
+          functionName: "getClaimableSummary" as const,
+          args: [address as `0x${string}`, [BigInt(epochId)]],
+        })),
+      });
+      if (summaryResults.some((entry) => entry?.status === "success" && Array.isArray(entry.result))) {
+        const claimed = new Set<string>();
+        epochIds.forEach((epochId, index) => {
+          const entry = summaryResults[index];
+          if (entry?.status !== "success" || !Array.isArray(entry.result)) return;
+          const [winWei, nearMissWei] = entry.result as [bigint, bigint];
+          if (typeof winWei === "bigint" && typeof nearMissWei === "bigint" && winWei === 0n && nearMissWei === 0n) {
+            claimed.add(epochId);
+          }
+        });
+        return claimed;
+      }
       const [rewardResults, nearMissResults] = await Promise.all([
         publicClient.multicall({
           contracts: epochIds.map((epochId) => ({
@@ -273,7 +296,7 @@ export function useDeepRewardScan(
       ]);
       const claimed = new Set<string>();
       epochIds.forEach((epochId, index) => {
-        if (rewardResults[index]?.result === true || nearMissResults[index]?.result === true) {
+        if (rewardResults[index]?.result === true && nearMissResults[index]?.result === true) {
           claimed.add(epochId);
         }
       });
@@ -345,6 +368,17 @@ export function useDeepRewardScan(
         ]);
         if (scanAddressRef.current !== normalizedAddress) return;
 
+        if (
+          epochResults.length !== epochIds.length ||
+          claimResults.length !== epochIds.length ||
+          nearMissResults.length !== epochIds.length ||
+          epochResults.some((row) => row?.status !== "success") ||
+          claimResults.some((row) => row?.status !== "success") ||
+          nearMissResults.some((row) => row?.status !== "success")
+        ) {
+          throw new Error("Incomplete RPC multicall response during deep reward scan.");
+        }
+
         const potentialWins: { id: bigint; winTile: bigint; rewardPool: bigint }[] = [];
         const nearMissEpochIds: bigint[] = [];
         epochIds.forEach((id, index) => {
@@ -376,6 +410,14 @@ export function useDeepRewardScan(
             }),
           ]);
           if (scanAddressRef.current !== normalizedAddress) return;
+          if (
+            betResults.length !== potentialWins.length ||
+            tilePoolResults.length !== potentialWins.length ||
+            betResults.some((row) => row?.status !== "success") ||
+            tilePoolResults.some((row) => row?.status !== "success")
+          ) {
+            throw new Error("Incomplete bet/pool RPC multicall response during deep reward scan.");
+          }
 
           // V11 contract has no epochResolvedAt view function or claim expiry window; 0n is the open-window sentinel.
           const resolvedAtResults = potentialWins.map(() => ({ status: "success" as const, result: 0n }));
@@ -389,38 +431,40 @@ export function useDeepRewardScan(
         }
 
         if (nearMissEpochIds.length > 0) {
-          try {
-            const claimableResults = await publicClient.multicall({
-              contracts: nearMissEpochIds.map((id) => ({
-                address: CONTRACT_ADDRESS,
-                abi: GAME_ABI,
-                functionName: "getClaimableSummary" as const,
-                args: [address, [id]],
-              })),
-            });
-            if (scanAddressRef.current !== normalizedAddress) return;
-            const foundByEpoch = new Map<string, number>();
-            for (let idx = pageStartIndex; idx < found.length; idx += 1) {
-              foundByEpoch.set(found[idx].epoch, idx);
-            }
-            nearMissEpochIds.forEach((id, index) => {
-              const row = claimableResults[index];
-              if (row?.status !== "success" || !Array.isArray(row.result)) return;
-              const [, nearMissWei] = row.result as [bigint, bigint];
-              if (typeof nearMissWei !== "bigint" || nearMissWei <= 0n) return;
-              const epochKey = id.toString();
-              const existingIdx = foundByEpoch.get(epochKey);
-              if (existingIdx !== undefined) {
-                const nextWei = BigInt(found[existingIdx].amountWei) + nearMissWei;
-                found[existingIdx] = { epoch: epochKey, amountWei: nextWei.toString() };
-              } else {
-                foundByEpoch.set(epochKey, found.length);
-                found.push({ epoch: epochKey, amountWei: nearMissWei.toString() });
-              }
-            });
-          } catch {
-            // Keep jackpot/exact-tile scan results if provider does not support getClaimableSummary.
+          const claimableResults = await publicClient.multicall({
+            contracts: nearMissEpochIds.map((id) => ({
+              address: CONTRACT_ADDRESS,
+              abi: GAME_ABI,
+              functionName: "getClaimableSummary" as const,
+              args: [address, [id]],
+            })),
+          });
+          if (scanAddressRef.current !== normalizedAddress) return;
+          if (
+            claimableResults.length !== nearMissEpochIds.length ||
+            claimableResults.some((row) => row?.status !== "success" || !Array.isArray(row.result))
+          ) {
+            throw new Error("Incomplete near-miss RPC multicall response during deep reward scan.");
           }
+          const foundByEpoch = new Map<string, number>();
+          for (let idx = pageStartIndex; idx < found.length; idx += 1) {
+            foundByEpoch.set(found[idx].epoch, idx);
+          }
+          nearMissEpochIds.forEach((id, index) => {
+            const row = claimableResults[index];
+            if (row?.status !== "success" || !Array.isArray(row.result)) return;
+            const [, nearMissWei] = row.result as [bigint, bigint];
+            if (typeof nearMissWei !== "bigint" || nearMissWei <= 0n) return;
+            const epochKey = id.toString();
+            const existingIdx = foundByEpoch.get(epochKey);
+            if (existingIdx !== undefined) {
+              const nextWei = BigInt(found[existingIdx].amountWei) + nearMissWei;
+              found[existingIdx] = { epoch: epochKey, amountWei: nextWei.toString() };
+            } else {
+              foundByEpoch.set(epochKey, found.length);
+              found.push({ epoch: epochKey, amountWei: nearMissWei.toString() });
+            }
+          });
         }
 
         scanned += epochIds.length;
@@ -515,6 +559,7 @@ export function useDeepRewardScan(
         claimLease?.release();
       }
       const hash = submittedHash!;
+      invalidateVerifiedRewardScanEpochs(claimActor);
       let receiptState: ReceiptState;
       try {
         receiptState = await waitReceipt(hash, {
@@ -540,6 +585,7 @@ export function useDeepRewardScan(
           ? prev.filter((w) => w.epoch !== epochId)
           : prev);
       }
+      invalidateVerifiedRewardScanEpochs(claimActor, new Set([epochId]));
       onRewardClaimed?.();
       onNotify?.(formatClaimTxMessage("Reward claimed successfully.", hash), "success");
     } catch (err) {
@@ -611,6 +657,7 @@ export function useDeepRewardScan(
         const hash = submittedSingleHash!;
         lastRewardClaimTxHash = hash;
         claimTxCount += 1;
+        invalidateVerifiedRewardScanEpochs(claimActor);
         let receiptState: ReceiptState;
         try {
           receiptState = await waitReceipt(hash, {
@@ -658,6 +705,7 @@ export function useDeepRewardScan(
         const hash = submittedBatchHash!;
         lastRewardClaimTxHash = hash;
         claimTxCount += 1;
+        invalidateVerifiedRewardScanEpochs(claimActor);
         let receiptState: ReceiptState;
         try {
           receiptState = await waitReceipt(hash, {
@@ -675,10 +723,17 @@ export function useDeepRewardScan(
           return null;
         }
         if (receiptState === "pending") return receiptState;
-        const confirmedClaimed = await confirmClaimedEpochs(epochIds);
+        let confirmedClaimed: Set<string>;
+        try {
+          confirmedClaimed = await confirmClaimedEpochs(epochIds);
+        } catch (confirmErr) {
+          log.warn("DeepScan", "post-receipt batch claim confirmation failed; refreshing without bisecting", confirmErr);
+          return "pending";
+        }
         confirmedClaimed.forEach((epochId) => claimedEpochs.add(epochId));
         if (confirmedClaimed.size === 0) {
-          throw new Error("Batch claim confirmed without claimed epochs");
+          log.warn("DeepScan", "batch claim receipt confirmed before read RPC reflected claimed state", { hash });
+          return "pending";
         }
         return receiptState;
       };
@@ -736,6 +791,7 @@ export function useDeepRewardScan(
 
       if (claimActorChanged || activeClaimAddressRef.current !== claimActor) return;
       if (claimedEpochs.size > 0) {
+        invalidateVerifiedRewardScanEpochs(claimActor, claimedEpochs);
         if (mountedRef.current) {
           setWins((prev) => activeClaimAddressRef.current === claimActor && prev
             ? prev.filter((w) => !claimedEpochs.has(w.epoch))

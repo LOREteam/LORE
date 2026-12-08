@@ -809,7 +809,7 @@ export function assertLocalCampaignSourceProvenance() {
       "a snapshot-only mutation must never dirty the original source root",
     );
 
-    const protectedDbPath = join(root, "data", "lore-v10.sqlite");
+    const protectedDbPath = join(root, "data", "lore.sqlite");
     writeFileSync(firstCommandPath, [
       'import { appendFileSync, mkdirSync } from "node:fs";',
       `mkdirSync(${JSON.stringify(join(root, "data"))}, { recursive: true });`,
@@ -891,9 +891,9 @@ export function assertLocalCampaignSourceProvenance() {
     removeFixtureSnapshot("fixture-node-modules-drift", nodeModulesSourceSha);
 
     const fixtureDataDirectory = join(root, "data");
-    const fixtureDb = join(fixtureDataDirectory, "lore-v10.sqlite");
-    const fixtureWal = join(fixtureDataDirectory, "lore-v10.sqlite-wal");
-    const fixtureShm = join(fixtureDataDirectory, "lore-v10.sqlite-shm");
+    const fixtureDb = join(fixtureDataDirectory, "lore.sqlite");
+    const fixtureWal = join(fixtureDataDirectory, "lore.sqlite-wal");
+    const fixtureShm = join(fixtureDataDirectory, "lore.sqlite-shm");
     const resetProtectedDatabaseFixture = ({ wal, shm }) => {
       rmSync(fixtureDataDirectory, { recursive: true, force: true });
       mkdirSync(fixtureDataDirectory, { recursive: true });
@@ -1376,7 +1376,6 @@ export function runReleaseOperationsTests() {
   const keeperBotSource = readFileSync("bot.ts", "utf8");
   const botSupervisorSource = readFileSync("scripts/run-bot-forever.mjs", "utf8");
     const chatSessionSource = readFileSync("app/api/_lib/chatSession.ts", "utf8");
-  const cleanupNextCandidatesSource = readFileSync("scripts/cleanup-next-candidates.mjs", "utf8");
   const collectIndexerEvidenceSource = readFileSync("scripts/collect-indexer-evidence.mjs", "utf8");
   const createIndexerDraftSource = readFileSync("scripts/create-indexer-proof-draft.mjs", "utf8");
     const checkIndexerDryRunSource = readFileSync("scripts/check-indexer-dry-run.mjs", "utf8");
@@ -2243,17 +2242,17 @@ export function runReleaseOperationsTests() {
     "launch docs must frame randomness as explicit current-model acceptance, not a mandatory pre-mainnet redesign",
   );
   assert.match(
-    readFileSync("docs/v10-contract-design.md", "utf8"),
+    readFileSync("docs/archive/v10-contract-design.md", "utf8"),
     /Local\s+V10 compiler provenance is reproducible and manifest-matched[\s\S]*Final mainnet\s+readiness still requires fresh external/,
     "V10 design doc must distinguish local reproducibility from remaining external launch evidence",
   );
   assert.match(
-    readFileSync("docs/v10-contract-design.md", "utf8"),
+    readFileSync("docs/archive/v10-contract-design.md", "utf8"),
     /local production-build API\/UI smoke pass[\s\S]*Fresh external deployed-bytecode[\s\S]*long-soak evidence remain open/,
     "V10 design doc must not confuse local production-build smoke with final production evidence",
   );
   assert.doesNotMatch(
-    readFileSync("docs/v10-contract-design.md", "utf8"),
+    readFileSync("docs/archive/v10-contract-design.md", "utf8"),
     /metadata-only Remix source-unit layout mismatch|not yet the final reproducible deployment/,
     "V10 design doc must not preserve stale deployed-provenance blockers after manifest-matched local proof",
   );
@@ -3504,11 +3503,6 @@ export function runReleaseOperationsTests() {
     /mode: "resolve"[\s\S]*resolverFallbackUsed: resolverIndex > 0/,
     "live canary must record successful resolver fallback without classifying pre-send skips as failed resolves",
   );
-  assert.match(
-    cleanupNextCandidatesSource,
-    /candidatePattern = \/\^\\\.next-candidate[\s\S]*dirname\(candidate\.path\) !== root[\s\S]*if \(apply\) rmSync/,
-    "generated Next cleanup must default to dry-run and constrain recursive deletion to root candidate directories",
-  );
   const v10PreviewRunbookSource = readFileSync("docs/production-runbook.md", "utf8");
   assert.match(
     v10PreviewRunbookSource,
@@ -4505,7 +4499,7 @@ export function runReleaseOperationsTests() {
     /MAX_CONTRACT_SOURCE_BYTES = 2 \* 1024 \* 1024[\s\S]*MAX_COMPILER_CONFIG_BYTES = 512 \* 1024[\s\S]*MAX_COMPILATION_MANIFEST_BYTES = 512 \* 1024[\s\S]*MAX_PACKAGE_LOCK_BYTES = 5 \* 1024 \* 1024[\s\S]*function readBoundedUtf8File\(filePath, maxBytes, label\)[\s\S]*const stats = fs\.statSync\(filePath\)[\s\S]*!stats\.isFile\(\)[\s\S]*stats\.size > maxBytes[\s\S]*too large to validate safely[\s\S]*fs\.readFileSync\(filePath, "utf8"\)/,
     "contract compilation provenance must size-gate contract sources, config, manifests, and package lock before reading",
   );
-  for (const docPath of ["docs/production-runbook.md", "docs/v10-contract-design.md"]) {
+  for (const docPath of ["docs/production-runbook.md", "docs/archive/v10-contract-design.md"]) {
     const docSource = readFileSync(docPath, "utf8");
     assert.ok(
       docSource.includes("npm.cmd run proof:contract-deployed:v11:sepolia-manifest:summary"),
@@ -4544,7 +4538,7 @@ export function runReleaseOperationsTests() {
     /docs\/v10-canary-dry-run-preview\.md[\s\S]*regular summary command validates the existing Preview[\s\S]*transactionSent=false[\s\S]*The authorization-ready summary applies the[\s\S]*stricter fresh-consent[\s\S]*window[\s\S]*does not satisfy live[\s\S]*canary\/soak proof/,
     "launch command map must expose the V10 dry-run Preview artifact, validator, and authorization-ready freshness gate while keeping G10/G11 live-evidence blocked",
   );
-  const testnetDeepAuditSource = readFileSync("docs/testnet-deep-audit-2026-07-19.md", "utf8");
+  const testnetDeepAuditSource = readFileSync("docs/archive/testnet-deep-audit-2026-07-19.md", "utf8");
   assert.doesNotMatch(
     testnetDeepAuditSource,
     /optionally flush fees|every-120th external-transfer liveness coupling|Safety Pool discovery is still capped/,

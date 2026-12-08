@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { createRouteCache } from "../_lib/routeCache";
 import { logRouteError } from "../_lib/routeError";
@@ -45,9 +46,12 @@ let sharedHeartbeatTimer: ReturnType<typeof setInterval> | null = null;
 let sharedBroadcastInFlight = false;
 
 function serializeLiveStateFrame(payload: LiveStatePayload): SerializedLiveFrame {
+  const { fetchedAt: _fetchedAt, ...stableFields } = payload;
+  void _fetchedAt;
+  const signature = createHash("sha256")
+    .update(JSON.stringify(stableFields))
+    .digest("base64url");
   const fullJson = JSON.stringify(payload);
-  const fetchedAtTokenIndex = fullJson.lastIndexOf(',"fetchedAt":');
-  const signature = fetchedAtTokenIndex > 0 ? fullJson.slice(0, fetchedAtTokenIndex) : fullJson;
   const frameBytes = sharedEncoder.encode(`event: live-state\ndata: ${fullJson}\n\n`);
   return { signature, frameBytes };
 }
@@ -265,12 +269,15 @@ export async function GET(request: NextRequest) {
     },
   });
 
-  return new Response(stream, {
-    status: 200,
-    headers: {
-      "Content-Type": "text/event-stream; charset=utf-8",
-      "Cache-Control": "no-store, no-cache, must-revalidate, no-transform",
-      "X-Accel-Buffering": "no",
-    },
-  });
+  const response = applyNoStoreHeaders(
+    new NextResponse(stream, {
+      status: 200,
+      headers: {
+        "Content-Type": "text/event-stream; charset=utf-8",
+        "X-Accel-Buffering": "no",
+      },
+    }),
+  );
+  response.headers.set("Cache-Control", "no-store, no-cache, must-revalidate, no-transform");
+  return response;
 }

@@ -21,6 +21,7 @@ interface UseMiningBetExecutionOptions {
     functionName: "betPacked" | "placeBatchBetsBitmapForEpoch",
     args: readonly unknown[],
     extraBuffer: bigint,
+    isPiggyback?: boolean,
   ) => Promise<bigint>;
   getBumpedFees: (bumpBps?: bigint) => Promise<GasOverrides | undefined>;
   getActorAddress: () => string | null;

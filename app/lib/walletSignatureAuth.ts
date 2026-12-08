@@ -110,6 +110,8 @@ export function isWalletAuthIssuedAtValid(
   return now - issuedAtMs <= ttlMs;
 }
 
+export const WALLET_AUTH_PROOF_CLOCK_SKEW_BUFFER_MS = 120_000;
+
 export function getWalletAuthProofTtlMs(
   issuedAt: string,
   now: number,
@@ -121,4 +123,8 @@ export function getWalletAuthProofTtlMs(
   if (issuedAtMs > now + 60_000) return null;
   const remainingMs = ttlMs - (now - issuedAtMs);
   return remainingMs > 0 ? remainingMs : null;
+}
+
+export function getWalletAuthReplayLockTtlMs(remainingMs: number): number {
+  return remainingMs + WALLET_AUTH_PROOF_CLOCK_SKEW_BUFFER_MS;
 }

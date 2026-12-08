@@ -509,8 +509,8 @@ async function runPublicReadModelRouteBehaviorChild() {
   );
   assert.deepEqual(
     state.snapshotWrites.slice(snapshotWritesBeforeCommitChurn).map((entry) => entry.watermark),
-    ["401"],
-    "a cache-set revision change must prevent the stale snapshot write",
+    [],
+    "GET /api/leaderboards must perform zero SQLite snapshot writes",
   );
   await requestJson(leaderboardsRoute, leaderboardsUrl);
   assert.equal(

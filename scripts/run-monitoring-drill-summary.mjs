@@ -1,33 +1,13 @@
 import { spawnSync } from "node:child_process";
-import { fileURLToPath } from "node:url";
-import { resolve } from "node:path";
 import { redactProofText } from "./redact-proof-output.mjs";
 import { parseSummaryTimeoutEnv } from "./summary-timeout.mjs";
-
-const MAX_ASSERTION_FAILURE_COUNT = 9999;
-
-function extractJsonObject(text) {
-  const start = text.indexOf("{");
-  const end = text.lastIndexOf("}");
-  if (start < 0 || end <= start) return null;
-  try { return JSON.parse(text.slice(start, end + 1)); } catch { return null; }
-}
-
-function nonNegativeInteger(value) {
-  return Number.isSafeInteger(value) && value >= 0 ? value : 0;
-}
-
-function countAssertionFailures(text) {
-  const pattern = /\bAssertionError\b/g;
-  let count = 0;
-  let match = pattern.exec(text);
-  while (match !== null) {
-    count += 1;
-    if (count >= MAX_ASSERTION_FAILURE_COUNT) return MAX_ASSERTION_FAILURE_COUNT;
-    match = pattern.exec(text);
-  }
-  return count;
-}
+import {
+  countAssertionFailures,
+  extractJsonObject,
+  isDirectRun,
+  nonNegativeInteger,
+  resolveSimpleNpmRun,
+} from "./lib/summary-runner.mjs";
 
 export function summarizeMonitoringDrillResult(result) {
   const output = redactProofText(`${result?.stdout ?? ""}\n${result?.stderr ?? ""}`);
@@ -59,25 +39,18 @@ export function runMonitoringDrillSummary({
   spawn = spawnSync, cwd = process.cwd(), env = process.env, execPath = process.execPath,
   platform = process.platform, writeLine = (line) => console.log(line),
 } = {}) {
-  const command = env.npm_execpath ? execPath : platform === "win32" ? "npm.cmd" : "npm";
-  const args = env.npm_execpath
-    ? [env.npm_execpath, "--silent", "run", "test:monitoring"]
-    : ["--silent", "run", "test:monitoring"];
-  const result = spawn(command, args, {
+  const invocation = resolveSimpleNpmRun("test:monitoring", { env, execPath, platform });
+  const result = spawn(invocation.command, invocation.args, {
     cwd, encoding: "utf8", maxBuffer: 1024 * 1024,
     timeout: parseSummaryTimeoutEnv("MONITORING_DRILL_SUMMARY_TIMEOUT_MS", 120_000),
-    env: { ...env, NO_UPDATE_NOTIFIER: "1", npm_config_update_notifier: "false", npm_config_fund: "false" },
+    env: invocation.env,
   });
   const summary = summarizeMonitoringDrillResult(result);
   writeLine(JSON.stringify(summary));
   return { summary, exitCode: summary.status === "pass" ? 0 : 1 };
 }
 
-function isDirectRun() {
-  return Boolean(process.argv[1]) && resolve(process.argv[1]) === fileURLToPath(import.meta.url);
-}
-
-if (isDirectRun()) {
+if (isDirectRun(import.meta.url)) {
   try {
     const { exitCode } = runMonitoringDrillSummary();
     process.exitCode = exitCode;

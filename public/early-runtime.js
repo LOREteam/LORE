@@ -18,30 +18,49 @@
     const message = String(value || "").toLowerCase();
     return message.includes("chunkloaderror")
       || (message.includes("loading chunk") && message.includes("/_next/static/chunks/"))
-      || (message.includes("loading chunk") && message.includes("failed"));
+      || (message.includes("loading chunk") && message.includes("failed"))
+      || (message.includes("failed to fetch dynamically imported module") && message.includes("/_next/static/chunks/"))
+      || (message.includes("importing a module script failed") && message.includes("/_next/static/chunks/"));
   };
 
-  const hasRecentRetry = () => {
+  const hasRecentUrlRetry = (now) => {
     try {
-      const raw = sessionStorage.getItem(STORAGE_KEY);
-      if (!raw) return false;
-      const lastAt = Number(raw);
-      return Number.isFinite(lastAt) && Date.now() - lastAt < WINDOW_MS;
+      const url = new URL(window.location.href);
+      const raw = url.searchParams.get(RELOAD_PARAM);
+      if (!raw || !/^(?:0|[1-9]\d{0,15})$/.test(raw)) return false;
+      const lastAt = Number.parseInt(raw, 10);
+      return Number.isSafeInteger(lastAt) && lastAt <= now && now - lastAt < WINDOW_MS;
     } catch {
       return false;
     }
   };
 
-  const reloadOnce = () => {
+  const hasRecentRetry = (now) => {
+    if (hasRecentUrlRetry(now)) return true;
     try {
-      if (hasRecentRetry()) return false;
-      sessionStorage.setItem(STORAGE_KEY, Date.now().toString());
-    } catch {}
+      const raw = sessionStorage.getItem(STORAGE_KEY);
+      if (!raw) return false;
+      const lastAt = Number(raw);
+      return Number.isFinite(lastAt) && lastAt <= now && now - lastAt < WINDOW_MS;
+    } catch {
+      return true;
+    }
+  };
+
+  const reloadOnce = () => {
+    const now = Date.now();
+    try {
+      if (hasRecentRetry(now)) return false;
+      sessionStorage.setItem(STORAGE_KEY, String(now));
+    } catch {
+      // Blocked sessionStorage must fail closed instead of looping cache-bust reloads.
+      return false;
+    }
 
     try {
       const url = new URL(window.location.href);
       url.searchParams.delete(LEGACY_RELOAD_PARAM);
-      url.searchParams.set(RELOAD_PARAM, Date.now().toString());
+      url.searchParams.set(RELOAD_PARAM, String(now));
       window.location.replace(url.toString());
     } catch {
       window.location.reload();

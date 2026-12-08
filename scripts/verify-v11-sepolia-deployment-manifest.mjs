@@ -157,7 +157,11 @@ function git(root, args, { allowDifference = false } = {}) {
   if (result.error || result.signal || (result.status !== 0 && !(allowDifference && result.status === 1))) {
     throw new Error("V11 deployment manifest trusted Git verification failed");
   }
-  return { different: result.status === 1, output: String(result.stdout ?? "").trim() };
+  return {
+    different: result.status === 1,
+    output: String(result.stdout ?? "").trim(),
+    rawOutput: String(result.stdout ?? ""),
+  };
 }
 
 export function resolveSepoliaManifestTarget() {
@@ -170,6 +174,7 @@ export function verifyV11SepoliaDeploymentManifest({
   contractAddress = "",
   verifyGitArtifact = true,
   requireActivePublicConfig = false,
+  requireWorkspaceCompilationMatch = false,
 } = {}) {
   const spec = V11_SPEC;
   const root = realpathSync(path.resolve(projectRoot));
@@ -190,12 +195,26 @@ export function verifyV11SepoliaDeploymentManifest({
     512 * 1024,
   );
   const compilation = JSON.parse(compilationRaw);
-  for (const key of ["sourceSha256", "abiSha256", "runtimeBytecodeSha256", "normalizedExecutableRuntimeSha256"]) {
+  const compilationHashKeys = [
+    "sourceSha256",
+    "abiSha256",
+    "runtimeBytecodeSha256",
+    "normalizedExecutableRuntimeSha256",
+  ];
+  let workspaceMismatchKey = null;
+  for (const key of compilationHashKeys) {
     if (compilation[key] !== manifest[key]) {
-      throw new Error(`${spec.label} compilation ${key} does not match deployment manifest`);
+      workspaceMismatchKey = key;
+      break;
     }
   }
-  if (sha256(compilationRaw) !== manifest.compilationManifestSha256) {
+  const workspaceCompilationSha256 = sha256(compilationRaw);
+  const workspaceMatchesDeployed =
+    workspaceMismatchKey === null && workspaceCompilationSha256 === manifest.compilationManifestSha256;
+  if (!workspaceMatchesDeployed && requireWorkspaceCompilationMatch) {
+    if (workspaceMismatchKey !== null) {
+      throw new Error(`${spec.label} compilation ${workspaceMismatchKey} does not match deployment manifest`);
+    }
     throw new Error(`${spec.label} compilation manifest SHA-256 does not match deployment manifest`);
   }
   const publicConfig = readBoundedRegularUtf8(path.join(root, PUBLIC_CONFIG_PATH), "public Sepolia config", 128 * 1024);
@@ -213,22 +232,53 @@ export function verifyV11SepoliaDeploymentManifest({
   if (verifyGitArtifact) {
     verifierGitSha = git(root, ["rev-parse", "--verify", "HEAD^{commit}"]).output.toLowerCase();
     git(root, ["rev-parse", "--verify", `${manifest.sourceArtifactGitSha}^{commit}`]);
-    const artifactDiff = git(
+    for (const artifactPath of spec.artifactPaths) {
+      const objectType = git(root, ["cat-file", "-t", `${manifest.sourceArtifactGitSha}:${artifactPath}`]).output;
+      if (objectType !== "blob") {
+        throw new Error(`${spec.label} deployment artifact ${artifactPath} is missing at sourceArtifactGitSha`);
+      }
+    }
+    const committedCompilationRaw = git(
       root,
-      [
-        "diff",
-        "--quiet",
-        "--no-ext-diff",
-        "--no-textconv",
-        "--ignore-submodules=none",
-        manifest.sourceArtifactGitSha,
-        "--",
-        ...spec.artifactPaths,
-      ],
-      { allowDifference: true },
-    );
-    if (artifactDiff.different) {
-      throw new Error(`current ${spec.label} contract artifacts drifted from the immutable deployment artifact SHA`);
+      ["show", `${manifest.sourceArtifactGitSha}:${spec.compilationManifestPath}`],
+    ).rawOutput;
+    let committedCompilation;
+    try {
+      committedCompilation = JSON.parse(committedCompilationRaw);
+    } catch {
+      throw new Error(`${spec.label} compilation manifest at sourceArtifactGitSha is invalid JSON`);
+    }
+    for (const key of compilationHashKeys) {
+      if (committedCompilation[key] !== manifest[key]) {
+        throw new Error(`${spec.label} compilation ${key} at sourceArtifactGitSha does not match deployment manifest`);
+      }
+    }
+    const committedLfSha256 = sha256(committedCompilationRaw);
+    const committedCrlfSha256 = sha256(committedCompilationRaw.replace(/\r?\n/g, "\r\n"));
+    if (
+      committedLfSha256 !== manifest.compilationManifestSha256 &&
+      committedCrlfSha256 !== manifest.compilationManifestSha256
+    ) {
+      throw new Error(`${spec.label} compilation manifest SHA-256 at sourceArtifactGitSha does not match deployment manifest`);
+    }
+    if (verifierGitSha === manifest.sourceArtifactGitSha.toLowerCase()) {
+      const artifactDiff = git(
+        root,
+        [
+          "diff",
+          "--quiet",
+          "--no-ext-diff",
+          "--no-textconv",
+          "--ignore-submodules=none",
+          manifest.sourceArtifactGitSha,
+          "--",
+          ...spec.artifactPaths,
+        ],
+        { allowDifference: true },
+      );
+      if (artifactDiff.different) {
+        throw new Error(`current ${spec.label} contract artifacts drifted from the immutable deployment artifact SHA`);
+      }
     }
   }
   return {
@@ -245,6 +295,7 @@ export function verifyV11SepoliaDeploymentManifest({
     verifierGitSha,
     compilationManifestSha256: manifest.compilationManifestSha256,
     normalizedExecutableRuntimeSha256: manifest.normalizedExecutableRuntimeSha256,
+    workspaceMatchesDeployed,
     epochBoundBetSelector: manifest.epochBoundBetSelector,
     epochBoundBetsRequired: true,
     historicalTargetsExcluded: true,
@@ -259,12 +310,14 @@ export function verifyActiveSepoliaDeploymentManifest({
   contractAddress = "",
   verifyGitArtifact = true,
   requireActivePublicConfig = false,
+  requireWorkspaceCompilationMatch = false,
 } = {}) {
   return verifyV11SepoliaDeploymentManifest({
     projectRoot,
     contractAddress,
     verifyGitArtifact,
     requireActivePublicConfig,
+    requireWorkspaceCompilationMatch,
   });
 }
 

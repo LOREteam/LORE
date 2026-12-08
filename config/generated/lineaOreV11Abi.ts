@@ -3,7 +3,7 @@
 
 import type { Abi } from "viem";
 
-export const LINEA_ORE_V11_ABI_SHA256 = "3f51c18b36add95c669021236b4d71dc01b554218dcdff434db23b2dd79fe54b" as const;
+export const LINEA_ORE_V11_ABI_SHA256 = "729a1c3136c936000e680ee4062ce96efac5845340b621ae4dd218b4f87fec97" as const;
 
 export const LINEA_ORE_V11_ABI = [
   {
@@ -886,58 +886,6 @@ export const LINEA_ORE_V11_ABI = [
   },
   {
     "inputs": [],
-    "name": "BPS_DENOMINATOR",
-    "outputs": [
-      {
-        "internalType": "uint256",
-        "name": "",
-        "type": "uint256"
-      }
-    ],
-    "stateMutability": "view",
-    "type": "function"
-  },
-  {
-    "inputs": [],
-    "name": "GRAND_ODDS_DENOMINATOR",
-    "outputs": [
-      {
-        "internalType": "uint32",
-        "name": "",
-        "type": "uint32"
-      }
-    ],
-    "stateMutability": "view",
-    "type": "function"
-  },
-  {
-    "inputs": [],
-    "name": "GRID_SIZE",
-    "outputs": [
-      {
-        "internalType": "uint256",
-        "name": "",
-        "type": "uint256"
-      }
-    ],
-    "stateMutability": "view",
-    "type": "function"
-  },
-  {
-    "inputs": [],
-    "name": "MAX_EPOCH_BLOCKS",
-    "outputs": [
-      {
-        "internalType": "uint256",
-        "name": "",
-        "type": "uint256"
-      }
-    ],
-    "stateMutability": "view",
-    "type": "function"
-  },
-  {
-    "inputs": [],
     "name": "MAX_STANDING_EPOCHS",
     "outputs": [
       {
@@ -952,71 +900,6 @@ export const LINEA_ORE_V11_ABI = [
   {
     "inputs": [],
     "name": "MIN_BET_PER_TILE",
-    "outputs": [
-      {
-        "internalType": "uint256",
-        "name": "",
-        "type": "uint256"
-      }
-    ],
-    "stateMutability": "view",
-    "type": "function"
-  },
-  {
-    "inputs": [],
-    "name": "MIN_EPOCH_BLOCKS",
-    "outputs": [
-      {
-        "internalType": "uint256",
-        "name": "",
-        "type": "uint256"
-      }
-    ],
-    "stateMutability": "view",
-    "type": "function"
-  },
-  {
-    "inputs": [],
-    "name": "MIN_JACKPOT_UNIQUE_BETTORS",
-    "outputs": [
-      {
-        "internalType": "uint32",
-        "name": "",
-        "type": "uint32"
-      }
-    ],
-    "stateMutability": "view",
-    "type": "function"
-  },
-  {
-    "inputs": [],
-    "name": "SEASON_RECYCLE_DELAY",
-    "outputs": [
-      {
-        "internalType": "uint256",
-        "name": "",
-        "type": "uint256"
-      }
-    ],
-    "stateMutability": "view",
-    "type": "function"
-  },
-  {
-    "inputs": [],
-    "name": "SURGE_ODDS_DENOMINATOR",
-    "outputs": [
-      {
-        "internalType": "uint32",
-        "name": "",
-        "type": "uint32"
-      }
-    ],
-    "stateMutability": "view",
-    "type": "function"
-  },
-  {
-    "inputs": [],
-    "name": "TREASURY_TIMELOCK",
     "outputs": [
       {
         "internalType": "uint256",
@@ -1274,25 +1157,6 @@ export const LINEA_ORE_V11_ABI = [
     "type": "function"
   },
   {
-    "inputs": [
-      {
-        "internalType": "uint256",
-        "name": "epoch",
-        "type": "uint256"
-      }
-    ],
-    "name": "epochHasManualBet",
-    "outputs": [
-      {
-        "internalType": "bool",
-        "name": "",
-        "type": "bool"
-      }
-    ],
-    "stateMutability": "view",
-    "type": "function"
-  },
-  {
     "inputs": [],
     "name": "epochStartTime",
     "outputs": [
@@ -1300,25 +1164,6 @@ export const LINEA_ORE_V11_ABI = [
         "internalType": "uint64",
         "name": "",
         "type": "uint64"
-      }
-    ],
-    "stateMutability": "view",
-    "type": "function"
-  },
-  {
-    "inputs": [
-      {
-        "internalType": "uint256",
-        "name": "epoch",
-        "type": "uint256"
-      }
-    ],
-    "name": "epochUniqueBettors",
-    "outputs": [
-      {
-        "internalType": "uint32",
-        "name": "",
-        "type": "uint32"
       }
     ],
     "stateMutability": "view",
@@ -1393,45 +1238,6 @@ export const LINEA_ORE_V11_ABI = [
         "internalType": "uint64",
         "name": "lastBetBlock",
         "type": "uint64"
-      }
-    ],
-    "stateMutability": "view",
-    "type": "function"
-  },
-  {
-    "inputs": [
-      {
-        "internalType": "address",
-        "name": "user",
-        "type": "address"
-      }
-    ],
-    "name": "getActiveBet",
-    "outputs": [
-      {
-        "internalType": "uint64",
-        "name": "epoch",
-        "type": "uint64"
-      },
-      {
-        "internalType": "uint32",
-        "name": "tileMask",
-        "type": "uint32"
-      },
-      {
-        "internalType": "uint128",
-        "name": "amount",
-        "type": "uint128"
-      },
-      {
-        "internalType": "bool",
-        "name": "winClaimed",
-        "type": "bool"
-      },
-      {
-        "internalType": "bool",
-        "name": "nearMissClaimed",
-        "type": "bool"
       }
     ],
     "stateMutability": "view",
@@ -1778,19 +1584,6 @@ export const LINEA_ORE_V11_ABI = [
     "type": "function"
   },
   {
-    "inputs": [],
-    "name": "pendingTreasuryRecipient",
-    "outputs": [
-      {
-        "internalType": "address",
-        "name": "",
-        "type": "address"
-      }
-    ],
-    "stateMutability": "view",
-    "type": "function"
-  },
-  {
     "inputs": [
       {
         "internalType": "uint256",
@@ -1968,25 +1761,6 @@ export const LINEA_ORE_V11_ABI = [
     "inputs": [
       {
         "internalType": "uint256",
-        "name": "",
-        "type": "uint256"
-      }
-    ],
-    "name": "resolveCommitter",
-    "outputs": [
-      {
-        "internalType": "address",
-        "name": "",
-        "type": "address"
-      }
-    ],
-    "stateMutability": "view",
-    "type": "function"
-  },
-  {
-    "inputs": [
-      {
-        "internalType": "uint256",
         "name": "epoch",
         "type": "uint256"
       }
@@ -2041,44 +1815,6 @@ export const LINEA_ORE_V11_ABI = [
         "internalType": "uint256",
         "name": "",
         "type": "uint256"
-      }
-    ],
-    "stateMutability": "view",
-    "type": "function"
-  },
-  {
-    "inputs": [
-      {
-        "internalType": "uint256",
-        "name": "",
-        "type": "uint256"
-      }
-    ],
-    "name": "seasonMerkleRoots",
-    "outputs": [
-      {
-        "internalType": "bytes32",
-        "name": "",
-        "type": "bytes32"
-      }
-    ],
-    "stateMutability": "view",
-    "type": "function"
-  },
-  {
-    "inputs": [
-      {
-        "internalType": "uint256",
-        "name": "",
-        "type": "uint256"
-      }
-    ],
-    "name": "seasonPublishedAt",
-    "outputs": [
-      {
-        "internalType": "uint64",
-        "name": "",
-        "type": "uint64"
       }
     ],
     "stateMutability": "view",
@@ -2256,48 +1992,6 @@ export const LINEA_ORE_V11_ABI = [
         "internalType": "address",
         "name": "",
         "type": "address"
-      }
-    ],
-    "stateMutability": "view",
-    "type": "function"
-  },
-  {
-    "inputs": [],
-    "name": "treasuryRecipientEta",
-    "outputs": [
-      {
-        "internalType": "uint64",
-        "name": "",
-        "type": "uint64"
-      }
-    ],
-    "stateMutability": "view",
-    "type": "function"
-  },
-  {
-    "inputs": [
-      {
-        "internalType": "uint256",
-        "name": "epoch",
-        "type": "uint256"
-      },
-      {
-        "internalType": "address",
-        "name": "user",
-        "type": "address"
-      }
-    ],
-    "name": "userEpochBets",
-    "outputs": [
-      {
-        "internalType": "uint32",
-        "name": "tileMask",
-        "type": "uint32"
-      },
-      {
-        "internalType": "uint128",
-        "name": "amount",
-        "type": "uint128"
       }
     ],
     "stateMutability": "view",
@@ -3003,6 +2697,234 @@ export const GAME_EVENTS_ABI = [
 ] as const satisfies Abi;
 export const RESOLVE_ABI = [
   {
+    "inputs": [],
+    "name": "AlreadyBetInEpoch",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "AmountOverflow",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "BetBelowMinimum",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "BettingClosed",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "EpochEnded",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "InsufficientVaultBalance",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "InsufficientXpPool",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "InvalidEpochBlocks",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "InvalidEpochDuration",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "InvalidInitialOwner",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "InvalidMerkleProof",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "InvalidMerkleRoot",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "InvalidStandingEpochs",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "InvalidTileMask",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "InvalidTokenAddress",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "InvalidTreasuryRecipient",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "NoPendingChange",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "NothingToCancel",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "NothingToClaim",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "NothingToFlush",
+    "type": "error"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "address",
+        "name": "owner",
+        "type": "address"
+      }
+    ],
+    "name": "OwnableInvalidOwner",
+    "type": "error"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "address",
+        "name": "account",
+        "type": "address"
+      }
+    ],
+    "name": "OwnableUnauthorizedAccount",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "OwnershipRenounceDisabled",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "ReentrancyGuardReentrantCall",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "ResolveAlreadyCommitted",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "ResolveNotCommitted",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "RevealBlockNotReached",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "RevealWindowExpired",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "RevealWindowStillActive",
+    "type": "error"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "address",
+        "name": "token",
+        "type": "address"
+      }
+    ],
+    "name": "SafeERC20FailedOperation",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "SeasonAlreadyClaimed",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "SeasonAlreadyPublished",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "SeasonBudgetExceeded",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "SeasonNotPublished",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "SeasonRecycleTooEarly",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "SoloStandingEpochCannotResolve",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "StandingOrderAlreadyActive",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "TimelockNotReached",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "TimerNotEnded",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "UnexpectedEpoch",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "UnsettledStandingOrder",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "ZeroAmount",
+    "type": "error"
+  },
+  {
     "inputs": [
       {
         "internalType": "uint256",
@@ -3136,6 +3058,19 @@ export const RESOLVE_ABI = [
         "internalType": "uint64",
         "name": "lastBetBlock",
         "type": "uint64"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [],
+    "name": "isSoloStandingPaused",
+    "outputs": [
+      {
+        "internalType": "bool",
+        "name": "",
+        "type": "bool"
       }
     ],
     "stateMutability": "view",

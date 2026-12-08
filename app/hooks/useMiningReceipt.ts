@@ -5,11 +5,11 @@ import type { MutableRefObject } from "react";
 import type { PublicClient } from "viem";
 import { TX_RECEIPT_TIMEOUT_MS } from "../lib/constants";
 import {
-  createPendingMiningAgreementClients,
   recoverPendingMiningTx,
   waitForPendingMiningReceiptAgreement,
   type PendingMiningTxState,
 } from "../lib/miningTxPath";
+import { getSharedPendingMiningAgreementClients } from "../lib/sharedAgreementClients";
 import type { ReceiptState } from "./useMining.stateTypes";
 
 interface UseMiningReceiptOptions {
@@ -17,7 +17,7 @@ interface UseMiningReceiptOptions {
 }
 
 export function useMiningReceipt({ publicClientRef }: UseMiningReceiptOptions) {
-  const agreementClients = useMemo(() => createPendingMiningAgreementClients(), []);
+  const agreementClients = useMemo(() => getSharedPendingMiningAgreementClients(), []);
   return useCallback(
     async (
       hash: `0x${string}`,

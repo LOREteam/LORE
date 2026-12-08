@@ -2,9 +2,13 @@
 
 import React from "react";
 import { formatUnits, parseUnits } from "viem";
-import { GRID_SIZE, MIN_BET_PER_TILE_LINEA } from "../lib/constants";
+import { GRID_SIZE, MIN_BET_PER_TILE_LINEA, CONTRACT_ADDRESS } from "../lib/constants";
 import type { StandingOrderSnapshot, TotalClaimableSnapshot, VaultActionKind } from "../hooks/useVaultAndStandingOrder";
 import { normalizeDecimalInput, validateBetAmount } from "../lib/utils";
+import { getExplorerAddressUrl } from "../lib/explorerLinks";
+import { isLineaFeePolicyError } from "../lib/lineaFees";
+import { requestWalletLogin } from "../lib/walletLoginRequest";
+import { deriveWalletCta } from "./bet-panel/betPanelHelpers";
 import { UiButton } from "./ui/UiButton";
 import { UiInput } from "./ui/UiInput";
 import { uiTokens } from "./ui/tokens";
@@ -21,6 +25,48 @@ import {
 const BATCH_ROUND_PRESETS_100 = [5, 10, 25, 50, 100] as const;
 const BATCH_ROUND_PRESETS_1000 = [5, 25, 100, 250, 500, 1000] as const;
 const BATCH_TILE_PRESETS = [1, 3, 5, 10, 15, 25] as const;
+export const SETTLE_CHUNK_BACKOFF_STEPS = [250, 100, 50] as const;
+
+export async function settleStandingOrderWithChunkBackoff(
+  onSettle: (maxEpochs?: number) => Promise<boolean>,
+  maxEpochs: number,
+  onProgress?: (note: string | null) => void,
+): Promise<{ settled: boolean; chunkUsed: number | null; shouldOfferSmallerChunk: boolean }> {
+  const chunks = SETTLE_CHUNK_BACKOFF_STEPS
+    .map((step) => Math.min(Math.max(1, maxEpochs), step))
+    .filter((step, idx, arr) => step > 0 && arr.indexOf(step) === idx);
+
+  for (let i = 0; i < chunks.length; i += 1) {
+    const chunk = chunks[i]!;
+    const startedAt = Date.now();
+    try {
+      if (i > 0) {
+        onProgress?.(`Gas/fee cap hit — retrying smaller chunk (${chunk} rounds)...`);
+      }
+      const ok = await onSettle(chunk);
+      if (ok) {
+        onProgress?.(i > 0 ? `Settled ${chunk} rounds to Vault.` : null);
+        return { settled: true, chunkUsed: chunk, shouldOfferSmallerChunk: false };
+      }
+      const elapsedMs = Date.now() - startedAt;
+      if (elapsedMs < 200 && i + 1 < chunks.length) {
+        continue;
+      }
+      return { settled: false, chunkUsed: null, shouldOfferSmallerChunk: chunk > 50 };
+    } catch (error) {
+      const feePolicyHit =
+        isLineaFeePolicyError(error) ||
+        (error instanceof Error &&
+          (error.name === "LineaFeePolicyError" ||
+            /fee|gas|cap|limit|exceed/i.test(`${error.name} ${error.message}`)));
+      if (feePolicyHit && i + 1 < chunks.length) {
+        continue;
+      }
+      throw error;
+    }
+  }
+  return { settled: false, chunkUsed: null, shouldOfferSmallerChunk: false };
+}
 
 export interface BatchAndVaultViewProps {
   vaultBalanceWei: bigint | null;
@@ -235,6 +281,7 @@ export const VaultCompactBar = React.memo(function VaultCompactBar({
             )}
             <button
               type="button"
+              aria-busy={vaultProps.isBusy || undefined}
               disabled={
                 vaultProps.isBusy ||
                 parsedAmountWei <= 0n ||
@@ -246,7 +293,15 @@ export const VaultCompactBar = React.memo(function VaultCompactBar({
                 uiTokens.focusRing,
               )}
             >
-              {vaultProps.isBusy ? "..." : expandedMode === "deposit" ? "Deposit" : "Withdraw"}
+              {vaultProps.isBusy
+                ? vaultProps.activeAction === "deposit"
+                  ? "Depositing..."
+                  : vaultProps.activeAction === "withdraw"
+                    ? "Withdrawing..."
+                    : "Confirming..."
+                : expandedMode === "deposit"
+                  ? "Deposit"
+                  : "Withdraw"}
             </button>
           </div>
           {expandedMode === "deposit" && (
@@ -279,7 +334,11 @@ export const BatchOrderPanel = React.memo(function BatchOrderPanel({
   actualCurrentEpoch,
   walletBalanceWei,
   formattedBalance,
+  walletAuthenticated = false,
   walletConnected,
+  embeddedWalletSyncing = false,
+  walletSetupCreating = false,
+  onWalletSetup,
   liveStateReady,
   readOnlyReason = null,
   selectedTiles,
@@ -289,12 +348,17 @@ export const BatchOrderPanel = React.memo(function BatchOrderPanel({
   isAutoMining = false,
   demoMode = false,
   alreadyBetInCurrentRound = false,
+  dockedOnMobile = false,
 }: {
   vaultProps?: BatchAndVaultViewProps | null;
   actualCurrentEpoch?: bigint | null;
   walletBalanceWei?: bigint | null;
   formattedBalance: string | null;
+  walletAuthenticated?: boolean;
   walletConnected: boolean;
+  embeddedWalletSyncing?: boolean;
+  walletSetupCreating?: boolean;
+  onWalletSetup?: () => void;
   liveStateReady: boolean;
   readOnlyReason?: string | null;
   selectedTiles: number[];
@@ -304,12 +368,33 @@ export const BatchOrderPanel = React.memo(function BatchOrderPanel({
   isAutoMining?: boolean;
   demoMode?: boolean;
   alreadyBetInCurrentRound?: boolean;
+  dockedOnMobile?: boolean;
 }) {
   const maxEpochs = Math.max(2, vaultProps?.maxStandingEpochs ?? 1000);
   const roundPresets = maxEpochs >= 1000 ? BATCH_ROUND_PRESETS_1000 : BATCH_ROUND_PRESETS_100;
   const [amountPerTileStr, setAmountPerTileStr] = React.useState("1");
   const [numEpochs, setNumEpochs] = React.useState(10);
   const [startNextRound, setStartNextRound] = React.useState(false);
+  const [placeStage, setPlaceStage] = React.useState<"signing" | "confirming" | null>(null);
+  const [lastOrderConfirmed, setLastOrderConfirmed] = React.useState(false);
+  const [settleProgressNote, setSettleProgressNote] = React.useState<string | null>(null);
+  const [showSmallerChunkFallback, setShowSmallerChunkFallback] = React.useState(false);
+  const contractExplorerUrl = getExplorerAddressUrl(CONTRACT_ADDRESS);
+  const isPlacingOrder = vaultProps?.activeAction === "place-order";
+  const isSettlingOrder = vaultProps?.activeAction === "settle-order";
+  const isCancellingOrder = vaultProps?.activeAction === "cancel-order";
+
+  React.useEffect(() => {
+    if (!isPlacingOrder) {
+      setPlaceStage(null);
+      return;
+    }
+    setPlaceStage("signing");
+    const timer = window.setTimeout(() => {
+      setPlaceStage("confirming");
+    }, 1500);
+    return () => window.clearTimeout(timer);
+  }, [isPlacingOrder]);
 
   React.useEffect(() => {
     if (alreadyBetInCurrentRound) {
@@ -374,10 +459,17 @@ export const BatchOrderPanel = React.memo(function BatchOrderPanel({
     (vaultProps?.totalClaimable?.standingNearMiss ?? 0n);
   const unsettledCount = vaultProps?.totalClaimable?.unsettledStandingEpochs ?? 0;
 
+  const walletCta = deriveWalletCta({
+    walletConnected,
+    walletAuthenticated,
+    embeddedWalletSyncing,
+    walletSetupCreating,
+  });
+
   const canPlace =
     Boolean(vaultProps) &&
     !demoMode &&
-    walletConnected &&
+    walletCta === "ready" &&
     liveStateReady &&
     !readOnlyReason &&
     !lowEthForGas &&
@@ -390,6 +482,94 @@ export const BatchOrderPanel = React.memo(function BatchOrderPanel({
     numEpochs >= 2 &&
     numEpochs <= maxEpochs &&
     !insufficientTotal;
+
+  const isAuthActionable =
+    !demoMode && !readOnlyReason && !isPending && !vaultProps?.isBusy && (walletCta === "login" || walletCta === "create");
+  const primaryButtonEnabled = canPlace || isAuthActionable;
+
+  const batchDisabledReason = demoMode
+    ? "Batch orders require a live wallet (switch to Manual Bet for Demo Mode)"
+    : readOnlyReason
+      ? readOnlyReason
+      : isAutoMining
+        ? "Stop Auto-Miner before placing an on-chain Batch order"
+        : isPlacingOrder
+          ? null
+          : isPending || vaultProps?.isBusy
+            ? "Wait for the current transaction to finish"
+            : walletCta === "creating"
+              ? "Creating your embedded LORE wallet..."
+              : walletCta === "syncing"
+                ? "Syncing embedded wallet session..."
+                : walletCta !== "ready"
+                  ? null
+                  : !liveStateReady
+                    ? "Waiting for live epoch sync..."
+                    : lowEthForGas
+                      ? "Low ETH for gas — top up ETH in Wallet Settings"
+                      : hasOngoingOrder
+                        ? "An active Batch order is already running"
+                        : tileCount === 0
+                          ? "Select at least 1 tile on the 5×5 grid (or tap Shuffle)"
+                          : amountError
+                            ? amountError
+                            : insufficientTotal
+                              ? `Insufficient LINEA — need ${fmtWei(totalPrepaidWei)} LINEA across Vault + Wallet`
+                              : !vaultProps
+                                ? "Batch contract controls are loading..."
+                                : null;
+
+  const handleSettleClick = React.useCallback(
+    async (explicitCap?: number) => {
+      if (!vaultProps || vaultProps.isBusy) return;
+      setShowSmallerChunkFallback(false);
+      if (typeof explicitCap === "number") {
+        setSettleProgressNote(`Settling up to ${explicitCap} rounds to Vault...`);
+        const ok = await vaultProps.onSettleStandingOrder(Math.min(maxEpochs, explicitCap));
+        setSettleProgressNote(ok ? `Settled up to ${explicitCap} rounds to Vault.` : null);
+        return;
+      }
+      const res = await settleStandingOrderWithChunkBackoff(
+        vaultProps.onSettleStandingOrder,
+        maxEpochs,
+        setSettleProgressNote,
+      );
+      if (!res.settled && res.shouldOfferSmallerChunk) {
+        setShowSmallerChunkFallback(true);
+      }
+    },
+    [maxEpochs, vaultProps],
+  );
+
+  const handlePrimaryBatchClick = React.useCallback(async () => {
+    if (demoMode) return;
+    if (walletCta === "login") {
+      requestWalletLogin();
+      return;
+    }
+    if (walletCta === "create") {
+      onWalletSetup?.();
+      return;
+    }
+    if (!canPlace || !vaultProps) return;
+    setLastOrderConfirmed(false);
+    const targetEp = startNextRound && currentEp > 0n ? currentEp + 1n : undefined;
+    const ok = await vaultProps.onPlaceStandingOrder(selectedTiles, perTileWei, numEpochs, targetEp);
+    if (ok) {
+      setLastOrderConfirmed(true);
+    }
+  }, [
+    canPlace,
+    currentEp,
+    demoMode,
+    numEpochs,
+    onWalletSetup,
+    perTileWei,
+    selectedTiles,
+    startNextRound,
+    vaultProps,
+    walletCta,
+  ]);
 
   const estimatedManualPerRoundGas = 108_000 + Math.max(1, tileCount) * 6_200;
   const estimatedBatchGas = 263_000 + Math.max(1, tileCount) * 5_200;
@@ -442,38 +622,84 @@ export const BatchOrderPanel = React.memo(function BatchOrderPanel({
           </div>
 
           {(unsettledWin > 0n || unsettledCount > 0) && (
-            <div className="flex items-center justify-between gap-2 rounded-lg border border-emerald-400/35 bg-emerald-500/10 px-2.5 py-1.5 text-xs">
-              <span className="font-semibold text-emerald-200">
-                Winnings ({unsettledCount} rnd): <strong className="lore-nums">{fmtWei(unsettledWin)} LINEA</strong>
-              </span>
-              <button
-                type="button"
-                disabled={vaultProps?.isBusy}
-                onClick={() => void vaultProps?.onSettleStandingOrder(Math.min(maxEpochs, 250))}
-                className={cn(
-                  "rounded border border-emerald-400/50 bg-emerald-500/20 px-2 py-0.5 text-xs font-bold uppercase text-emerald-100 transition-colors duration-150 hover:bg-emerald-500/30 disabled:opacity-45 touch-manipulation select-none max-[899px]:min-h-11 max-[899px]:px-3",
-                  uiTokens.focusRing,
-                )}
-              >
-                Settle to Vault
-              </button>
+            <div className="flex flex-col gap-1.5 rounded-lg border border-emerald-400/35 bg-emerald-500/10 px-2.5 py-1.5 text-xs">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-semibold text-emerald-200">
+                  Winnings ({unsettledCount} rnd): <strong className="lore-nums">{fmtWei(unsettledWin)} LINEA</strong>
+                </span>
+                <button
+                  type="button"
+                  aria-busy={isSettlingOrder || undefined}
+                  disabled={vaultProps?.isBusy}
+                  onClick={() => void handleSettleClick()}
+                  className={cn(
+                    "rounded border border-emerald-400/50 bg-emerald-500/20 px-2 py-0.5 text-xs font-bold uppercase text-emerald-100 transition-colors duration-150 hover:bg-emerald-500/30 disabled:opacity-45 touch-manipulation select-none max-[899px]:min-h-11 max-[899px]:px-3",
+                    uiTokens.focusRing,
+                  )}
+                >
+                  {isSettlingOrder ? "Settling..." : "Settle to Vault"}
+                </button>
+              </div>
+              {settleProgressNote && (
+                <p role="status" aria-live="polite" className="text-[11px] font-medium text-emerald-100/90">
+                  {settleProgressNote}
+                </p>
+              )}
+              {showSmallerChunkFallback && !vaultProps?.isBusy && (
+                <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                  <span className="text-[11px] text-amber-200">Fee cap hit? Try smaller chunk:</span>
+                  {[100, 50].map((cap) => (
+                    <button
+                      key={cap}
+                      type="button"
+                      onClick={() => void handleSettleClick(cap)}
+                      className={cn(
+                        "rounded border border-amber-300/45 bg-amber-500/15 px-2 py-0.5 text-[11px] font-bold text-amber-100 hover:bg-amber-500/25 max-[899px]:min-h-11 max-[899px]:px-2.5",
+                        uiTokens.focusRing,
+                      )}
+                    >
+                      Settle {cap}
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
           )}
 
           <UiButton
             data-testid="batch-stop-withdraw"
+            aria-busy={isCancellingOrder || undefined}
             variant="danger"
             size="sm"
             fullWidth
             disabled={vaultProps?.isBusy}
             onClick={() => void vaultProps?.onCancelStandingOrder(true)}
-            className="lore-pressable relative h-10 overflow-hidden rounded-lg border-0 bg-transparent text-xs font-bold uppercase tracking-wider"
+            className="lore-pressable relative min-h-11 min-[900px]:min-h-0 min-[900px]:h-10 overflow-hidden rounded-lg border-0 bg-transparent text-xs font-bold uppercase tracking-wider"
           >
             <RasterLayer src={UI_ASSETS.betPanel.btnStoneRed} fallbackSrc={UI_ASSETS.betPanel.btnStone} fit="fill" />
-            <span className="lore-display lore-stone-text relative z-10">
-              {vaultProps?.activeAction === "cancel-order" ? "Stopping..." : "Stop & Withdraw Unused (100%)"}
+            <span className="lore-display lore-stone-text relative z-10 flex items-center justify-center gap-1.5">
+              {isCancellingOrder && (
+                <svg aria-hidden="true" className="h-3.5 w-3.5 animate-spin" fill="none" viewBox="0 0 24 24">
+                  <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
+                  <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
+                </svg>
+              )}
+              <span>{isCancellingOrder ? "Stopping & Refunding..." : "Stop & Withdraw Unused (100%)"}</span>
             </span>
           </UiButton>
+          {contractExplorerUrl && (
+            <div className="flex items-center justify-between text-[11px] text-[#b4a390]">
+              <span>On-chain Batch standing order</span>
+              <a
+                href={contractExplorerUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="font-semibold text-amber-200 underline underline-offset-2 hover:text-amber-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300/80"
+              >
+                Contract on Lineascan ↗
+              </a>
+            </div>
+          )}
         </div>
       ) : (
         <div className="flex flex-1 flex-col justify-between gap-2">
@@ -543,9 +769,9 @@ export const BatchOrderPanel = React.memo(function BatchOrderPanel({
               ))}
             </div>
 
-            <div className="grid grid-cols-2 gap-2">
-              <div>
-                <label htmlFor="batch-bet-per-tile" className="mb-0.5 block px-0.5 text-xs font-semibold text-[#cbbda9]">
+            <div className="grid grid-cols-2 items-end gap-2">
+              <div className="min-w-0">
+                <label htmlFor="batch-bet-per-tile" className="mb-0.5 block whitespace-nowrap px-0.5 text-xs font-semibold text-[#cbbda9]">
                   Per Tile (LINEA)
                 </label>
                 <UiInput
@@ -560,17 +786,13 @@ export const BatchOrderPanel = React.memo(function BatchOrderPanel({
                 />
               </div>
 
-              <div>
-                <label htmlFor="batch-num-epochs" className="mb-0.5 flex items-center justify-between px-0.5 text-xs font-semibold text-[#cbbda9]">
-                  <span>Rounds (2–{maxEpochs})</span>
-                  {maxEpochs > 2 && (
-                    <span
-                      className="text-xs font-medium text-[#9e9689]"
-                      title={`Contract enforces a maximum of ${maxEpochs} rounds per Batch order`}
-                    >
-                      cap {maxEpochs}
-                    </span>
-                  )}
+              <div className="min-w-0">
+                <label
+                  htmlFor="batch-num-epochs"
+                  title={maxEpochs > 2 ? `Contract enforces a maximum of ${maxEpochs} rounds per Batch order` : undefined}
+                  className="mb-0.5 block whitespace-nowrap px-0.5 text-xs font-semibold text-[#cbbda9]"
+                >
+                  Rounds (2–{maxEpochs})
                 </label>
                 <UiInput
                   id="batch-num-epochs"
@@ -695,50 +917,139 @@ export const BatchOrderPanel = React.memo(function BatchOrderPanel({
             </div>
 
             {unsettledCount > 0 && (
-              <button
-                type="button"
-                disabled={vaultProps?.isBusy}
-                onClick={() => void vaultProps?.onSettleStandingOrder(Math.min(maxEpochs, 250))}
-                className={cn(
-                  "rounded-lg border border-emerald-400/40 bg-emerald-500/15 px-2.5 py-1 max-[899px]:min-h-11 text-xs font-bold text-emerald-200 transition-colors duration-150 hover:bg-emerald-500/25 touch-manipulation select-none",
-                  uiTokens.focusRing,
+              <div className="flex flex-col gap-1">
+                <button
+                  type="button"
+                  aria-busy={isSettlingOrder || undefined}
+                  disabled={vaultProps?.isBusy}
+                  onClick={() => void handleSettleClick()}
+                  className={cn(
+                    "rounded-lg border border-emerald-400/40 bg-emerald-500/15 px-2.5 py-1 max-[899px]:min-h-11 text-xs font-bold text-emerald-200 transition-colors duration-150 hover:bg-emerald-500/25 touch-manipulation select-none",
+                    uiTokens.focusRing,
+                  )}
+                >
+                  {isSettlingOrder
+                    ? "Settling to Vault..."
+                    : unsettledCount > 250
+                      ? `Settle next 250 of ${unsettledCount} finished rounds (${fmtWei(unsettledWin)} LINEA) → Vault`
+                      : `Settle ${unsettledCount} finished rounds (${fmtWei(unsettledWin)} LINEA) → Vault`}
+                </button>
+                {settleProgressNote && (
+                  <p role="status" aria-live="polite" className="px-1 text-[11px] font-medium text-emerald-200">
+                    {settleProgressNote}
+                  </p>
                 )}
-              >
-                {unsettledCount > 250
-                  ? `Settle next 250 of ${unsettledCount} finished rounds (${fmtWei(unsettledWin)} LINEA) → Vault`
-                  : `Settle ${unsettledCount} finished rounds (${fmtWei(unsettledWin)} LINEA) → Vault`}
-              </button>
+                {showSmallerChunkFallback && !vaultProps?.isBusy && (
+                  <div className="flex flex-wrap items-center gap-1.5 px-1">
+                    <span className="text-[11px] text-amber-200">Fee cap hit? Try smaller chunk:</span>
+                    {[100, 50].map((cap) => (
+                      <button
+                        key={cap}
+                        type="button"
+                        onClick={() => void handleSettleClick(cap)}
+                        className={cn(
+                          "rounded border border-amber-300/45 bg-amber-500/15 px-2 py-0.5 text-[11px] font-bold text-amber-100 hover:bg-amber-500/25 max-[899px]:min-h-11 max-[899px]:px-2.5",
+                          uiTokens.focusRing,
+                        )}
+                      >
+                        Settle {cap}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
             )}
 
             <UiButton
               data-testid="batch-place-order"
+              aria-busy={isPlacingOrder || undefined}
+              aria-describedby={!primaryButtonEnabled && batchDisabledReason ? "batch-order-disabled-reason" : undefined}
               variant="primary"
               size="sm"
               fullWidth
-              disabled={!canPlace}
-              onClick={() => {
-                const targetEp = startNextRound && currentEp > 0n ? currentEp + 1n : undefined;
-                void vaultProps?.onPlaceStandingOrder(selectedTiles, perTileWei, numEpochs, targetEp);
-              }}
-              className="lore-pressable relative min-h-11 min-[900px]:min-h-0 min-[900px]:h-10 overflow-hidden rounded-lg border-0 bg-transparent text-xs font-bold uppercase tracking-wider"
+              disabled={!primaryButtonEnabled}
+              onClick={() => void handlePrimaryBatchClick()}
+              className={cn(
+                "lore-pressable relative min-h-11 min-[900px]:min-h-0 min-[900px]:h-10 overflow-hidden rounded-lg border-0 bg-transparent text-xs font-bold uppercase tracking-wider",
+                dockedOnMobile && "max-[899px]:hidden",
+              )}
             >
               <RasterLayer
-                src={canPlace ? UI_ASSETS.betPanel.btnStonePrimary : UI_ASSETS.betPanel.btnStone}
+                src={primaryButtonEnabled ? UI_ASSETS.betPanel.btnStonePrimary : UI_ASSETS.betPanel.btnStone}
                 fallbackSrc={UI_ASSETS.betPanel.btnStone}
                 fit="fill"
               />
-              <span className="lore-display lore-stone-text relative z-10">
-                {vaultProps?.activeAction === "place-order"
-                  ? "Signing Batch..."
-                  : demoMode
-                    ? "Unavailable in Demo"
-                    : insufficientTotal
-                      ? "Insufficient LINEA"
-                      : tileCount === 0
-                        ? "Select Tiles on Grid"
-                        : `Prepay ${numEpochs} Rounds`}
+              <span className="lore-display lore-stone-text relative z-10 flex items-center justify-center gap-2">
+                {isPlacingOrder && (
+                  <svg aria-hidden="true" className="h-3.5 w-3.5 animate-spin" fill="none" viewBox="0 0 24 24">
+                    <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
+                    <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
+                  </svg>
+                )}
+                <span>
+                  {isPlacingOrder
+                    ? placeStage === "confirming"
+                      ? "Confirming Batch..."
+                      : "Signing Batch..."
+                    : demoMode
+                      ? "Unavailable in Demo"
+                      : readOnlyReason
+                        ? "Betting Paused"
+                        : walletCta === "login"
+                          ? "Login to Bet"
+                          : walletCta === "create"
+                            ? "Create Wallet"
+                            : walletCta === "creating"
+                              ? "Creating Wallet..."
+                              : walletCta === "syncing"
+                                ? "Syncing..."
+                                : !liveStateReady
+                                  ? "Syncing..."
+                                  : lowEthForGas
+                                    ? "Low ETH for Gas"
+                                    : insufficientTotal
+                                      ? "Insufficient LINEA"
+                                      : tileCount === 0
+                                        ? "Select Tiles on Grid"
+                                        : `Prepay ${numEpochs} Rounds`}
+                </span>
               </span>
             </UiButton>
+
+            {(isPlacingOrder || lastOrderConfirmed) && (
+              <div
+                role="status"
+                aria-live="polite"
+                className="mt-1 flex items-center justify-between gap-2 rounded-lg border border-cyan-400/30 bg-cyan-500/10 px-2.5 py-1 text-xs font-semibold text-cyan-100"
+              >
+                <span className="truncate">
+                  {isPlacingOrder
+                    ? placeStage === "confirming"
+                      ? "Confirming Batch order on Linea..."
+                      : "Confirm signature in your wallet..."
+                    : "Batch order submitted on Linea"}
+                </span>
+                {contractExplorerUrl && (
+                  <a
+                    href={contractExplorerUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex shrink-0 items-center font-bold text-amber-200 underline underline-offset-2 hover:text-amber-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300/80 max-[899px]:min-h-11 max-[899px]:px-1.5 touch-manipulation"
+                  >
+                    Lineascan ↗
+                  </a>
+                )}
+              </div>
+            )}
+
+            {!primaryButtonEnabled && batchDisabledReason && (
+              <p
+                id="batch-order-disabled-reason"
+                className="mt-1 text-center text-xs font-medium leading-snug text-[#cbbda9]"
+              >
+                {batchDisabledReason}
+              </p>
+            )}
           </div>
         </div>
       )}

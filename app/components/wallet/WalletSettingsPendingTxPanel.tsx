@@ -8,6 +8,7 @@ import type { PendingTransactionStatus } from "../../hooks/useWalletActions";
 
 interface WalletSettingsPendingTxPanelProps {
   pendingTransactionStatus: PendingTransactionStatus | null;
+  hasLocalPendingState?: boolean;
   isRefreshingPendingTx: boolean;
   isCancellingPendingTx: boolean;
   isReconcilingPendingTx?: boolean;
@@ -111,6 +112,7 @@ export function getPendingTransactionPanelPresentation(input: {
 
 export const WalletSettingsPendingTxPanel = React.memo(function WalletSettingsPendingTxPanel({
   pendingTransactionStatus,
+  hasLocalPendingState = false,
   isRefreshingPendingTx,
   isCancellingPendingTx,
   isReconcilingPendingTx = false,
@@ -143,7 +145,7 @@ export const WalletSettingsPendingTxPanel = React.memo(function WalletSettingsPe
   });
 
   return (
-    <UiPanel tone={presentation.hasPending ? "warning" : "subtle"} padding="sm" className="animate-slide-up" style={{ animationDelay: "0.04s" }}>
+    <UiPanel tone={presentation.hasPending || hasLocalPendingState ? "warning" : "subtle"} padding="sm" className="animate-slide-up" style={{ animationDelay: "0.04s" }}>
       <div
         className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between"
         data-pending-transaction-state={presentation.state}
@@ -173,6 +175,11 @@ export const WalletSettingsPendingTxPanel = React.memo(function WalletSettingsPe
               </p>
             )}
           </div>
+          {hasLocalPendingState && (
+            <p className="mt-1.5 rounded-lg border border-amber-400/35 bg-amber-500/12 px-2.5 py-1.5 text-xs text-amber-100 leading-relaxed">
+              Local pending mining bet or LINEA token approval guard detected in this browser. Use Reconcile / Reset Stuck Bet or Approval to verify on-chain state and clear stale local locks.
+            </p>
+          )}
           {pendingTransactionStatus && (
             <div className="lore-nums tabular-nums mt-2 flex flex-wrap gap-2 text-xs font-mono text-slate-400">
               <span>latest {pendingTransactionStatus.latestNonce}</span>
@@ -250,11 +257,11 @@ export const WalletSettingsPendingTxPanel = React.memo(function WalletSettingsPe
               size="sm"
               uppercase
               disabled={presentation.busy || isReconcilingPendingTx}
-              aria-label="Reconcile or reset stuck local mining transaction state"
-              title="Reconcile or reset stuck local mining transaction state after verifying nonce state"
+              aria-label="Reconcile or reset stuck local mining bet or token approval state"
+              title="Verify on-chain nonce state and clear any stuck local mining bet or LINEA token approval guard"
               className="min-h-11 sm:min-h-9"
             >
-              {isReconcilingPendingTx ? "Reconciling..." : "Reconcile / Reset Stuck Mining Tx"}
+              {isReconcilingPendingTx ? "Reconciling..." : "Reconcile / Reset Stuck Bet or Approval"}
             </UiButton>
           )}
         </div>

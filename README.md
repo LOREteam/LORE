@@ -11,8 +11,8 @@
 
 ## Requirements
 
-- Node.js 20+
-- npm 10+
+- Node.js `24.x` (pinned in `.nvmrc` and `package.json` `engines.node`)
+- npm `11.5.1` (pinned in `package.json` `packageManager` and verified by `scripts/trusted-npm-cli.mjs`)
 
 ## Quick start
 
@@ -56,18 +56,18 @@ Important for future contract deployments:
 - `npm run bot:supervisor` - local/dev supervisor for bot + indexer with backoff
 - `npm run dev` - run UI + supervisor in parallel (`bot:supervisor` also starts the indexer)
 - `npm run build` - production build
-- `npm run start` - run production server on port `3001`
+- `npm run start` - run production server on port `3001` (`npm run start:3000` serves default port `3000`)
 - `npm run health:prod` - fail-fast external health probe for runtime + data-sync
 - `npm run health:prod:summary` - compact health preflight; use full `health:prod`
   for saved launch evidence
-- `npm run typecheck` - TypeScript checks
+- `npm run typecheck` - Next.js route type generation (`next typegen`) + TypeScript checks (`tsc --noEmit`)
 - `npm run lint` - ESLint checks
 - `npm run test:contract:v11:summary` - run local V11 EVM invariants
 - `npm run proof:contract-compile:v11:summary` - verify reproducible V11 Solidity compilation provenance
 - `npm run proof:contract-compiler-advisories:v11:summary` - verify compiler advisory coverage for `solc 0.8.36`
 - `npm run proof:contract-deployed:v11:mainnet-manifest:summary` - verify Linea Mainnet pre-deploy / deployed manifest parity
 - `npm run deploy:v11:mainnet` - dry-run (default) or confirmed Linea Mainnet V11 deployment
-- `npm run smoke:http` - smoke-check the local app/API on `http://localhost:3000` (override with `SMOKE_BASE_URL`); validates homepage markers plus core JSON routes
+- `npm run smoke:http` - smoke-check the local app/API on `http://localhost:3000` (pass `SMOKE_BASE_URL=http://127.0.0.1:3001` when running against `npm run start`)
 - `npm run smoke:browser` - click through the main UI in a real browser (Hub, Chat, Analytics, Leaderboards, White Paper, FAQ) using local Chrome/Edge
 - `npm run check` - run the normal local gate: lint, business logic tests,
   fetch-timeout and stored-number parsing tests, P1 hardening suites, V11
@@ -102,8 +102,8 @@ Important for future contract deployments:
 ## Production topology
 
 - Treat the Next app, indexer, and keeper as separate long-running services. Do not rely on a single `npm run start:all` style process for production supervision.
-- The checked-in [ecosystem.config.cjs](ecosystem.config.cjs) now reflects that split directly: `lore-site`, `lore-bot`, and `lore-indexer` are supervised independently.
-- SQLite is acceptable only for a single-node deployment with a persistent volume and backups. For mainnet, set `LORE_DB_PATH` to an absolute persistent path outside the repo checkout.
+- The checked-in [ecosystem.config.cjs](ecosystem.config.cjs) reflects that split directly: `lore-site`, `lore-bot`, `lore-indexer`, `lore-monitor`, and scheduled `lore-backup` / `lore-chain-audit` jobs are supervised independently.
+- SQLite runs as a hardened single-node store with a persistent external volume (`LORE_DB_PATH` outside the repo checkout) and scheduled backups; optional Upstash Redis backs shared rate limiting, replay nonces, and keeper locks when configured.
 - Mainnet deploys should use an explicit private RPC via `KEEPER_RPC_URL`; do not rely on public fallback RPC ordering for production writes.
 - Keep `/api/health/runtime` and `/api/health/data-sync` behind secret-backed diagnostics access, and wire external alerts to stale indexer heartbeat / lag.
 - A concrete host-side runbook is in [docs/production-runbook.md](docs/production-runbook.md).
@@ -113,11 +113,9 @@ Important for future contract deployments:
 Recommended flow:
 
 1. `npm run lint`
-2. `npm run build`
-3. `npm run typecheck`
-4. `npm run smoke:http` against your local/prod-like server when applicable
-5. deploy with your preferred platform (Vercel/Node host)
-
-`typecheck` intentionally runs after `build` in the local check flow because this repo includes generated `.next/types/**/*.ts` in `tsconfig.json`.
+2. `npm run typecheck`
+3. `npm run build`
+4. `npm run smoke:http` against your local/prod-like server (`SMOKE_BASE_URL=http://127.0.0.1:3001` for `npm run start`)
+5. deploy with your preferred single-node host
 
 For contract deployments, do not keep a single EOA as live owner. Prefer a Safe multisig, or a timelock controlled by a Safe multisig.

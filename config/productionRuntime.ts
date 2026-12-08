@@ -1,9 +1,20 @@
 import { isAbsolute, relative, resolve } from "node:path";
 import { getAddress, isAddress, zeroAddress } from "viem";
+import mainnetManifest from "./lineaV11MainnetDeploymentManifest.json";
 import {
+  DEFAULT_MAINNET_LINEA_TOKEN_ADDRESS,
+  DEFAULT_SEPOLIA_CONTRACT_ADDRESS,
+  DEFAULT_SEPOLIA_LINEA_TOKEN_ADDRESS,
   getConfiguredLineaNetwork,
   getContractRequiresEpochBoundBets,
 } from "./publicConfig";
+
+const CANONICAL_MAINNET_LINEA_TOKEN = DEFAULT_MAINNET_LINEA_TOKEN_ADDRESS.toLowerCase();
+const EXCLUDED_SEPOLIA_ADDRESSES = new Set<string>([
+  DEFAULT_SEPOLIA_CONTRACT_ADDRESS.toLowerCase(),
+  DEFAULT_SEPOLIA_LINEA_TOKEN_ADDRESS.toLowerCase(),
+  ...mainnetManifest.sepoliaExcludedAddresses.map((addr) => addr.toLowerCase()),
+]);
 
 type ProductionRuntimeScope = "web" | "bot" | "indexer" | "server";
 
@@ -135,6 +146,7 @@ function isDisallowedMainnetHost(host: string) {
     host.endsWith(".example") ||
     host.endsWith(".test") ||
     host.endsWith(".invalid") ||
+    /^0\./.test(host) ||
     /^127\./.test(host) ||
     /^10\./.test(host) ||
     /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(host) ||
@@ -145,6 +157,7 @@ function isDisallowedMainnetHost(host: string) {
     /^198\.(1[89])\./.test(host) ||
     /^198\.51\.100\./.test(host) ||
     /^203\.0\.113\./.test(host) ||
+    /^::ffff:/i.test(host) ||
     /^f[cd][0-9a-f]*:/i.test(host) ||
     /^fe80:/i.test(host)
   );
@@ -402,11 +415,36 @@ function validateMainnetProductionEnv(scope: ProductionRuntimeScope) {
     issues.push("KEEPER_CONTRACT_ADDRESS and NEXT_PUBLIC_CONTRACT_ADDRESS must match on mainnet.");
   }
 
+  if (
+    normalizedKeeperContractAddress &&
+    EXCLUDED_SEPOLIA_ADDRESSES.has(normalizedKeeperContractAddress.toLowerCase())
+  ) {
+    issues.push("KEEPER_CONTRACT_ADDRESS must not reference a Sepolia contract address on mainnet.");
+  }
+  if (
+    normalizedPublicContractAddress &&
+    EXCLUDED_SEPOLIA_ADDRESSES.has(normalizedPublicContractAddress.toLowerCase())
+  ) {
+    issues.push("NEXT_PUBLIC_CONTRACT_ADDRESS must not reference a Sepolia contract address on mainnet.");
+  }
+
   const lineaTokenAddress = getEnv("NEXT_PUBLIC_LINEA_TOKEN_ADDRESS");
   if (!lineaTokenAddress) {
     issues.push("NEXT_PUBLIC_LINEA_TOKEN_ADDRESS is required for mainnet.");
   }
-  validateMainnetAddress("NEXT_PUBLIC_LINEA_TOKEN_ADDRESS", lineaTokenAddress, issues);
+  const normalizedLineaTokenAddress = validateMainnetAddress(
+    "NEXT_PUBLIC_LINEA_TOKEN_ADDRESS",
+    lineaTokenAddress,
+    issues,
+  );
+  if (
+    normalizedLineaTokenAddress &&
+    normalizedLineaTokenAddress.toLowerCase() !== CANONICAL_MAINNET_LINEA_TOKEN
+  ) {
+    issues.push(
+      `NEXT_PUBLIC_LINEA_TOKEN_ADDRESS must match canonical Linea Mainnet LINEA token (${DEFAULT_MAINNET_LINEA_TOKEN_ADDRESS}).`,
+    );
+  }
   if (!getContractRequiresEpochBoundBets(getEnv("NEXT_PUBLIC_CONTRACT_REQUIRES_EPOCH_BOUND_BETS"))) {
     issues.push("NEXT_PUBLIC_CONTRACT_REQUIRES_EPOCH_BOUND_BETS=1 is required for mainnet launch.");
   }
@@ -426,9 +464,10 @@ function validateMainnetProductionEnv(scope: ProductionRuntimeScope) {
   }
 
   const keeperRpcUrl = getEnv("KEEPER_RPC_URL");
+  const keeperRpcUrls = parseEndpointList(keeperRpcUrl);
   if (!keeperRpcUrl) {
     issues.push("KEEPER_RPC_URL is required for mainnet.");
-  } else if (!isPublicHttpsEndpoint(keeperRpcUrl)) {
+  } else if (keeperRpcUrls.length === 0 || keeperRpcUrls.some((url) => !isPublicHttpsEndpoint(url))) {
     issues.push("KEEPER_RPC_URL must be a public https:// URL on mainnet.");
   }
 
@@ -496,6 +535,11 @@ function validateMainnetProductionEnv(scope: ProductionRuntimeScope) {
     if (!Number.isSafeInteger(replicaCount) || replicaCount < 1) {
       issues.push("WEB_REPLICA_COUNT must be a positive integer when set.");
     } else if (replicaCount > 1) {
+      if (getEnv("LORE_DB_PATH")) {
+        issues.push(
+          "WEB_REPLICA_COUNT > 1 is incompatible with local SQLite LORE_DB_PATH (risk of split-brain state); use Hardened Single-Node SQLite (WEB_REPLICA_COUNT=1).",
+        );
+      }
       if (
         !isPublicHttpsEndpoint(getEnv("UPSTASH_REDIS_REST_URL")) ||
         !isConfiguredSecretToken(getEnv("UPSTASH_REDIS_REST_TOKEN"))
@@ -664,9 +708,10 @@ function validatePremainnetTestnetProductionEnv(scope: ProductionRuntimeScope) {
   }
 
   const keeperRpcUrl = getEnv("KEEPER_RPC_URL");
+  const keeperRpcUrls = parseEndpointList(keeperRpcUrl);
   if (!keeperRpcUrl) {
     issues.push("KEEPER_RPC_URL is required for pre-mainnet testnet.");
-  } else if (!isPublicHttpsEndpoint(keeperRpcUrl)) {
+  } else if (keeperRpcUrls.length === 0 || keeperRpcUrls.some((url) => !isPublicHttpsEndpoint(url))) {
     issues.push("KEEPER_RPC_URL must be a public https:// URL on pre-mainnet testnet.");
   }
 
@@ -723,9 +768,12 @@ function validatePremainnetTestnetProductionEnv(scope: ProductionRuntimeScope) {
     const replicaCount = Number(getEnv("WEB_REPLICA_COUNT") || "1");
     if (!Number.isSafeInteger(replicaCount) || replicaCount < 1) {
       issues.push("WEB_REPLICA_COUNT must be a positive integer when set.");
-    } else if (replicaCount < 2) {
-      issues.push("WEB_REPLICA_COUNT must be at least 2 for pre-mainnet testnet production-like rate-limit validation.");
     } else if (replicaCount > 1) {
+      if (getEnv("LORE_DB_PATH")) {
+        issues.push(
+          "WEB_REPLICA_COUNT > 1 is incompatible with local SQLite LORE_DB_PATH (risk of split-brain state); use Hardened Single-Node SQLite (WEB_REPLICA_COUNT=1).",
+        );
+      }
       if (
         !isPublicHttpsEndpoint(getEnv("UPSTASH_REDIS_REST_URL")) ||
         !isConfiguredSecretToken(getEnv("UPSTASH_REDIS_REST_TOKEN"))

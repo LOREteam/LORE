@@ -1,7 +1,37 @@
 "use client";
 
-import { parseSignature, type Address, type Hex, type PublicClient } from "viem";
+import { encodeAbiParameters, keccak256, parseSignature, toBytes, type Address, type Hex, type PublicClient } from "viem";
 import { isUserRejection } from "./utils";
+
+const EIP712_DOMAIN_TYPEHASH = keccak256(
+  toBytes("EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)"),
+);
+
+function computeStandardEip712DomainSeparator(
+  name: string,
+  version: string,
+  chainId: number,
+  verifyingContract: Address,
+): Hex {
+  return keccak256(
+    encodeAbiParameters(
+      [
+        { type: "bytes32" },
+        { type: "bytes32" },
+        { type: "bytes32" },
+        { type: "uint256" },
+        { type: "address" },
+      ],
+      [
+        EIP712_DOMAIN_TYPEHASH,
+        keccak256(toBytes(name)),
+        keccak256(toBytes(version)),
+        BigInt(chainId),
+        verifyingContract,
+      ],
+    ),
+  ).toLowerCase() as Hex;
+}
 
 interface Eip1193LikeProvider {
   request: (args: { method: string; params?: unknown[] }) => Promise<unknown>;
@@ -21,6 +51,13 @@ const EIP2612_PROBE_ABI = [
     stateMutability: "view",
     inputs: [],
     outputs: [{ type: "string" }],
+  },
+  {
+    type: "function",
+    name: "DOMAIN_SEPARATOR",
+    stateMutability: "view",
+    inputs: [],
+    outputs: [{ type: "bytes32" }],
   },
   {
     type: "function",
@@ -151,6 +188,7 @@ export async function trySignEip2612Permit({
   let domainVersion = "1";
   let domainChainId = BigInt(chainId);
   let domainVerifyingContract: Address = tokenAddress;
+  let usedEip5267 = false;
 
   try {
     const domainTuple = await publicClient.readContract({
@@ -163,6 +201,7 @@ export async function trySignEip2612Permit({
       domainVersion = String(domainTuple[2] ?? "1") || "1";
       domainChainId = BigInt(domainTuple[3] as bigint | number);
       domainVerifyingContract = String(domainTuple[4] ?? tokenAddress) as Address;
+      usedEip5267 = true;
     }
   } catch {
     try {
@@ -182,6 +221,45 @@ export async function trySignEip2612Permit({
     domainChainId !== BigInt(chainId) ||
     domainVerifyingContract.toLowerCase() !== tokenAddress.toLowerCase()
   ) {
+    return { supported: false };
+  }
+
+  // Verify on-chain DOMAIN_SEPARATOR() before signing—especially critical when
+  // EIP-5267 `eip712Domain()` is absent and we fall back to version `"1"`.
+  let onChainDomainSeparator: Hex | null = null;
+  try {
+    const rawSeparator = await publicClient.readContract({
+      address: tokenAddress,
+      abi: EIP2612_PROBE_ABI,
+      functionName: "DOMAIN_SEPARATOR",
+    });
+    if (typeof rawSeparator === "string" && /^0x[0-9a-fA-F]{64}$/.test(rawSeparator)) {
+      onChainDomainSeparator = rawSeparator.toLowerCase() as Hex;
+    }
+  } catch {
+    onChainDomainSeparator = null;
+  }
+
+  if (!usedEip5267) {
+    if (!onChainDomainSeparator) {
+      return { supported: false };
+    }
+    const candidateVersions = ["1", "2"] as const;
+    const matchedVersion = candidateVersions.find(
+      (candidate) =>
+        computeStandardEip712DomainSeparator(domainName, candidate, chainId, tokenAddress) ===
+        onChainDomainSeparator,
+    );
+    if (!matchedVersion) {
+      return { supported: false };
+    }
+    domainVersion = matchedVersion;
+  } else if (
+    onChainDomainSeparator &&
+    computeStandardEip712DomainSeparator(domainName, domainVersion, chainId, tokenAddress) !==
+      onChainDomainSeparator
+  ) {
+    // Non-standard domain (e.g. custom salt/extensions): fail safely back to approve+deposit.
     return { supported: false };
   }
 

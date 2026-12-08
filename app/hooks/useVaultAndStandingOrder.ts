@@ -3,21 +3,25 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { encodeFunctionData, formatUnits, type Abi, type PublicClient } from "viem";
 import { APP_CHAIN_ID, CONTRACT_ADDRESS, GAME_ABI, LINEA_TOKEN_ADDRESS, TOKEN_ABI, TX_RECEIPT_TIMEOUT_MS } from "../lib/constants";
-import { resolvePreferredApprovalAmount } from "../lib/approvalPolicy";
+import { readTokenApprovalMode, resolvePreferredApprovalAmount } from "../lib/approvalPolicy";
 import { trySendEip5792AtomicBatch } from "../lib/eip5792Batch";
 import { trySignEip2612Permit } from "../lib/eip2612Permit";
+import type { ExternalWalletEip1193Provider } from "../lib/externalWalletProviderContext";
+import { ensureExpiredEpochReadyForBet } from "../lib/mining/dormantEpochWakeup";
 import { estimateLineaGasAndFees } from "../lib/lineaEstimateGasShadow";
 import {
   assertNormalFeeBudget,
   getFallbackFeeOverrides,
   getLineaFeeOverrides,
   isLineaFeePolicyError,
+  isUserExitContractFunction,
 } from "../lib/lineaFees";
 import { log } from "../lib/logger";
 import { assertSufficientNativeGasBalance, getBufferedMiningGasLimit } from "../lib/miningGasPolicy";
 import { acquireEoaNonceLockLease } from "../lib/eoaNonceLock";
 import { tileIdsToMask, tryEncodePackedStandingOrderWord } from "../lib/tileMask";
-import { createPendingMiningAgreementClients, waitForPendingMiningReceiptAgreement } from "../lib/miningTxPath";
+import { waitForPendingMiningReceiptAgreement } from "../lib/miningTxPath";
+import { getSharedPendingMiningAgreementClients } from "../lib/sharedAgreementClients";
 import type { GasOverrides, MiningNotifyFn, SilentSendFn } from "./useMining.types";
 import { isUserRejection } from "../lib/utils";
 import { flattenErrorMessage, withMiningRpcTimeout } from "./useMining.shared";
@@ -158,6 +162,7 @@ export async function resolveVaultTxGasAndFees({
         APP_CHAIN_ID,
         105n,
         100n,
+        { preserveQuotedPriority: true },
       );
     }
   } else {
@@ -177,7 +182,13 @@ export async function resolveVaultTxGasAndFees({
   if (!overrides) {
     try {
       const fees = await withMiningRpcTimeout(publicClient.estimateFeesPerGas(), `fees:${functionName}`);
-      overrides = getLineaFeeOverrides(fees, APP_CHAIN_ID, 105n, 100n);
+      overrides = getLineaFeeOverrides(
+        fees,
+        APP_CHAIN_ID,
+        105n,
+        100n,
+        isUserExitContractFunction(functionName) ? { preserveQuotedPriority: true } : undefined,
+      );
     } catch {
       overrides = getFallbackFeeOverrides(APP_CHAIN_ID, "normal");
     }
@@ -216,6 +227,8 @@ interface UseVaultAndStandingOrderOptions {
   publicClient: PublicClient | undefined;
   actualCurrentEpoch: bigint | null | undefined;
   isPageVisible: boolean;
+  roundEnded?: boolean;
+  getExternalWalletProvider?: () => Promise<ExternalWalletEip1193Provider | null>;
   sendTransactionSilent?: SilentSendFn;
   writeContractAsync?: (args: unknown) => Promise<`0x${string}`>;
   ensureAllowance?: (
@@ -238,6 +251,8 @@ export function useVaultAndStandingOrder({
   publicClient,
   actualCurrentEpoch,
   isPageVisible,
+  roundEnded = false,
+  getExternalWalletProvider,
   sendTransactionSilent,
   writeContractAsync,
   ensureAllowance,
@@ -250,7 +265,7 @@ export function useVaultAndStandingOrder({
   const [isSoloStandingPaused, setIsSoloStandingPaused] = useState(false);
   const [activeAction, setActiveAction] = useState<VaultActionKind | null>(null);
 
-  const agreementClients = useMemo(() => createPendingMiningAgreementClients(), []);
+  const agreementClients = useMemo(() => getSharedPendingMiningAgreementClients(), []);
   const mountedRef = useRef(true);
   const inFlightRef = useRef(false);
   useEffect(() => {
@@ -396,6 +411,7 @@ export function useVaultAndStandingOrder({
       fallbackMinGas: bigint,
       successMessage: string,
       requiredApprovalWei = 0n,
+      wakeupExpectedEpoch?: bigint,
     ): Promise<boolean> => {
       if (!actorAddress || !publicClient) {
         notify?.("Wallet not ready yet.", "warning");
@@ -413,15 +429,64 @@ export function useVaultAndStandingOrder({
       setActiveAction(action);
       try {
         const actor = actorAddress as `0x${string}`;
+        const approvalMode = readTokenApprovalMode();
         const preferredApprovalWei =
-          requiredApprovalWei > 0n ? resolvePreferredApprovalAmount(requiredApprovalWei) : 0n;
+          requiredApprovalWei > 0n ? resolvePreferredApprovalAmount(requiredApprovalWei, approvalMode) : 0n;
         let effectiveFunctionName = functionName;
         let effectiveArgs = args;
         let effectiveFallbackMinGas = fallbackMinGas;
         let effectiveRequiredApprovalWei = requiredApprovalWei;
 
+        if (wakeupExpectedEpoch !== undefined && wakeupExpectedEpoch > 1n) {
+          await ensureExpiredEpochReadyForBet({
+            mode: sendTransactionSilent ? "silent" : "wallet",
+            expectedEpoch: wakeupExpectedEpoch,
+            client: publicClient,
+            agreementClients,
+            getActorAddress: () => actor,
+            getBumpedFees: async () => {
+              try {
+                const fees = await withMiningRpcTimeout(publicClient.estimateFeesPerGas(), "vault:wakeupFees");
+                return getLineaFeeOverrides(fees, APP_CHAIN_ID, 105n, 100n);
+              } catch {
+                return getFallbackFeeOverrides(APP_CHAIN_ID, "normal");
+              }
+            },
+            assertNativeGasBalance: async (gasLimit, gasOverrides) => {
+              const feePerGas =
+                (gasOverrides &&
+                  ("gasPrice" in gasOverrides
+                    ? gasOverrides.gasPrice
+                    : "maxFeePerGas" in gasOverrides
+                      ? gasOverrides.maxFeePerGas
+                      : undefined)) ?? 0n;
+              const nativeBalance = await withMiningRpcTimeout(
+                publicClient.getBalance({ address: actor }),
+                "vault:wakeupBalance",
+              );
+              assertSufficientNativeGasBalance(nativeBalance, gasLimit * feePerGas);
+            },
+            waitReceipt: async (txHash) => {
+              if (agreementClients) {
+                return waitForPendingMiningReceiptAgreement(agreementClients, txHash, TX_RECEIPT_TIMEOUT_MS);
+              }
+              const receipt = await publicClient.waitForTransactionReceipt({
+                hash: txHash,
+                timeout: TX_RECEIPT_TIMEOUT_MS,
+              });
+              if (receipt.status !== "success") {
+                throw new Error("Dormant round wakeup transaction reverted on-chain.");
+              }
+              return "confirmed";
+            },
+            silentSend: sendTransactionSilent,
+            writeContractAsync,
+          });
+        }
+
         // For external wallets when allowance is insufficient:
-        // 1) Try EIP-2612 off-chain Permit (`depositWithPermit`) for 1-tx Vault deposit.
+        // 1) In exact-approval mode, try EIP-2612 off-chain Permit (`depositWithPermit`) for 1-tx Vault deposit.
+        //    (Contract `depositWithPermit` always permits `amount`, so unlimited mode skips it to grant reusable allowance.)
         // 2) Otherwise try EIP-5792 atomic batch (`approve + action`).
         // 3) Otherwise fall back to standard 2-step `ensureAllowance` + action.
         if (effectiveRequiredApprovalWei > 0n && !sendTransactionSilent) {
@@ -442,7 +507,15 @@ export function useVaultAndStandingOrder({
             // Fall through to standard flow if allowance read fails.
           }
           if (currentAllowance < effectiveRequiredApprovalWei) {
-            if (effectiveFunctionName === "deposit" && typeof effectiveArgs[0] === "bigint") {
+            const externalProvider = getExternalWalletProvider
+              ? await getExternalWalletProvider()
+              : undefined;
+
+            if (
+              approvalMode === "exact" &&
+              effectiveFunctionName === "deposit" &&
+              typeof effectiveArgs[0] === "bigint"
+            ) {
               const depositAmountWei = effectiveArgs[0];
               const permitResult = await trySignEip2612Permit({
                 publicClient,
@@ -451,6 +524,7 @@ export function useVaultAndStandingOrder({
                 spender: CONTRACT_ADDRESS,
                 value: depositAmountWei,
                 chainId: APP_CHAIN_ID,
+                provider: externalProvider,
               });
               if (permitResult.supported) {
                 effectiveFunctionName = "depositWithPermit";
@@ -477,17 +551,56 @@ export function useVaultAndStandingOrder({
                 functionName: effectiveFunctionName,
                 args: effectiveArgs as never,
               });
-              const batchResult = await trySendEip5792AtomicBatch({
-                chainId: APP_CHAIN_ID,
-                from: actor,
-                calls: [
-                  { to: LINEA_TOKEN_ADDRESS, data: approveData },
-                  { to: CONTRACT_ADDRESS, data: actionData },
-                ],
-              });
+              let batchLease: { release: () => void } | null = null;
+              let batchResult: Awaited<ReturnType<typeof trySendEip5792AtomicBatch>>;
+              try {
+                batchLease = await acquireEoaNonceLockLease({
+                  chainId: APP_CHAIN_ID,
+                  actor: actor.toLowerCase(),
+                });
+                batchResult = await trySendEip5792AtomicBatch({
+                  chainId: APP_CHAIN_ID,
+                  from: actor,
+                  calls: [
+                    { to: LINEA_TOKEN_ADDRESS, data: approveData },
+                    { to: CONTRACT_ADDRESS, data: actionData },
+                  ],
+                  provider: externalProvider,
+                });
+              } finally {
+                batchLease?.release();
+              }
               if (batchResult.supported) {
-                if (batchResult.hash) {
-                  await publicClient.waitForTransactionReceipt({ hash: batchResult.hash, timeout: TX_RECEIPT_TIMEOUT_MS });
+                if (batchResult.status !== "confirmed" || !batchResult.hash) {
+                  notify?.(
+                    "Batched transaction submitted and is still pending confirmation. Vault balances will refresh once confirmed.",
+                    "info",
+                  );
+                  await refreshVaultState();
+                  return false;
+                }
+                if (agreementClients) {
+                  const batchReceiptState = await waitForPendingMiningReceiptAgreement(
+                    agreementClients,
+                    batchResult.hash,
+                    TX_RECEIPT_TIMEOUT_MS,
+                  );
+                  if (batchReceiptState === "pending") {
+                    notify?.(
+                      "Batched transaction submitted and is still pending confirmation. Vault balances will refresh once confirmed.",
+                      "info",
+                    );
+                    await refreshVaultState();
+                    return false;
+                  }
+                } else {
+                  const batchReceipt = await publicClient.waitForTransactionReceipt({
+                    hash: batchResult.hash,
+                    timeout: TX_RECEIPT_TIMEOUT_MS,
+                  });
+                  if (batchReceipt.status !== "success") {
+                    throw new Error("Batched wallet transaction reverted on-chain.");
+                  }
                 }
                 notify?.(successMessage, "success");
                 await refreshVaultState();
@@ -517,7 +630,10 @@ export function useVaultAndStandingOrder({
             fallbackMinGas: effectiveFallbackMinGas,
           });
 
-          assertNormalFeeBudget(overrides, gas, APP_CHAIN_ID);
+          assertNormalFeeBudget(overrides, gas, APP_CHAIN_ID, {
+            mode: isUserExitContractFunction(effectiveFunctionName) ? "exit" : "bet",
+            functionName: effectiveFunctionName,
+          });
           const feePerGas =
             (overrides &&
               ("gasPrice" in overrides
@@ -554,9 +670,27 @@ export function useVaultAndStandingOrder({
         }
 
         if (agreementClients) {
-          await waitForPendingMiningReceiptAgreement(agreementClients, hash, TX_RECEIPT_TIMEOUT_MS);
+          const receiptState = await waitForPendingMiningReceiptAgreement(
+            agreementClients,
+            hash,
+            TX_RECEIPT_TIMEOUT_MS,
+          );
+          if (receiptState === "pending") {
+            notify?.(
+              "Transaction submitted and is still pending confirmation. Vault balances will refresh once confirmed.",
+              "info",
+            );
+            await refreshVaultState();
+            return false;
+          }
         } else {
-          await publicClient.waitForTransactionReceipt({ hash, timeout: TX_RECEIPT_TIMEOUT_MS });
+          const receipt = await publicClient.waitForTransactionReceipt({
+            hash,
+            timeout: TX_RECEIPT_TIMEOUT_MS,
+          });
+          if (receipt.status !== "success") {
+            throw new Error("Transaction reverted on-chain.");
+          }
         }
 
         notify?.(successMessage, "success");
@@ -581,6 +715,7 @@ export function useVaultAndStandingOrder({
       actorAddress,
       agreementClients,
       ensureAllowance,
+      getExternalWalletProvider,
       notify,
       onStateMutated,
       publicClient,
@@ -631,7 +766,9 @@ export function useVaultAndStandingOrder({
 
   const placeStandingOrder = useCallback(
     async (tileIds: number[], amountPerTileWei: bigint, numEpochs: number, expectedEpoch?: bigint) => {
-      const targetEpoch = expectedEpoch ?? actualCurrentEpoch;
+      const defaultTargetEpoch =
+        roundEnded && actualCurrentEpoch != null ? actualCurrentEpoch + 1n : actualCurrentEpoch;
+      const targetEpoch = expectedEpoch ?? defaultTargetEpoch;
       if (!targetEpoch || targetEpoch <= 0n) {
         notify?.("Current round is still syncing.", "warning");
         return false;
@@ -662,9 +799,10 @@ export function useVaultAndStandingOrder({
         340_000n,
         `Batch order activated for ${numEpochs} rounds.`,
         walletPullNeeded,
+        targetEpoch,
       );
     },
-    [actualCurrentEpoch, notify, sendContractTx, vaultBalanceWei],
+    [actualCurrentEpoch, notify, roundEnded, sendContractTx, vaultBalanceWei],
   );
 
   const cancelStandingOrder = useCallback(
@@ -684,15 +822,21 @@ export function useVaultAndStandingOrder({
 
   const settleStandingOrder = useCallback(
     async (maxEpochs = 250) => {
+      const boundedMaxEpochs = Math.max(1, Math.min(MAX_STANDING_EPOCHS, Math.trunc(maxEpochs)));
+      const settleEpochsEstimate =
+        totalClaimable && totalClaimable.unsettledStandingEpochs > 0
+          ? Math.min(boundedMaxEpochs, totalClaimable.unsettledStandingEpochs)
+          : boundedMaxEpochs;
+      const dynamicFallbackMinGas = 120_000n + BigInt(settleEpochsEstimate) * 9_000n;
       return sendContractTx(
         "settle-order",
         "settleStandingOrder",
-        [maxEpochs],
-        280_000n,
+        [boundedMaxEpochs],
+        dynamicFallbackMinGas,
         "Settled Batch order winnings into Vault.",
       );
     },
-    [sendContractTx],
+    [sendContractTx, totalClaimable],
   );
 
   return useMemo(

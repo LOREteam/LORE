@@ -90,7 +90,7 @@ async function computeSharedSeasonXpBoardAsync(seasonStartEpoch: number): Promis
 
     const epochRow = epochs[epochKey];
     if (epochRow && Number.isSafeInteger(epochRow.winningTile) && epochRow.winningTile >= 1) {
-      const fingerprint = `${epochRow.winningTile}|${epochRow.rewardPool ?? ""}|${epochRow.totalPool ?? ""}|${betCount}`;
+      const fingerprint = `${epochRow.winningTile}|${epochRow.rewardPool ?? ""}|${epochRow.totalPool ?? ""}|${epochRow.resolvedBlock ?? ""}|${betCount}`;
       const cached = resolvedEpochXpCache.get(epochKey);
       if (cached && cached.fingerprint === fingerprint) {
         epochSummaries.push(cached.summary);

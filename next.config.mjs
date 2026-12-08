@@ -10,8 +10,33 @@ const reactProductionProfiling = process.env.LORE_P1_REACT_PROFILING === "1";
 if (reactProductionProfiling && nextDistDir === ".next") {
   throw new Error("LORE_P1_REACT_PROFILING requires an isolated NEXT_DIST_DIR such as .next-p1-profile");
 }
+const isProd = process.env.NODE_ENV === "production";
 const devWatchIgnored =
-  /[\\/](?:\.playwright-mcp|\.npm-cache|\.tmp-npm-cache)[\\/]|[\\/]artifacts[\\/]smoke-browser[\\/]|^[^\\/]+\.(?:png|jpe?g|webp|txt|md)$/i;
+  /[\\/](?:\.next-[^\\/]+|\.playwright-mcp|\.npm-cache|\.tmp-npm-cache)[\\/]|[\\/]artifacts[\\/]smoke-browser[\\/]|^[^\\/]+\.(?:png|jpe?g|webp|txt|md)$/i;
+
+const OPTIONAL_PEER_STUB_MODULES = [
+  "@react-native-async-storage/async-storage",
+  "@farcaster/mini-app-solana",
+  "@solana/kit",
+  "@stripe/stripe-js",
+  "@stripe/crypto",
+  "@x402/core/schemas",
+  "@x402/core/utils",
+  "@x402/evm/exact/v1/client",
+  "@x402/svm/exact/client",
+  // Optional Tempo payment peer in viem; unused on Linea EVM.
+  "mppx/client",
+  // `accounts` is an optional peer used only by Wagmi's Tempo connectors.
+  "accounts",
+];
+
+const STATIC_ASSET_SECURITY_HEADERS = [
+  { key: "X-Content-Type-Options", value: "nosniff" },
+  { key: "Cross-Origin-Resource-Policy", value: "same-origin" },
+  ...(isProd
+    ? [{ key: "Strict-Transport-Security", value: "max-age=31536000; includeSubDomains; preload" }]
+    : []),
+];
 
 /** @type {import('next').NextConfig} */
 const nextConfig = {
@@ -31,6 +56,18 @@ const nextConfig = {
     optimizePackageImports: ["motion/react", "viem", "wagmi", "@tanstack/react-query"],
   },
   outputFileTracingRoot: projectRoot,
+  async headers() {
+    return [
+      {
+        source: "/_next/static/:path*",
+        headers: STATIC_ASSET_SECURITY_HEADERS,
+      },
+      {
+        source: "/early-runtime.js",
+        headers: STATIC_ASSET_SECURITY_HEADERS,
+      },
+    ];
+  },
   webpack(config, { dev }) {
     config.context = projectRoot;
     if (!dev && process.env.NEXT_WEBPACK_CACHE !== "1") {
@@ -44,16 +81,7 @@ const nextConfig = {
     config.resolve = config.resolve ?? {};
     config.resolve.alias = {
       ...(config.resolve.alias ?? {}),
-      "@react-native-async-storage/async-storage": false,
-      "@farcaster/mini-app-solana": false,
-      "@stripe/stripe-js": false,
-      "@x402/svm/exact/client": false,
-      // Optional Tempo payment peer in viem; unused on Linea EVM.
-      "mppx/client": false,
-      // `accounts` is an optional peer used only by Wagmi's Tempo connectors.
-      // Keep absent peers absent rather than making the client bundle resolve an
-      // unused dynamic connector module at build time.
-      accounts: false,
+      ...Object.fromEntries(OPTIONAL_PEER_STUB_MODULES.map((mod) => [mod, false])),
       "@coinbase/wallet-sdk": path.resolve(
         projectRoot,
         "node_modules",
@@ -70,12 +98,7 @@ const nextConfig = {
   },
   turbopack: {
     resolveAlias: {
-      "@react-native-async-storage/async-storage": "./config/emptyModuleStub.mjs",
-      "@farcaster/mini-app-solana": "./config/emptyModuleStub.mjs",
-      "@stripe/stripe-js": "./config/emptyModuleStub.mjs",
-      "@x402/svm/exact/client": "./config/emptyModuleStub.mjs",
-      "mppx/client": "./config/emptyModuleStub.mjs",
-      accounts: "./config/emptyModuleStub.mjs",
+      ...Object.fromEntries(OPTIONAL_PEER_STUB_MODULES.map((mod) => [mod, "./config/emptyModuleStub.mjs"])),
       "@coinbase/wallet-sdk": "./node_modules/@privy-io/react-auth/node_modules/@coinbase/wallet-sdk",
       tailwindcss: "./node_modules/tailwindcss",
       viem: "./node_modules/viem/_esm/index.js",

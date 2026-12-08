@@ -7,6 +7,7 @@ import { formatLineaWeiDisplayNumber } from "../../lib/tokenAmountMath";
 import {
   getIndexerBlockCheckpoints,
   getMetaBigInt,
+  getPublicReadModelRevision,
   getRecentJackpots,
   hasActiveIndexerLease,
   normalizeIndexerLogIndex,
@@ -525,11 +526,21 @@ function mapJackpotLog(log: JackpotLog, finalizedAtBlock: bigint): JackpotRow | 
 
 function mergeJackpotRows(existing: JackpotRow[], incoming: JackpotRow[]) {
   const byKey = new Map<string, JackpotRow>();
+  const pickPreferred = (current: JackpotRow | undefined, candidate: JackpotRow) => {
+    if (!current) return candidate;
+    const currentCanonical = Boolean(current.eventId && current.txHash);
+    const candidateCanonical = Boolean(candidate.eventId && candidate.txHash);
+    if (candidateCanonical && !currentCanonical) return candidate;
+    if (currentCanonical && !candidateCanonical) return current;
+    return candidate;
+  };
   for (const row of existing) {
-    byKey.set(row.eventId ?? `${row.kind}_${row.epoch}`, row);
+    const key = `${row.kind}_${row.epoch}`;
+    byKey.set(key, pickPreferred(byKey.get(key), row));
   }
   for (const row of incoming) {
-    byKey.set(row.eventId ?? `${row.kind}_${row.epoch}`, row);
+    const key = `${row.kind}_${row.epoch}`;
+    byKey.set(key, pickPreferred(byKey.get(key), row));
   }
   return sortJackpotsDesc(Array.from(byKey.values())).slice(0, JACKPOT_HISTORY_LIMIT);
 }
@@ -776,6 +787,33 @@ function normalizeStoredJackpots(): JackpotRow[] {
 }
 
 let jackpotVerifiedThroughBlock: bigint | null = null;
+let jackpotLastObservedRevision: string | null = null;
+let jackpotLastObservedIndexedBlock: bigint | null = null;
+
+function readSafeJackpotRevision(): string {
+  try {
+    return getPublicReadModelRevision();
+  } catch {
+    return `blk:${getMetaBigInt("lastIndexedBlock")?.toString() ?? "0"}`;
+  }
+}
+
+function syncJackpotServiceRevisionState() {
+  const currentIndexedBlock = getMetaBigInt("lastIndexedBlock");
+  const currentRevision = readSafeJackpotRevision();
+  const rolledBack =
+    jackpotLastObservedIndexedBlock !== null &&
+    (currentIndexedBlock === null || currentIndexedBlock < jackpotLastObservedIndexedBlock);
+  const revisionChanged =
+    jackpotLastObservedRevision !== null && jackpotLastObservedRevision !== currentRevision;
+  if (rolledBack || revisionChanged) {
+    jackpotVerifiedThroughBlock = null;
+    jackpotResponseCache = null;
+    jackpotBuildSeq += 1;
+  }
+  jackpotLastObservedRevision = currentRevision;
+  jackpotLastObservedIndexedBlock = currentIndexedBlock;
+}
 
 function shouldRecoverJackpots(
   storedJackpots: JackpotRow[],
@@ -960,6 +998,7 @@ async function buildJackpotsPayload(
 }
 
 export async function readJackpotPayload(options: JackpotReadOptions = {}): Promise<JackpotReadResult> {
+  syncJackpotServiceRevisionState();
   const now = Date.now();
   const cacheState = classifyJackpotResponseCache({
     hasPayload: jackpotResponseCache !== null,
@@ -972,12 +1011,6 @@ export async function readJackpotPayload(options: JackpotReadOptions = {}): Prom
 
   const seedJackpots = normalizeStoredJackpots();
   if (seedJackpots.length === 0) {
-    const staleCache = jackpotResponseCache?.payload ?? null;
-    if (staleCache) {
-      maybeStartJackpotRecovery(staleCache.jackpots);
-      return { payload: staleCache, source: "stale-cache" };
-    }
-
     const seq = ++jackpotBuildSeq;
     const payload = commitJackpotResponseCache({ jackpots: [] }, JACKPOT_ROUTE_CACHE_MS, seq);
     maybeStartJackpotRecovery([]);

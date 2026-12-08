@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 
 function runProbe(flag) {
   const env = {
@@ -28,9 +30,9 @@ export function runPrelaunchStatusBehaviorTests() {
   assert.equal(String(behavior.stderr), "", "behavior self-test must not emit stderr");
   assert.deepEqual(JSON.parse(String(behavior.stdout).trim()), {
     status: "pass",
-    summaryVectors: 24,
+    summaryVectors: 25,
     streamedRows: 3,
-    faultMutantsRejected: 6,
+    faultMutantsRejected: 7,
     networkRequests: 0,
     childProcesses: 0,
   });
@@ -53,7 +55,7 @@ export function runPrelaunchStatusBehaviorTests() {
   ]);
 }
 
-if (import.meta.url === `file://${process.argv[1]?.replace(/\\/g, "/")}`) {
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   runPrelaunchStatusBehaviorTests();
   console.log("prelaunch status behavior tests passed");
 }

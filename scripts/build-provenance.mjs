@@ -15,7 +15,7 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
-import { isAbsolute, relative, resolve, sep } from "node:path";
+import { delimiter, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 export const BUILD_PROVENANCE_FILENAME = "lore-build-provenance.json";
 export const REACT_PROFILING_BUILD_PROVENANCE_FILENAME = "lore-react-profiling-build-provenance.json";
@@ -38,8 +38,10 @@ const TRUSTED_GIT_CANDIDATES = process.platform === "win32"
   ? [
       "C:\\Program Files\\Git\\cmd\\git.exe",
       "C:\\Program Files\\Git\\bin\\git.exe",
+      "C:\\Program Files\\Git\\mingw64\\bin\\git.exe",
+      "C:\\Program Files (x86)\\Git\\cmd\\git.exe",
     ]
-  : ["/usr/bin/git"];
+  : ["/usr/bin/git", "/usr/local/bin/git", "/opt/homebrew/bin/git"];
 const TRUSTED_GIT_READ_CONFIG = [
   "-c",
   "core.fsmonitor=false",
@@ -182,10 +184,22 @@ function buildGitEnvironment(baseEnvironment) {
   return environment;
 }
 
-export function resolveTrustedGitExecutable() {
-  for (const candidate of TRUSTED_GIT_CANDIDATES) {
+export function resolveTrustedGitExecutable(environment = process.env) {
+  const executableName = process.platform === "win32" ? "git.exe" : "git";
+  const repoRoot = resolve(process.cwd());
+  const pathEntries = String(environment?.PATH ?? environment?.Path ?? "")
+    .split(delimiter)
+    .map((entry) => entry.trim())
+    .filter((entry) => entry.length > 0 && isAbsolute(entry))
+    .filter((entry) => {
+      const resolvedEntry = resolve(entry);
+      return !samePath(resolvedEntry, repoRoot) && !pathIsInside(repoRoot, resolvedEntry);
+    })
+    .map((entry) => join(entry, executableName));
+
+  for (const candidate of [...TRUSTED_GIT_CANDIDATES, ...pathEntries]) {
     const stats = lstatIfPresent(candidate);
-    if (stats?.isFile() && !stats.isSymbolicLink()) return candidate;
+    if (stats?.isFile() && !stats.isSymbolicLink()) return realpathSync(candidate);
   }
   throw new Error("No trusted absolute Git executable is available for build provenance");
 }

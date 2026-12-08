@@ -4,7 +4,6 @@ import { APP_CHAIN_ID, CONTRACT_ADDRESS, GAME_ABI, LINEA_TOKEN_ADDRESS, TOKEN_AB
 import { log } from "../logger";
 import {
   clearVerifiedPendingMiningApprovalState,
-  createPendingMiningAgreementClients,
   executeReservedMiningApprovalWalletSink,
   readAgreedPendingMiningAllowance,
   readAgreedPendingMiningApprovalNonce,
@@ -13,6 +12,7 @@ import {
   withPendingMiningApprovalLock,
   writePendingMiningApprovalState,
 } from "../miningTxPath";
+import { getSharedPendingMiningAgreementClients } from "../sharedAgreementClients";
 import { delay, isUserRejection } from "../utils";
 import type { GasOverrides, SilentSendFn } from "../../hooks/useMining.types";
 import type { PendingApproveState, ReceiptState } from "../../hooks/useMining.stateTypes";
@@ -152,7 +152,7 @@ export async function prepareAutoMineBootstrap({
     return true;
   }
 
-  const approvalAgreementClients = createPendingMiningAgreementClients();
+  const approvalAgreementClients = getSharedPendingMiningAgreementClients();
 
   return withPendingMiningApprovalLock({
     chainId: APP_CHAIN_ID,
@@ -212,6 +212,7 @@ export async function prepareAutoMineBootstrap({
   if (pendingApprovalState) {
     pendingApproveRef.current = {
       ...(pendingApprovalState.hash ? { hash: pendingApprovalState.hash } : {}),
+      ...(pendingApprovalState.approvedAmount ? { approvedAmount: pendingApprovalState.approvedAmount } : {}),
       submittedAt: pendingApprovalState.ts,
       nonce: pendingApprovalState.nonce,
     };
@@ -222,6 +223,7 @@ export async function prepareAutoMineBootstrap({
       spender: CONTRACT_ADDRESS,
       actor: actorAddress,
       nonce: pendingApproveRef.current.nonce,
+      approvedAmount: pendingApproveRef.current.approvedAmount ?? maxUint256.toString(),
       ...(pendingApproveRef.current.hash ? { hash: pendingApproveRef.current.hash } : {}),
     });
     if (!migrated) {
@@ -295,11 +297,16 @@ export async function prepareAutoMineBootstrap({
           spender: CONTRACT_ADDRESS,
           actor: actorAddress,
           nonce: approvalNonce,
+          approvedAmount: maxUint256.toString(),
         });
         if (!approvalReservation) {
           throw new Error("Approval intent could not be persisted and verified; Auto-Miner approval is blocked.");
         }
-        pendingApproveRef.current = { submittedAt: approvalReservation.ts, nonce: approvalNonce };
+        pendingApproveRef.current = {
+          submittedAt: approvalReservation.ts,
+          nonce: approvalNonce,
+          approvedAmount: maxUint256.toString(),
+        };
         approveHash = await executeReservedMiningApprovalWalletSink(
           approvalReservation,
           () => undefined,
@@ -312,7 +319,12 @@ export async function prepareAutoMineBootstrap({
         if (!submitted) {
           throw new Error("Submitted approval could not be persisted; manual reconciliation is required.");
         }
-        pendingApproveRef.current = { hash: approveHash, submittedAt: submitted.ts, nonce: approvalNonce };
+        pendingApproveRef.current = {
+          hash: approveHash,
+          submittedAt: submitted.ts,
+          nonce: approvalNonce,
+          approvedAmount: maxUint256.toString(),
+        };
         await waitReceipt(approveHash, publicClient);
       } else {
         await ensurePreferredWallet();
@@ -323,11 +335,16 @@ export async function prepareAutoMineBootstrap({
           spender: CONTRACT_ADDRESS,
           actor: actorAddress,
           nonce: approvalNonce,
+          approvedAmount: maxUint256.toString(),
         });
         if (!approvalReservation) {
           throw new Error("Approval intent could not be persisted and verified; Auto-Miner approval is blocked.");
         }
-        pendingApproveRef.current = { submittedAt: approvalReservation.ts, nonce: approvalNonce };
+        pendingApproveRef.current = {
+          submittedAt: approvalReservation.ts,
+          nonce: approvalNonce,
+          approvedAmount: maxUint256.toString(),
+        };
         approveHash = await executeReservedMiningApprovalWalletSink(
           approvalReservation,
           () => undefined,
@@ -345,7 +362,12 @@ export async function prepareAutoMineBootstrap({
         if (!submitted) {
           throw new Error("Submitted approval could not be persisted; manual reconciliation is required.");
         }
-        pendingApproveRef.current = { hash: approveHash, submittedAt: submitted.ts, nonce: approvalNonce };
+        pendingApproveRef.current = {
+          hash: approveHash,
+          submittedAt: submitted.ts,
+          nonce: approvalNonce,
+          approvedAmount: maxUint256.toString(),
+        };
         await waitReceipt(approveHash, publicClient);
       }
 
@@ -358,7 +380,7 @@ export async function prepareAutoMineBootstrap({
         CONTRACT_ADDRESS,
         actorAddress,
       );
-      if (!submittedState?.hash || submittedState.hash !== approveHash) {
+      if (!submittedState?.hash || submittedState.hash !== approveHash.toLowerCase()) {
         throw new Error("Submitted approval state is unavailable; manual reconciliation is required.");
       }
       const recovery = await recoverPendingMiningApproval(approvalAgreementClients, submittedState);

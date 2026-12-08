@@ -10,6 +10,7 @@ Project-specific operating contract for `linea-miner`. Generic workflow, safety,
 - `config/` — ABI, env parsing, V11 Sepolia/Mainnet deployment manifests, runtime/public config.
 - `bot.ts`, `scripts/indexer.ts` — bot & chain indexer; `scripts/` — verification, proof, smoke, and deploy scripts.
 - `docs/current_state.md` — current repo truth (read summary, blockers, and next steps first). Use `docs/agent-progress.md` only for durable progress on multi-session or >5-file tasks.
+- `.agents/rules/gemini-drive-bridge.md` — Hybrid Gemini Web (`Neon xHigh` → `Carbon High` → Antigravity) offloading & quota-switching rule via Google Drive folder `Antigravity-Bridge-Miner` (`13ErC95FCuIMgvE3PImTsMueUf0j2ILkV`).
 
 ## Project Safety & Boundaries
 

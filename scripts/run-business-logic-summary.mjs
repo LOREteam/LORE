@@ -6,6 +6,8 @@ import { fileURLToPath } from "node:url";
 import { redactProofText } from "./redact-proof-output.mjs";
 import { parseSummaryTimeoutEnv } from "./summary-timeout.mjs";
 
+process.env.NoDefaultCurrentDirectoryInExePath = "1";
+
 const MAX_ASSERTION_FAILURE_COUNT = 9999;
 const PROOF_FIELDS = [
   "jsonNoStoreRoutes",

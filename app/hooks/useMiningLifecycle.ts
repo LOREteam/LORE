@@ -35,6 +35,8 @@ interface UseMiningLifecycleOptions {
   hasPreferredActor: boolean;
   isAutoMining: boolean;
   publicClientReady: boolean;
+  readOnlyReason?: string | null;
+  wrongNetwork?: boolean;
   restoreAttemptedRef: MutableRefObject<boolean>;
   runAutoMining: (params: RunAutoMiningParams) => Promise<void>;
   sessionExpiredErrorRef: MutableRefObject<boolean>;
@@ -59,6 +61,8 @@ export function useMiningLifecycle({
   hasPreferredActor,
   isAutoMining,
   publicClientReady,
+  readOnlyReason = null,
+  wrongNetwork = false,
   restoreAttemptedRef,
   runAutoMining,
   sessionExpiredErrorRef,
@@ -67,6 +71,8 @@ export function useMiningLifecycle({
 }: UseMiningLifecycleOptions) {
   const runAutoMiningRef = useRef(runAutoMining);
   const explicitStartsInFlightRef = useRef(0);
+  const resumeBlockersRef = useRef({ readOnlyReason, wrongNetwork });
+  resumeBlockersRef.current = { readOnlyReason, wrongNetwork };
   const clearRestoreMarker = useCallback(() => {
     if (typeof window === "undefined") return;
     window.__loreAutoMineRestoreFingerprint = undefined;
@@ -179,9 +185,27 @@ export function useMiningLifecycle({
     if (isAutoMining || autoMinePhase === "restoring") return;
     if (!autoResumeRequestedRef.current) return;
     if (!hasPreferredActor || !publicClientReady) return;
+    if (readOnlyReason || wrongNetwork) {
+      autoResumeRequestedRef.current = false;
+      runtimeController.pauseAndRelease();
+      deactivateAutoMineUi({
+        phase: "idle",
+        progress: readOnlyReason ?? "Switch to the configured network before resuming Auto-Miner.",
+      });
+      return;
+    }
 
     const timeoutId = setTimeout(() => {
       if (shouldSkipAutoMineRestore(explicitStartsInFlightRef.current, autoMineRef.current)) {
+        return;
+      }
+      if (resumeBlockersRef.current.readOnlyReason || resumeBlockersRef.current.wrongNetwork) {
+        autoResumeRequestedRef.current = false;
+        runtimeController.pauseAndRelease();
+        deactivateAutoMineUi({
+          phase: "idle",
+          progress: resumeBlockersRef.current.readOnlyReason ?? "Switch to the configured network before resuming Auto-Miner.",
+        });
         return;
       }
       const continuation = runtimeController.consumeRetryContinuation(getPreferredActorAddress());
@@ -201,12 +225,15 @@ export function useMiningLifecycle({
     autoMinePhase,
     autoMineRef,
     autoResumeRequestedRef,
+    deactivateAutoMineUi,
     getPreferredActorAddress,
     hasPreferredActor,
     isAutoMining,
     publicClientReady,
+    readOnlyReason,
     restoreSavedSession,
     runtimeController,
+    wrongNetwork,
   ]);
 
   useEffect(() => {

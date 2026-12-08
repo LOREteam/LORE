@@ -1,5 +1,10 @@
 import { prepareCached } from "../db";
 import {
+  BOT_SENDER_ADDRESS,
+  BOT_SENDER_NAME,
+  evaluateBotEpochAnnouncements,
+} from "../../app/lib/chatBotAnnouncements";
+import {
   type BetStorageRow,
   type ChatMessageRow,
   type ChatProfileRow,
@@ -23,8 +28,10 @@ import {
 import { setLastIndexedBlockInTransaction } from "./globalStats";
 import { setMetaBigInt, setMetaNumber } from "./standingOrders";
 import {
+  getBetRowsByEpochs,
   getIndexerEventMap,
   getJackpotsMap,
+  getRecentEpochs,
   getUserBetsMap,
   upsertBets,
   upsertEpochMap,
@@ -171,6 +178,77 @@ export function upsertChatProfile(wallet: string, profile: ChatProfileRow) {
     );
     if (didStatementChangeRow(result)) bumpPublicReadModelRevision();
   }, "chat_profile");
+}
+
+export function hasActiveExpiringLock(name: string, now = Date.now()) {
+  const row = prepareCached(`
+    SELECT 1 AS active
+    FROM ephemeral_locks
+    WHERE name = ? AND expires_at > ?
+  `).get(name, now);
+  return row !== undefined;
+}
+
+const CHAT_BOT_ANNOUNCED_EPOCH_META_KEY = "chat:bot:last-announced-epoch:v1";
+
+export function syncBotChatAnnouncements() {
+  try {
+    const epochs = getRecentEpochs(30);
+    const epochKeys = Object.keys(epochs)
+      .map((key) => Number.parseInt(key, 10))
+      .filter((n) => Number.isSafeInteger(n) && n > 0)
+      .sort((a, b) => a - b);
+    if (epochKeys.length === 0) return;
+
+    const latestEpoch = epochKeys[epochKeys.length - 1]!;
+    const initialCursor = getMetaNumber(CHAT_BOT_ANNOUNCED_EPOCH_META_KEY);
+    if (initialCursor !== null && Number.isSafeInteger(initialCursor) && latestEpoch <= initialCursor) {
+      return;
+    }
+
+    runInTransaction(() => {
+      const storedCursor = getMetaNumber(CHAT_BOT_ANNOUNCED_EPOCH_META_KEY);
+      const alreadyAnnouncedEpoch =
+        storedCursor !== null && Number.isSafeInteger(storedCursor) && storedCursor >= 0
+          ? storedCursor
+          : Math.max(0, latestEpoch - 1);
+
+      if (latestEpoch <= alreadyAnnouncedEpoch) {
+        if (storedCursor === null) {
+          setMetaNumber(CHAT_BOT_ANNOUNCED_EPOCH_META_KEY, latestEpoch);
+        }
+        return;
+      }
+
+      const recentEpochsSlice = epochKeys.slice(-25);
+      const recentEpochsMap: typeof epochs = {};
+      for (const ep of recentEpochsSlice) {
+        const key = String(ep);
+        if (epochs[key]) recentEpochsMap[key] = epochs[key];
+      }
+      const bets = getBetRowsByEpochs(recentEpochsSlice);
+      const { messages, latestEpoch: nextCursor } = evaluateBotEpochAnnouncements({
+        epochs: recentEpochsMap,
+        bets,
+        alreadyAnnouncedEpoch,
+      });
+
+      for (const item of messages) {
+        insertChatMessage({
+          sender: BOT_SENDER_ADDRESS,
+          senderName: BOT_SENDER_NAME,
+          senderAvatar: null,
+          text: item.text,
+          timestamp: item.timestamp,
+        });
+      }
+      if (nextCursor > alreadyAnnouncedEpoch) {
+        setMetaNumber(CHAT_BOT_ANNOUNCED_EPOCH_META_KEY, nextCursor);
+      }
+    }, "chat_bot_announcements");
+  } catch {
+    // Non-critical bot announcement failure must never interrupt indexer progress
+  }
 }
 
 export function acquireExpiringLock(name: string, epoch: string, ttlMs: number) {

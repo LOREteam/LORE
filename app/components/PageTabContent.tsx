@@ -3,16 +3,17 @@
 import React from "react";
 import { HubBalanceWarning } from "./HubBalanceWarning";
 import { PageTabPanels } from "./PageTabPanels";
-import type { Analytics } from "./Analytics";
+import type { AnalyticsContainerProps } from "./AnalyticsContainer";
 import type { HubContent } from "./HubContent";
 import type { Leaderboards } from "./Leaderboards";
+import type { LeaderboardsContainerProps } from "./LeaderboardsContainer";
 import type { SeasonXpClaimItem } from "./RewardsXpPanel";
 
 interface PageTabContentProps {
   activeTab: string;
-  analyticsProps: React.ComponentProps<typeof Analytics>;
+  analyticsProps: AnalyticsContainerProps;
   hubProps: React.ComponentProps<typeof HubContent>;
-  leaderboardsProps: React.ComponentProps<typeof Leaderboards>;
+  leaderboardsProps: LeaderboardsContainerProps & Partial<React.ComponentProps<typeof Leaderboards>>;
   rewardsProps?: {
     walletAddress?: string | null;
     onClaimSeasonReward?: (claim: SeasonXpClaimItem) => Promise<`0x${string}` | void>;

@@ -39,7 +39,7 @@ export function runProductionRuntimeNetworkMatrixTests() {
       NEXT_PUBLIC_LINEA_CHAIN_ID: "59144",
       KEEPER_CONTRACT_ADDRESS: "0x0000000000000000000000000000000000000001",
       NEXT_PUBLIC_CONTRACT_ADDRESS: "0x0000000000000000000000000000000000000001",
-      NEXT_PUBLIC_LINEA_TOKEN_ADDRESS: "0x0000000000000000000000000000000000000002",
+      NEXT_PUBLIC_LINEA_TOKEN_ADDRESS: "0x1789e0043623282D5DCc7F213d703C6D8BAfBB04",
       NEXT_PUBLIC_CONTRACT_REQUIRES_EPOCH_BOUND_BETS: "1",
       INDEXER_START_BLOCK: "1",
       NEXT_PUBLIC_CONTRACT_DEPLOY_BLOCK: "1",
@@ -187,7 +187,7 @@ export function runProductionRuntimeNetworkMatrixTests() {
       HEALTH_DIAGNOSTICS_SECRET: "h".repeat(32),
       TRUST_PROXY_HEADERS: "1",
       TRUST_PROXY_SECRET: "t".repeat(32),
-      WEB_REPLICA_COUNT: "1",
+      WEB_REPLICA_COUNT: "2",
       UPSTASH_REDIS_REST_URL: "https://upstash.playlore.xyz",
       UPSTASH_REDIS_REST_TOKEN: "synthetic-upstash-token",
       RATE_LIMIT_EXTERNAL_FAIL_CLOSED: "1",
@@ -210,7 +210,7 @@ export function runProductionRuntimeNetworkMatrixTests() {
         error = caught;
       }
       assert.ok(error instanceof Error);
-      assert.match(error.message, /WEB_REPLICA_COUNT must be at least 2 for pre-mainnet testnet production-like rate-limit validation/);
+      assert.match(error.message, /WEB_REPLICA_COUNT > 1 is incompatible with local SQLite LORE_DB_PATH/);
       assert.match(error.message, /RESEND_API_KEY must look like a Resend API key/);
     },
   );
@@ -280,10 +280,10 @@ export function runProductionRuntimeNetworkMatrixTests() {
       HEALTH_DIAGNOSTICS_SECRET: "h".repeat(32),
       TRUST_PROXY_HEADERS: "1",
       TRUST_PROXY_SECRET: "t".repeat(32),
-      WEB_REPLICA_COUNT: "2",
-      UPSTASH_REDIS_REST_URL: "https://upstash.playlore.xyz",
-      UPSTASH_REDIS_REST_TOKEN: "synthetic-upstash-token",
-      RATE_LIMIT_EXTERNAL_FAIL_CLOSED: "1",
+      WEB_REPLICA_COUNT: "1",
+      UPSTASH_REDIS_REST_URL: undefined,
+      UPSTASH_REDIS_REST_TOKEN: undefined,
+      RATE_LIMIT_EXTERNAL_FAIL_CLOSED: undefined,
       RESEND_API_KEY: "re_synthetic",
       RUNTIME_MONITOR_EMAIL_FROM: "LORE <alerts@playlore.xyz>",
       RUNTIME_MONITOR_EMAIL_TO: "playlore88@gmail.com",
@@ -308,7 +308,7 @@ export function runProductionRuntimeNetworkMatrixTests() {
       NEXT_PUBLIC_LINEA_CHAIN_ID: "59144",
       KEEPER_CONTRACT_ADDRESS: "0x0000000000000000000000000000000000000001",
       NEXT_PUBLIC_CONTRACT_ADDRESS: "0x0000000000000000000000000000000000000001",
-      NEXT_PUBLIC_LINEA_TOKEN_ADDRESS: "0x0000000000000000000000000000000000000002",
+      NEXT_PUBLIC_LINEA_TOKEN_ADDRESS: "0x1789e0043623282D5DCc7F213d703C6D8BAfBB04",
       NEXT_PUBLIC_CONTRACT_REQUIRES_EPOCH_BOUND_BETS: "1",
       INDEXER_START_BLOCK: "1",
       NEXT_PUBLIC_CONTRACT_DEPLOY_BLOCK: "1",
@@ -348,7 +348,7 @@ export function runProductionRuntimeNetworkMatrixTests() {
       NEXT_PUBLIC_LINEA_CHAIN_ID: "59144",
       KEEPER_CONTRACT_ADDRESS: "0x0000000000000000000000000000000000000001",
       NEXT_PUBLIC_CONTRACT_ADDRESS: "0x0000000000000000000000000000000000000001",
-      NEXT_PUBLIC_LINEA_TOKEN_ADDRESS: "0x0000000000000000000000000000000000000002",
+      NEXT_PUBLIC_LINEA_TOKEN_ADDRESS: "0x1789e0043623282D5DCc7F213d703C6D8BAfBB04",
       NEXT_PUBLIC_CONTRACT_REQUIRES_EPOCH_BOUND_BETS: "1",
       INDEXER_START_BLOCK: "1",
       NEXT_PUBLIC_CONTRACT_DEPLOY_BLOCK: "1",

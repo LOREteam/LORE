@@ -19,7 +19,11 @@ export function runUiMotionAndReadOnlyTests() {
   );
 
   const layoutSource = readFileSync("app/layout.tsx", "utf8");
-  assert.match(layoutSource, /<script nonce=\{nonce\} src="\/early-runtime\.js" suppressHydrationWarning \/>/, "early runtime script nonce must suppress browser-hidden nonce hydration noise");
+  assert.match(
+    layoutSource,
+    /(?:<script nonce=\{nonce\} src="\/early-runtime\.js" suppressHydrationWarning \/>|<Script[^>]*nonce=\{nonce\}[^>]*src="\/early-runtime\.js"[^>]*strategy="beforeInteractive"[^>]*\/>|<Script[^>]*src="\/early-runtime\.js"[^>]*strategy="beforeInteractive"[^>]*nonce=\{nonce\}[^>]*\/>|<Script[^>]*strategy="beforeInteractive"[^>]*nonce=\{nonce\}[^>]*src="\/early-runtime\.js"[^>]*\/>)/,
+    "early runtime script must attach CSP nonce cleanly before interactive hydration",
+  );
 
   const storage = new Map();
   const removed = [];

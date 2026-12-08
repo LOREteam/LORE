@@ -132,6 +132,7 @@ type UserLeaderboardAggregate = {
 
 type LeaderboardEpochIndex = {
   scope: string;
+  revision: string;
   epochs: Map<number, EpochLeaderboardContribution>;
   luckyTileWins: Map<number, number>;
   resolvedCount: number;
@@ -508,6 +509,7 @@ function buildLeaderboardEpochIndexFromRaw(): LeaderboardEpochIndex {
 
   const index: LeaderboardEpochIndex = {
     scope: CURRENT_STORAGE_SCOPE,
+    revision: readRawPublicReadModelRevision(),
     epochs: new Map(),
     luckyTileWins: new Map(),
     resolvedCount: 0,
@@ -578,6 +580,7 @@ function calculateLeaderboardReadModelFromRaw(): LeaderboardReadModel {
   if (
     leaderboardEpochIndex !== null &&
     leaderboardEpochIndex.scope === CURRENT_STORAGE_SCOPE &&
+    leaderboardEpochIndex.revision === readRawPublicReadModelRevision() &&
     !forceFullLeaderboardRebuild &&
     pendingLeaderboardDirtyEpochs.size > 0
   ) {
@@ -936,13 +939,16 @@ export function getLeaderboardUserRanks(rawAddress: string): LeaderboardUserRank
   if (
     leaderboardEpochIndex === null ||
     leaderboardEpochIndex.scope !== CURRENT_STORAGE_SCOPE ||
+    leaderboardEpochIndex.revision !== revision ||
     forceFullLeaderboardRebuild
   ) {
     leaderboardEpochIndex = buildLeaderboardEpochIndexFromRaw();
+    leaderboardEpochIndex.revision = revision;
     pendingLeaderboardDirtyEpochs.clear();
     forceFullLeaderboardRebuild = false;
   } else if (pendingLeaderboardDirtyEpochs.size > 0) {
     updateLeaderboardEpochIndexForEpochs(leaderboardEpochIndex, pendingLeaderboardDirtyEpochs);
+    leaderboardEpochIndex.revision = revision;
     pendingLeaderboardDirtyEpochs.clear();
   }
 

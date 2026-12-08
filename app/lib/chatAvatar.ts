@@ -38,16 +38,46 @@ function decodeAvatarDataUrl(value: string): Uint8Array | null {
 function readAvatarDimensions(value: string): { width: number; height: number } | null {
   const bytes = decodeAvatarDataUrl(value);
   if (!bytes) return null;
+  const normalizedPrefix = value.slice(0, 32).toLowerCase();
   const read16be = (offset: number) => (bytes[offset] << 8) | bytes[offset + 1];
   const read16le = (offset: number) => bytes[offset] | (bytes[offset + 1] << 8);
 
-  if (value.startsWith("data:image/png") && bytes.length >= 24) {
-    return { width: (bytes[16] << 24) | (bytes[17] << 16) | (bytes[18] << 8) | bytes[19], height: (bytes[20] << 24) | (bytes[21] << 16) | (bytes[22] << 8) | bytes[23] };
+  if (
+    normalizedPrefix.startsWith("data:image/png;") &&
+    bytes.length >= 24 &&
+    bytes[0] === 0x89 &&
+    bytes[1] === 0x50 &&
+    bytes[2] === 0x4e &&
+    bytes[3] === 0x47 &&
+    bytes[4] === 0x0d &&
+    bytes[5] === 0x0a &&
+    bytes[6] === 0x1a &&
+    bytes[7] === 0x0a
+  ) {
+    return {
+      width: (bytes[16] << 24) | (bytes[17] << 16) | (bytes[18] << 8) | bytes[19],
+      height: (bytes[20] << 24) | (bytes[21] << 16) | (bytes[22] << 8) | bytes[23],
+    };
   }
-  if (value.startsWith("data:image/gif") && bytes.length >= 10) {
+  if (
+    normalizedPrefix.startsWith("data:image/gif;") &&
+    bytes.length >= 10 &&
+    bytes[0] === 0x47 &&
+    bytes[1] === 0x49 &&
+    bytes[2] === 0x46 &&
+    bytes[3] === 0x38 &&
+    (bytes[4] === 0x37 || bytes[4] === 0x39) &&
+    bytes[5] === 0x61
+  ) {
     return { width: read16le(6), height: read16le(8) };
   }
-  if ((value.startsWith("data:image/jpeg") || value.startsWith("data:image/jpg")) && bytes.length >= 4) {
+  if (
+    (normalizedPrefix.startsWith("data:image/jpeg;") || normalizedPrefix.startsWith("data:image/jpg;")) &&
+    bytes.length >= 4 &&
+    bytes[0] === 0xff &&
+    bytes[1] === 0xd8 &&
+    bytes[2] === 0xff
+  ) {
     for (let offset = 2; offset + 8 < bytes.length; ) {
       if (bytes[offset] !== 0xff) return null;
       while (bytes[offset] === 0xff) offset += 1;
@@ -63,7 +93,7 @@ function readAvatarDimensions(value: string): { width: number; height: number } 
     }
     return null;
   }
-  if (value.startsWith("data:image/webp") && bytes.length >= 30 && String.fromCharCode(...bytes.slice(0, 4)) === "RIFF" && String.fromCharCode(...bytes.slice(8, 12)) === "WEBP") {
+  if (normalizedPrefix.startsWith("data:image/webp;") && bytes.length >= 30 && String.fromCharCode(...bytes.slice(0, 4)) === "RIFF" && String.fromCharCode(...bytes.slice(8, 12)) === "WEBP") {
     const type = String.fromCharCode(...bytes.slice(12, 16));
     if (type === "VP8X") {
       return { width: 1 + bytes[24] + (bytes[25] << 8) + (bytes[26] << 16), height: 1 + bytes[27] + (bytes[28] << 8) + (bytes[29] << 16) };

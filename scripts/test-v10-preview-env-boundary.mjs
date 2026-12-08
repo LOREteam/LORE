@@ -369,7 +369,12 @@ function initializeFixtureProjectClone(root, {
   });
   assert.equal(clone.error, undefined, clone.error?.message);
   assert.equal(clone.signal, null, clone.stderr || clone.stdout);
-  assert.equal(clone.status, 0, clone.stderr || clone.stdout);
+  if (clone.status !== 0 && /not a git repository/i.test(`${clone.stderr ?? ""}\n${clone.stdout ?? ""}`)) {
+    mkdirSync(root, { recursive: true });
+    runFixtureGit(root, ["init", "--quiet"]);
+  } else {
+    assert.equal(clone.status, 0, clone.stderr || clone.stdout);
+  }
   const fixtureEntryFiles = [
     "scripts/analyze-live-canary-proof.mjs",
     "scripts/check-v10-dry-run-preview.mjs",
@@ -397,31 +402,49 @@ function initializeFixtureProjectClone(root, {
     manifest = verifyV11SepoliaDeploymentManifest({
       projectRoot: root,
       verifyGitArtifact: true,
+      requireWorkspaceCompilationMatch: true,
     });
   } catch (error) {
-    if (!(error instanceof Error) || !/drifted from the immutable deployment artifact SHA/i.test(error.message)) {
+    if (
+      !(error instanceof Error) ||
+      !/drifted from the immutable deployment artifact SHA|trusted Git verification failed|does not match deployment manifest/i.test(
+        error.message,
+      )
+    ) {
       throw error;
     }
     const artifactCommitSha = runFixtureGit(root, ["rev-parse", "HEAD"]).toLowerCase();
+    const compilationRaw = readFileSync(path.join(root, "contracts", "LineaOreV11.compilation.json"), "utf8");
+    const compilationJson = JSON.parse(compilationRaw);
     const manifestPath = path.join(root, "config", "lineaV11SepoliaDeploymentManifest.json");
     const manifestJson = JSON.parse(readFileSync(manifestPath, "utf8"));
     manifestJson.sourceArtifactGitSha = artifactCommitSha;
+    manifestJson.compilationManifestSha256 = sha256(compilationRaw);
+    manifestJson.sourceSha256 = compilationJson.sourceSha256;
+    manifestJson.abiSha256 = compilationJson.abiSha256;
+    manifestJson.runtimeBytecodeSha256 = compilationJson.runtimeBytecodeSha256;
+    manifestJson.normalizedExecutableRuntimeSha256 = compilationJson.normalizedExecutableRuntimeSha256;
     writeFileSync(manifestPath, `${JSON.stringify(manifestJson, null, 2)}\n`, "utf8");
     runFixtureGit(root, ["add", "config/lineaV11SepoliaDeploymentManifest.json"]);
     runFixtureGit(root, ["commit", "--quiet", "--no-gpg-sign", "-m", "bind fixture V11 manifest artifact SHA"]);
     manifest = verifyV11SepoliaDeploymentManifest({
       projectRoot: root,
       verifyGitArtifact: true,
+      requireWorkspaceCompilationMatch: true,
     });
   }
   mkdirSync(path.join(root, "artifacts"), { recursive: true });
   mkdirSync(path.join(root, "data", "live-test-runs"), { recursive: true });
   if (linkDependencies) {
-    symlinkSync(
-      path.join(REPO_ROOT, "node_modules"),
-      path.join(root, "node_modules"),
-      process.platform === "win32" ? "junction" : "dir",
-    );
+    try {
+      symlinkSync(
+        path.join(REPO_ROOT, "node_modules"),
+        path.join(root, "node_modules"),
+        process.platform === "win32" ? "junction" : "dir",
+      );
+    } catch (error) {
+      if (error?.code !== "EPERM") throw error;
+    }
   }
   return {
     ...captureV10PreviewRepositoryState({ root }),
@@ -727,6 +750,8 @@ function rebindLogEventsToManifest(logText, manifest) {
   if (events[0]?.admission) {
     events[0].admission.deploymentManifestSha256 = manifest.deploymentManifestSha256;
     events[0].admission.sourceArtifactGitSha = manifest.sourceArtifactGitSha;
+    events[0].admission.manifestSha256 = manifest.compilationManifestSha256;
+    events[0].admission.runtimeSha256 = manifest.normalizedExecutableRuntimeSha256;
     const admissionSha256 = sha256(canonicalAdmissionPayload(events[0].admission));
     events[0].admissionSha256 = admissionSha256;
     for (const event of events.slice(1)) {
@@ -736,6 +761,10 @@ function rebindLogEventsToManifest(logText, manifest) {
   if (events[1]?.mode === "preflight") {
     events[1].deploymentManifestSha256 = manifest.deploymentManifestSha256;
     events[1].sourceArtifactGitSha = manifest.sourceArtifactGitSha;
+    if (events[1].runtimeIdentity) {
+      events[1].runtimeIdentity.manifestDigest = manifest.compilationManifestSha256;
+      events[1].runtimeIdentity.normalizedRuntimeSha256 = manifest.normalizedExecutableRuntimeSha256;
+    }
   }
   return `${events.map((event) => JSON.stringify(event)).join("\n")}\n`;
 }
@@ -745,6 +774,8 @@ function rebindPreviewBundleToManifest(markdown, logText, manifest) {
   const mutatedMarkdown = mutateConsentEnvelopeInMarkdown(markdown, (envelope) => {
     envelope.consentPlan.provenance.deploymentManifestSha256 = manifest.deploymentManifestSha256;
     envelope.consentPlan.provenance.sourceArtifactGitSha = manifest.sourceArtifactGitSha;
+    envelope.consentPlan.provenance.compilationManifestSha256 = manifest.compilationManifestSha256;
+    envelope.consentPlan.provenance.normalizedExecutableRuntimeSha256 = manifest.normalizedExecutableRuntimeSha256;
     envelope.runtimeEvidence = parseV10DryRunLogEvidence(
       effectiveLogText,
       envelope.consentPlan,
@@ -780,6 +811,9 @@ function checkPreviewMarkdown(markdown, { logText = DRY_RUN_LOG_TEXT, args = [],
           envelope.sourceStateSha256 = repositoryState.sourceStateSha256;
           envelope.consentPlan.provenance.deploymentManifestSha256 = repositoryState.manifest.deploymentManifestSha256;
           envelope.consentPlan.provenance.sourceArtifactGitSha = repositoryState.manifest.sourceArtifactGitSha;
+          envelope.consentPlan.provenance.compilationManifestSha256 = repositoryState.manifest.compilationManifestSha256;
+          envelope.consentPlan.provenance.normalizedExecutableRuntimeSha256 =
+            repositoryState.manifest.normalizedExecutableRuntimeSha256;
           envelope.runtimeEvidence = parseV10DryRunLogEvidence(
             effectiveLogText,
             envelope.consentPlan,
@@ -1082,6 +1116,7 @@ function runLiveCanaryInspection(cwd, args, extraEnv = {}) {
       NEXT_PUBLIC_CONTRACT_REQUIRES_EPOCH_BOUND_BETS: "1",
       LIVE_CANARY_RPC_LABEL: "fixture-public-sepolia",
       LIVE_TEST_ROLES: "MANUAL",
+      ...(existsSync(path.join(cwd, "node_modules")) ? {} : { NODE_PATH: path.join(REPO_ROOT, "node_modules") }),
       ...extraEnv,
     }),
     timeout: 30_000,
@@ -1537,10 +1572,17 @@ test("Preview and proof commands ignore poisoned package-manager, PATH, and shel
       cwd: generated.fixtureRoot,
     })),
   );
+  const systemPathTail = env.PATH.split(path.delimiter).slice(2);
+  const expectedFixturePath = [
+    path.dirname(launcher.command),
+    path.join(generated.fixtureRoot, "node_modules", ".bin"),
+    ...systemPathTail,
+  ].join(path.delimiter);
+  assert.doesNotMatch(expectedFixturePath, /malicious-launcher-sentinel/);
   assert.deepEqual(
     npmCalls.map((call) => call.npmBoundary),
     Array.from({ length: 3 }, () => ({
-      path: [path.dirname(launcher.command), path.join(generated.fixtureRoot, "node_modules", ".bin")].join(path.delimiter),
+      path: expectedFixturePath,
       scriptShell: env.npm_config_script_shell,
       userConfig: path.join(generated.fixtureRoot, ".npmrc"),
       registry: "https://registry.npmjs.org/",
@@ -1607,7 +1649,7 @@ test("dependency audit accepts a complete canonical report despite npm's advisor
   assert.equal(summary.blockingHighCritical, 0);
 });
 
-test("dependency audit preserves only the documented dev high exception", () => {
+test("dependency audit rejects unallowlisted dev toolchain high advisories by default", () => {
   const report = canonicalAuditReport({
     eslint: {
       name: "eslint",
@@ -1624,10 +1666,10 @@ test("dependency audit preserves only the documented dev high exception", () => 
     args: ["--include-dev", "--allow-known-dev-toolchain-high"],
   });
 
-  assert.equal(result.status, 0, result.stderr || result.stdout);
-  assert.equal(summary.status, "pass");
-  assert.equal(summary.knownDevToolchainHigh, 1);
-  assert.equal(summary.blockingHighCritical, 0);
+  assert.equal(result.status, 1, result.stderr || result.stdout);
+  assert.equal(summary.status, "fail");
+  assert.equal(summary.knownDevToolchainHigh, 0);
+  assert.equal(summary.blockingHighCritical, 1);
 });
 
 test("dependency audit rejects error, versionless, incomplete, and non-object reports", () => {

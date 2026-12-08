@@ -301,6 +301,10 @@ export function useMiningGuards({
         );
         return;
       }
+      if (!isAutoMining && embeddedWalletAddress && !embeddedEthBalance) {
+        notify("ETH gas balance is still loading. Try again in a moment.", "warning");
+        return;
+      }
       if (lowEthBalance && !isAutoMining) {
         notify("Not enough ETH for gas. Top up your Privy wallet in Settings.", "warning");
         onOpenWalletSettings();
@@ -308,7 +312,7 @@ export function useMiningGuards({
       }
       await onAutoMineToggle(bet, blocks, rounds);
     },
-    [bettingLocked, embeddedWalletAddress, isAutoMining, liveStateReady, lowEthBalance, notify, onAutoMineToggle, onOpenWalletSettings, readOnlyReason],
+    [bettingLocked, embeddedEthBalance, embeddedWalletAddress, isAutoMining, liveStateReady, lowEthBalance, notify, onAutoMineToggle, onOpenWalletSettings, readOnlyReason],
   );
 
   const dismissBalanceWarning = useCallback(() => {

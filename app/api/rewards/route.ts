@@ -10,6 +10,7 @@ import {
   markRouteStaleServed,
 } from "../_lib/runtimeMetrics";
 import { logRouteError } from "../_lib/routeError";
+import { acquireResponseConcurrencySlot } from "../_lib/responseConcurrencyBudget";
 import { enforceSharedRateLimit } from "../_lib/sharedRateLimit";
 import { RewardRow, loadRewardMapsForUserEpochs } from "../_lib/rewardSummary";
 import { readBoundedJsonBody } from "../_lib/boundedJsonBody";
@@ -27,6 +28,8 @@ type RewardsRequest = {
 const MAX_REQUEST_BODY_BYTES = 16_384;
 const REWARDS_ROUTE_CACHE_MS = 15_000;
 const MAX_REWARDS_CACHE_ENTRIES = 200;
+const REWARDS_CONCURRENCY_BUDGET_KEY = "api-rewards-build";
+const MAX_CONCURRENT_REWARDS_BUILDS = 6;
 const ROUTE_METRIC_KEY = "api/rewards";
 
 type RewardsPayload = {
@@ -100,20 +103,38 @@ export async function POST(request: Request) {
     staleCache = rewardsRouteCache.getStale(cacheKey);
 
     const inflight = rewardsRouteCache.getInflight(cacheKey);
-    const payload = inflight
-      ? (markRouteInflightJoin(ROUTE_METRIC_KEY), await inflight)
-      : await (() => {
-          const writeVersion = rewardsRouteCache.beginWrite(cacheKey);
-          const requestPromise: Promise<RewardsPayload> = buildRewardsPayload(user, epochs)
-            .then((result) => {
-              return rewardsRouteCache.setIfLatest(cacheKey, result, REWARDS_ROUTE_CACHE_MS, writeVersion);
-            })
-            .finally(() => {
-              rewardsRouteCache.finishWrite(cacheKey, writeVersion);
-              rewardsRouteCache.clearInflight(cacheKey, requestPromise);
-            });
-          return rewardsRouteCache.setInflight(cacheKey, requestPromise);
-        })();
+    let payload: RewardsPayload;
+    if (inflight) {
+      markRouteInflightJoin(ROUTE_METRIC_KEY);
+      payload = await inflight;
+    } else {
+      const releaseBuildSlot = acquireResponseConcurrencySlot(
+        REWARDS_CONCURRENCY_BUDGET_KEY,
+        MAX_CONCURRENT_REWARDS_BUILDS,
+      );
+      if (!releaseBuildSlot) {
+        if (staleCache) {
+          markRouteStaleServed(ROUTE_METRIC_KEY);
+          finishRouteMetric(metric, 200);
+          return jsonNoStore(staleCache);
+        }
+        failRouteMetric(metric, 503);
+        const busyResponse = jsonNoStore({ error: "Rewards service is busy" }, 503);
+        busyResponse.headers.set("Retry-After", "2");
+        return busyResponse;
+      }
+      const writeVersion = rewardsRouteCache.beginWrite(cacheKey);
+      const requestPromise: Promise<RewardsPayload> = buildRewardsPayload(user, epochs)
+        .then((result) => {
+          return rewardsRouteCache.setIfLatest(cacheKey, result, REWARDS_ROUTE_CACHE_MS, writeVersion);
+        })
+        .finally(() => {
+          releaseBuildSlot();
+          rewardsRouteCache.finishWrite(cacheKey, writeVersion);
+          rewardsRouteCache.clearInflight(cacheKey, requestPromise);
+        });
+      payload = await rewardsRouteCache.setInflight(cacheKey, requestPromise);
+    }
 
     finishRouteMetric(metric, 200);
     return jsonNoStore(payload);

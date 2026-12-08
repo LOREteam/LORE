@@ -1,5 +1,7 @@
 import {
   keccak256,
+  parseEther,
+  parseGwei,
   parseTransaction,
   recoverTransactionAddress,
 } from "viem";
@@ -56,6 +58,12 @@ export class KeeperSignedTransactionIntegrityError extends Error {
 }
 
 const MAX_KEEPER_FINALITY_BLOCKS = 1_000_000n;
+const KEEPER_SIGNED_TX_FEE_CAPS: Readonly<
+  Record<number, { maxFeePerGas: bigint; maxCostWei: bigint }>
+> = {
+  59144: { maxFeePerGas: parseGwei("1"), maxCostWei: parseEther("0.001") },
+  59141: { maxFeePerGas: parseGwei("2"), maxCostWei: parseEther("0.002") },
+};
 
 export function assertKeeperReceiptFinality(
   receipt: KeeperReceiptObservation,
@@ -91,6 +99,9 @@ export async function assertKeeperSignedTransactionIntegrity(
     signer: Address;
     to: Address;
     data: Hex;
+    maxCostWei?: bigint;
+    maxFeePerGas?: bigint;
+    maxPriorityFeePerGas?: bigint;
   },
 ) {
   if (keccak256(record.serializedTransaction).toLowerCase() !== record.hash.toLowerCase()) {
@@ -136,6 +147,57 @@ export async function assertKeeperSignedTransactionIntegrity(
   }
   if (typeof transaction.gas !== "bigint" || transaction.gas <= 0n) {
     signedTransactionIntegrityFailure("gas");
+  }
+
+  let effectiveFeePerGas: bigint;
+  if (transaction.type === "legacy") {
+    if (typeof transaction.gasPrice !== "bigint" || transaction.gasPrice <= 0n) {
+      signedTransactionIntegrityFailure("fee_budget");
+    }
+    effectiveFeePerGas = transaction.gasPrice;
+  } else {
+    if (
+      typeof transaction.maxFeePerGas !== "bigint" ||
+      transaction.maxFeePerGas <= 0n ||
+      typeof transaction.maxPriorityFeePerGas !== "bigint" ||
+      transaction.maxPriorityFeePerGas < 0n ||
+      transaction.maxPriorityFeePerGas > transaction.maxFeePerGas
+    ) {
+      signedTransactionIntegrityFailure("fee_budget");
+    }
+    if (
+      expected.maxPriorityFeePerGas !== undefined &&
+      transaction.maxPriorityFeePerGas > expected.maxPriorityFeePerGas
+    ) {
+      signedTransactionIntegrityFailure("fee_budget");
+    }
+    effectiveFeePerGas = transaction.maxFeePerGas;
+  }
+
+  const chainCaps = KEEPER_SIGNED_TX_FEE_CAPS[expected.chainId];
+  const maxFeeCap =
+    expected.maxFeePerGas !== undefined
+      ? chainCaps
+        ? expected.maxFeePerGas < chainCaps.maxFeePerGas
+          ? expected.maxFeePerGas
+          : chainCaps.maxFeePerGas
+        : expected.maxFeePerGas
+      : chainCaps?.maxFeePerGas;
+  if (maxFeeCap !== undefined && effectiveFeePerGas > maxFeeCap) {
+    signedTransactionIntegrityFailure("fee_budget");
+  }
+
+  const maxCostWei = transaction.gas * effectiveFeePerGas;
+  const maxCostCap =
+    expected.maxCostWei !== undefined
+      ? chainCaps
+        ? expected.maxCostWei < chainCaps.maxCostWei
+          ? expected.maxCostWei
+          : chainCaps.maxCostWei
+        : expected.maxCostWei
+      : chainCaps?.maxCostWei;
+  if (maxCostCap !== undefined && maxCostWei > maxCostCap) {
+    signedTransactionIntegrityFailure("fee_budget");
   }
 
   return transaction;

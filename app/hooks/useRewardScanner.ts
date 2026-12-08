@@ -408,12 +408,27 @@ function saveCachedRewardScan(
   return verifiedAt;
 }
 
-function invalidateVerifiedRewardScanCache(address: string, wins: UnclaimedWin[]) {
+export function invalidateVerifiedRewardScanCache(address: string, wins: UnclaimedWin[]) {
   const cached = loadCachedRewardScan(address);
   if (!cached.isVerified || cached.verifiedAt === null || !cached.lastScannedEpoch || !cached.deepestScannedEpoch) return;
   saveInvalidatedRewardScanCache(
     address,
     wins,
+    cached.lastScannedEpoch,
+    cached.deepestScannedEpoch,
+    cached.verifiedAt,
+  );
+}
+
+export function invalidateVerifiedRewardScanEpochs(address: string, claimedEpochs?: ReadonlySet<string>) {
+  const cached = loadCachedRewardScan(address);
+  if (!cached.isVerified || cached.verifiedAt === null || !cached.lastScannedEpoch || !cached.deepestScannedEpoch) return;
+  const nextWins = claimedEpochs && claimedEpochs.size > 0
+    ? cached.wins.filter((win) => !claimedEpochs.has(win.epoch))
+    : cached.wins;
+  saveInvalidatedRewardScanCache(
+    address,
+    nextWins,
     cached.lastScannedEpoch,
     cached.deepestScannedEpoch,
     cached.verifiedAt,
@@ -706,7 +721,7 @@ export function useRewardScanner(
       ]);
       const claimed = new Set<string>();
       epochIds.forEach((epochId, index) => {
-        if (fallbackResults[index]?.result === true || nearMissResults[index]?.result === true) {
+        if (fallbackResults[index]?.result === true && nearMissResults[index]?.result === true) {
           claimed.add(epochId);
         }
       });
@@ -870,28 +885,38 @@ export function useRewardScanner(
           }
 
           if (nearMissEpochIds.length > 0) {
-            try {
-              const claimableResults = await publicClient.multicall({
-                contracts: nearMissEpochIds.map((id) => ({
-                  address: CONTRACT_ADDRESS,
-                  abi: GAME_ABI,
-                  functionName: "getClaimableSummary" as const,
-                  args: [address, [id]],
-                })),
-              });
-              if (requestId !== requestIdRef.current) return;
-              nearMissEpochIds.forEach((id, index) => {
-                const row = claimableResults[index];
-                if (row?.status !== "success" || !Array.isArray(row.result)) return;
-                const [, nearMissWei] = row.result as [bigint, bigint];
-                if (typeof nearMissWei === "bigint" && nearMissWei > 0n) {
-                  const key = id.toString();
-                  scannedEpochWins.set(key, (scannedEpochWins.get(key) ?? 0n) + nearMissWei);
-                }
-              });
-            } catch {
-              // Ignore if optional getClaimableSummary is unavailable on mocked/legacy providers.
-            }
+            const claimableResults = await publicClient.multicall({
+              contracts: nearMissEpochIds.map((id) => ({
+                address: CONTRACT_ADDRESS,
+                abi: GAME_ABI,
+                functionName: "getClaimableSummary" as const,
+                args: [address, [id]],
+              })),
+            });
+            if (requestId !== requestIdRef.current) return;
+            const completeClaimableResults = requireCompleteRewardScanMulticallResults(
+              claimableResults,
+              nearMissEpochIds.length,
+              "getClaimableSummary",
+            );
+            nearMissEpochIds.forEach((id, index) => {
+              const row = completeClaimableResults[index];
+              if (!Array.isArray(row?.result) || row.result.length < 2) {
+                throw new RewardScanIncompleteError(
+                  `Reward scan returned an invalid getClaimableSummary[${index}] value.`,
+                );
+              }
+              const [, nearMissWei] = row.result as [bigint, bigint];
+              if (typeof nearMissWei !== "bigint") {
+                throw new RewardScanIncompleteError(
+                  `Reward scan returned an invalid getClaimableSummary[${index}] near-miss amount.`,
+                );
+              }
+              if (nearMissWei > 0n) {
+                const key = id.toString();
+                scannedEpochWins.set(key, (scannedEpochWins.get(key) ?? 0n) + nearMissWei);
+              }
+            });
           }
 
           for (const [epochKey, amountWei] of scannedEpochWins.entries()) {
@@ -918,11 +943,38 @@ export function useRewardScanner(
           if (scanAbortRef.current || requestId !== requestIdRef.current) return;
         }
 
-        // Re-validate cached wins: check if any were claimed since last scan
+        // Re-validate cached wins: check exact on-chain claimable amounts before dropping
         if (cached.wins.length > 0) {
           for (const cachedWinChunk of chunkRewardScanItems(cached.wins, REWARD_SCAN_CHUNK_SIZE_NUMBER)) {
             if (scanAbortRef.current || requestId !== requestIdRef.current) return;
             const cachedEpochIds = cachedWinChunk.map((w) => w.epoch);
+            const summaryChecks = await publicClient.multicall({
+              contracts: cachedEpochIds.map((epochId) => ({
+                address: CONTRACT_ADDRESS,
+                abi: GAME_ABI,
+                functionName: "getClaimableSummary" as const,
+                args: [address as `0x${string}`, [BigInt(epochId)]],
+              })),
+            });
+            if (scanAbortRef.current || requestId !== requestIdRef.current) return;
+
+            const hasCompleteSummary =
+              summaryChecks.length === cachedWinChunk.length &&
+              summaryChecks.every((entry) => entry?.status === "success" && Array.isArray(entry.result) && entry.result.length >= 2);
+            if (hasCompleteSummary) {
+              cachedWinChunk.forEach((w, index) => {
+                const [winWei, nearMissWei] = summaryChecks[index]!.result as [bigint, bigint];
+                if (typeof winWei !== "bigint" || typeof nearMissWei !== "bigint") {
+                  throw new RewardScanIncompleteError(`Reward scan returned an invalid cached getClaimableSummary[${index}] value.`);
+                }
+                const remainingWei = (winWei > 0n ? winWei : 0n) + (nearMissWei > 0n ? nearMissWei : 0n);
+                if (remainingWei > 0n && isRewardClaimWindowOpen(0n, chainTimestamp)) {
+                  wins.push({ epoch: w.epoch, amountWei: remainingWei.toString() });
+                }
+              });
+              continue;
+            }
+
             const [claimChecks, nearMissChecks] = await Promise.all([
               publicClient.multicall({
                 contracts: cachedEpochIds.map((epochId) => ({
@@ -942,7 +994,7 @@ export function useRewardScanner(
             cachedWinChunk.forEach((w, index) => {
               const claimed = requireRewardScanValue(completeClaimChecks[index]?.result, isBoolean, `cached rewardClaimed[${index}]`);
               const nearMissClaimed = requireRewardScanValue(completeNearMissChecks[index]?.result, isBoolean, `cached nearMissClaimed[${index}]`);
-              if (claimed !== true && nearMissClaimed !== true && isRewardClaimWindowOpen(0n, chainTimestamp)) {
+              if (!(claimed === true && nearMissClaimed === true) && isRewardClaimWindowOpen(0n, chainTimestamp)) {
                 wins.push(w);
               }
             });
@@ -1173,7 +1225,7 @@ export function useRewardScanner(
         if (submittedHash && err instanceof ClaimTransactionIntentError) {
           notify?.(
             formatClaimTxMessage("Claim transaction submitted and is still pending. Rewards will refresh after confirmation.", submittedHash),
-            "info",
+            "warning",
           );
           void scanRewards();
         } else if (isAmbiguousPendingTxError(err)) {
@@ -1302,10 +1354,17 @@ export function useRewardScanner(
           return null;
         }
         if (receiptState === "pending") return receiptState;
-        const confirmedClaimed = await confirmClaimedEpochs(epochIds);
+        let confirmedClaimed: Set<string>;
+        try {
+          confirmedClaimed = await confirmClaimedEpochs(epochIds);
+        } catch (confirmErr) {
+          log.warn("RewardScanner", "post-receipt batch claim confirmation failed; refreshing without bisecting", confirmErr);
+          return "pending";
+        }
         confirmedClaimed.forEach((epochId) => claimedEpochs.add(epochId));
         if (confirmedClaimed.size === 0) {
-          throw new Error("Batch claim confirmed without claimed epochs");
+          log.warn("RewardScanner", "batch claim receipt confirmed before read RPC reflected claimed state", { hash });
+          return "pending";
         }
         return receiptState;
       };

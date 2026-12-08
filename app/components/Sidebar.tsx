@@ -122,6 +122,12 @@ export const Sidebar = React.memo(function Sidebar({
     () => (stats ? formatCompactNumberString(stats.resolvedEpochs.toLocaleString("en-US")) : null),
     [stats],
   );
+  const onChainHasResolvedHistory =
+    (typeof currentEpoch === "bigint" && currentEpoch > 1n) || activeHotTiles.length > 0;
+  const isFreshDbStatsSyncing = Boolean(
+    stats && stats.resolvedEpochs === 0 && onChainHasResolvedHistory,
+  );
+  const [mobileLedgerExpanded, setMobileLedgerExpanded] = React.useState(false);
 
   const claimableCount = rewardsWalletCta === "ready" ? unclaimedWins.length : 0;
   const totalClaimableWei = useMemo(
@@ -325,8 +331,26 @@ export const Sidebar = React.memo(function Sidebar({
 
           {/* 3D Tabletop Parchment Letters Collage — seated inside the recessed wood board, stationary outer hitboxes + spring hover */}
           <div className="relative z-20 mt-auto flex shrink-0 flex-col justify-end overflow-visible px-4 xl:px-4.5 pt-2 pb-4">
+            <div className="mb-2 flex lg:hidden">
+              <button
+                type="button"
+                aria-expanded={mobileLedgerExpanded}
+                onClick={() => setMobileLedgerExpanded((prev) => !prev)}
+                className="inline-flex min-h-11 w-full items-center justify-between rounded-xl border border-[#7c6143]/55 bg-[#19161e]/92 px-3 py-2 text-xs font-semibold text-[#efe5d5] transition-colors hover:border-amber-300/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300/80"
+              >
+                <span>Protocol Stats &amp; Hot Tiles</span>
+                <span className="text-[11px] font-bold text-amber-200">
+                  {mobileLedgerExpanded ? "Hide" : "Show"}
+                </span>
+              </button>
+            </div>
             <div className="relative flex flex-col">
-              <div className="grid grid-cols-[1.02fr_0.98fr] items-start gap-1.5">
+              <div
+                className={cn(
+                  "grid grid-cols-[1.02fr_0.98fr] items-start gap-1.5",
+                  !mobileLedgerExpanded && "max-lg:hidden",
+                )}
+              >
                 {/* Letter 1: Tall Protocol stats */}
                 <div className="sidebar-note-hit relative z-10 min-w-0 hover:z-40">
                   <m.div
@@ -359,25 +383,41 @@ export const Sidebar = React.memo(function Sidebar({
                         <StatRow
                           label="Total volume"
                           value={
-                            totalVolumeFormatted
-                              ? `${totalVolumeFormatted.compact} LINEA`
-                              : statsStatus === "error"
-                                ? "Unavailable"
+                            isFreshDbStatsSyncing
+                              ? "Syncing"
+                              : totalVolumeFormatted
+                                ? `${totalVolumeFormatted.compact} LINEA`
+                                : statsStatus === "error"
+                                  ? "Unavailable"
+                                  : undefined
+                          }
+                          title={
+                            isFreshDbStatsSyncing
+                              ? "Historical indexer is syncing with on-chain rounds"
+                              : totalVolumeFormatted
+                                ? `${totalVolumeFormatted.full} LINEA`
                                 : undefined
                           }
-                          title={totalVolumeFormatted ? `${totalVolumeFormatted.full} LINEA` : undefined}
                           loading={statsLoading && !stats}
                         />
                         <StatRow
                           label="Resolved"
                           value={
-                            resolvedEpochsFormatted
-                              ? resolvedEpochsFormatted.compact
-                              : statsStatus === "error"
-                                ? "Unavailable"
+                            isFreshDbStatsSyncing
+                              ? "Syncing"
+                              : resolvedEpochsFormatted
+                                ? resolvedEpochsFormatted.compact
+                                : statsStatus === "error"
+                                  ? "Unavailable"
+                                  : undefined
+                          }
+                          title={
+                            isFreshDbStatsSyncing
+                              ? "Historical indexer is syncing with on-chain rounds"
+                              : resolvedEpochsFormatted
+                                ? `${resolvedEpochsFormatted.full} rounds`
                                 : undefined
                           }
-                          title={resolvedEpochsFormatted ? `${resolvedEpochsFormatted.full} rounds` : undefined}
                           loading={statsLoading && !stats}
                         />
                         {statsStatus === "stale" && (
@@ -418,7 +458,7 @@ export const Sidebar = React.memo(function Sidebar({
                       <p className="lore-display text-center text-[12px] font-bold leading-tight text-[#1e1610]">
                         Hot Tiles
                       </p>
-                      <p className="mt-0.5 text-center text-[10.5px] font-semibold leading-tight text-[#5a432f]">
+                      <p className="mt-0.5 text-center text-[11px] font-semibold leading-tight text-[#5a432f]">
                         Most wins - last 40 rounds
                       </p>
                       <div className="mt-1.5 flex flex-col gap-0.5">
@@ -451,7 +491,7 @@ export const Sidebar = React.memo(function Sidebar({
                                 title={`Select tile #${tile.tileId} (${tile.wins} ${tile.wins === 1 ? "win" : "wins"})`}
                                 onClick={() => handleHotTileClick(tile.tileId)}
                                 className={cn(
-                                  "lore-nums flex w-full items-center justify-between gap-1 rounded px-1.5 py-0.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-700/75",
+                                  "lore-nums flex min-h-11 lg:min-h-6.5 w-full items-center justify-between gap-1 rounded px-1.5 py-0.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-700/75",
                                   isSelected
                                     ? "bg-[#1e1610]/20 ring-1 ring-[#5c3214]/45"
                                     : "bg-[#1e1610]/[0.06] hover:bg-[#1e1610]/14",
@@ -488,7 +528,7 @@ export const Sidebar = React.memo(function Sidebar({
               </div>
 
               {/* Letter 3: Interactive Rewards envelope — pinned with purple hexagonal amethyst crystal pin */}
-              <div className="sidebar-note-hit relative z-30 -mt-2 ml-auto mr-2 w-[12.6rem] hover:z-40">
+              <div className={cn("sidebar-note-hit relative z-30 ml-auto mr-2 w-[12.6rem] hover:z-40", mobileLedgerExpanded ? "-mt-2" : "lg:-mt-2")}>
                 <m.div
                   initial={false}
                   animate={reducedMotion ? undefined : { rotate: 1.4 }}

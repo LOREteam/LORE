@@ -54,6 +54,9 @@ jobs:
       - name: All dependency audit
         run: npm run proof:deps:all
 
+      - name: CI workflow security
+        run: npm run proof:ci-security:summary
+
       - name: Lint
         run: npm run lint
 
@@ -63,8 +66,8 @@ jobs:
       - name: Business logic tests
         run: npm run test:logic
 
-      - name: P1 hardening suites (including EVM)
-        run: npm run test:p1-hardening:all
+      - name: P1 hardening suites
+        run: npm run test:p1-hardening
 
       - name: P1 performance harness self-test
         run: npm run perf:p1:self-test

@@ -24,6 +24,8 @@ interface UsePageMiningOptions {
   refetchUserBets: () => void;
   sendTransactionSilent?: SilentSendFn;
   writeContractAsync?: (args: unknown) => Promise<`0x${string}`>;
+  readOnlyReason?: string | null;
+  wrongNetwork?: boolean;
 }
 
 export function createChainSwitchingWriteForwarder({
@@ -60,6 +62,8 @@ export function usePageMiningOptions({
   refetchUserBets,
   sendTransactionSilent,
   writeContractAsync,
+  readOnlyReason = null,
+  wrongNetwork = false,
 }: UsePageMiningOptions) {
   const refreshSession = useCallback<RefreshSessionFn>(async () => {
     await getAccessToken();
@@ -78,6 +82,8 @@ export function usePageMiningOptions({
     refreshSession,
     onAutoMineBetConfirmed: () => playSound("autoBet"),
     onNotify: notify,
+    readOnlyReason,
+    wrongNetwork,
   }), [
     refetchAllowance,
     refetchTileData,
@@ -91,5 +97,7 @@ export function usePageMiningOptions({
     refreshSession,
     playSound,
     notify,
+    readOnlyReason,
+    wrongNetwork,
   ]);
 }

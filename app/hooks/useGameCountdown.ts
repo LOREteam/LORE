@@ -125,7 +125,15 @@ export function useGameCountdown({
       const nextTimeLeft = endMs > now ? Math.floor((endMs - now) / 1000) : 0;
       const previousTimeLeft = timeLeftRef.current;
       timeLeftRef.current = nextTimeLeft;
-      if (lastPublishedTimeLeftRef.current !== nextTimeLeft) {
+      // When live block countdown drives the UI, suppress redundant 1-Hz React state
+      // churn above 10s while preserving initial round sync, final-10s tick audio, and 0s fallback.
+      const blockCountdownActive = latestRef.current.hasBlockCountdown;
+      const shouldPublishTimeLeft =
+        !blockCountdownActive ||
+        nextTimeLeft <= 10 ||
+        lastPublishedTimeLeftRef.current === null ||
+        lastPublishedTimeLeftRef.current <= 10;
+      if (shouldPublishTimeLeft && lastPublishedTimeLeftRef.current !== nextTimeLeft) {
         lastPublishedTimeLeftRef.current = nextTimeLeft;
         setTimeLeft(nextTimeLeft);
       }

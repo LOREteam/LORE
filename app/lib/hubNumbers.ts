@@ -18,17 +18,17 @@ function trimTrailingZeros(decimalText: string): string {
 }
 
 function formatScaledUnit(
-  wholeBig: bigint,
+  scaledValue: bigint,
   divisor: bigint,
   suffix: "K" | "M" | "B",
   fractionDigits: number,
 ): string {
   if (fractionDigits <= 0) {
-    const rounded = (wholeBig + divisor / 2n) / divisor;
+    const rounded = (scaledValue + divisor / 2n) / divisor;
     return `${rounded.toString()}${suffix}`;
   }
   const scale = 10n ** BigInt(fractionDigits);
-  const scaled = (wholeBig * scale + divisor / 2n) / divisor;
+  const scaled = (scaledValue * scale + divisor / 2n) / divisor;
   const wholePart = scaled / scale;
   const fracPart = (scaled % scale).toString().padStart(fractionDigits, "0");
   return `${trimTrailingZeros(`${wholePart.toString()}.${fracPart}`)}${suffix}`;
@@ -68,15 +68,14 @@ export function formatHubCompactAmount(rawDecimalText: string, unit = "LINEA"): 
     };
   }
 
-  let wholeBig = BigInt(wholeRaw);
-  // Round up whole integer when fractional part >= 0.5 for compact unit scaling
-  if (fracRaw.length > 0 && fracRaw[0]! >= "5") {
-    wholeBig += 1n;
-  }
+  // Single-step exact BigInt scaling avoids double-rounding drift (e.g. 100499.5 -> 100K, not 101K).
+  const fracScale = fracRaw.length > 0 ? 10n ** BigInt(fracRaw.length) : 1n;
+  const exactScaled = BigInt(wholeRaw) * fracScale + (fracRaw.length > 0 ? BigInt(fracRaw) : 0n);
 
-  // 100,000 .. 999,999 -> e.g. 125K (promotes 999,500+ cleanly to 1M)
-  if (wholeBig < 1_000_000n) {
-    const kRounded = (wholeBig + 500n) / 1_000n;
+  // 100,000 .. 999,999.999... -> e.g. 125K (promotes 999,500+ cleanly to 1M)
+  if (exactScaled < 1_000_000n * fracScale) {
+    const kDivisor = 1_000n * fracScale;
+    const kRounded = (exactScaled + kDivisor / 2n) / kDivisor;
     if (kRounded >= 1_000n) {
       return {
         display: "1M",
@@ -93,10 +92,15 @@ export function formatHubCompactAmount(rawDecimalText: string, unit = "LINEA"): 
     };
   }
 
-  // 1,000,000 .. 999,999,999 -> 1.25M (<10M), 45.8M (<100M), 250M (<1B)
-  if (wholeBig < 1_000_000_000n) {
-    const mDigits = wholeBig < 10_000_000n ? 2 : wholeBig < 100_000_000n ? 1 : 0;
-    const formattedM = formatScaledUnit(wholeBig, 1_000_000n, "M", mDigits);
+  // 1,000,000 .. 999,999,999.999... -> 1.25M (<10M), 45.8M (<100M), 250M (<1B)
+  if (exactScaled < 1_000_000_000n * fracScale) {
+    const mDigits =
+      exactScaled < 10_000_000n * fracScale
+        ? 2
+        : exactScaled < 100_000_000n * fracScale
+          ? 1
+          : 0;
+    const formattedM = formatScaledUnit(exactScaled, 1_000_000n * fracScale, "M", mDigits);
     if (formattedM === "1000M") {
       return {
         display: "1B",
@@ -113,10 +117,15 @@ export function formatHubCompactAmount(rawDecimalText: string, unit = "LINEA"): 
     };
   }
 
-  // 1,000,000,000 .. 999,999,999,999 -> 1.25B / 45.8B / 250B
-  if (wholeBig < 1_000_000_000_000n) {
-    const bDigits = wholeBig < 10_000_000_000n ? 2 : wholeBig < 100_000_000_000n ? 1 : 0;
-    const formattedB = formatScaledUnit(wholeBig, 1_000_000_000n, "B", bDigits);
+  // 1,000,000,000 .. 999,999,999,999.999... -> 1.25B / 45.8B / 250B
+  if (exactScaled < 1_000_000_000_000n * fracScale) {
+    const bDigits =
+      exactScaled < 10_000_000_000n * fracScale
+        ? 2
+        : exactScaled < 100_000_000_000n * fracScale
+          ? 1
+          : 0;
+    const formattedB = formatScaledUnit(exactScaled, 1_000_000_000n * fracScale, "B", bDigits);
     return {
       display: formattedB === "1000B" ? "999B+" : formattedB,
       exactFormatted,

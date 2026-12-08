@@ -1,9 +1,59 @@
 import type { Abi, Address, Hex, PublicClient } from "viem";
-import { encodeFunctionData } from "viem";
+import { encodeFunctionData, toHex } from "viem";
 import { log } from "./logger";
+
+const DEFAULT_SHADOW_SUCCESS_TTL_MS = 5 * 60_000;
+const DEFAULT_SHADOW_TRANSIENT_FAILURE_TTL_MS = 60_000;
 
 function isEnabled() {
   return process.env.NEXT_PUBLIC_LINEA_ESTIMATE_GAS_SHADOW === "1" || process.env.LINEA_ESTIMATE_GAS_SHADOW === "1";
+}
+
+function isDeterministicContractRevertError(error: unknown): boolean {
+  const candidate = error as {
+    code?: unknown;
+    name?: unknown;
+    message?: unknown;
+    shortMessage?: unknown;
+    data?: unknown;
+    cause?: unknown;
+  };
+  const cause = candidate?.cause as { code?: unknown; message?: unknown; shortMessage?: unknown; data?: unknown } | undefined;
+  const code = candidate?.code ?? cause?.code;
+  const text = [
+    typeof candidate?.name === "string" ? candidate.name : "",
+    typeof candidate?.shortMessage === "string" ? candidate.shortMessage : "",
+    typeof candidate?.message === "string" ? candidate.message : "",
+    typeof cause?.shortMessage === "string" ? cause.shortMessage : "",
+    typeof cause?.message === "string" ? cause.message : "",
+  ].join(" ").toLowerCase();
+
+  if (
+    text.includes("method not found") ||
+    text.includes("unsupported") ||
+    code === -32601 ||
+    text.includes("timeout") ||
+    text.includes("timed out") ||
+    text.includes("rate limit") ||
+    text.includes("too many request") ||
+    text.includes("429") ||
+    text.includes("econn") ||
+    text.includes("fetch failed")
+  ) {
+    return false;
+  }
+
+  if (code === 3) return true;
+  if (
+    text.includes("execution reverted") ||
+    text.includes("reverted with") ||
+    text.includes("contractfunctionexecutionerror") ||
+    text.includes("custom error")
+  ) {
+    return true;
+  }
+  const revertData = typeof candidate?.data === "string" ? candidate.data : typeof cause?.data === "string" ? cause.data : "";
+  return /^0x[0-9a-fA-F]{8,}$/.test(revertData);
 }
 
 function ratioBps(lineaEstimate: bigint, baselineEstimate: bigint) {
@@ -41,20 +91,28 @@ export interface LineaEstimateGasShadowOptions {
 interface LineaEstimateGasShadowDependencies {
   enabled?: () => boolean;
   logInfo?: (tag: string, message: string, data?: unknown) => void;
+  now?: () => number;
+  successTtlMs?: number;
+  transientFailureTtlMs?: number;
 }
 
 export function createLineaEstimateGasShadowRecorder(
   dependencies: LineaEstimateGasShadowDependencies = {},
 ) {
-  const shadowedKeys = new Set<string>();
+  const shadowedUntilByKey = new Map<string, number>();
   const enabled = dependencies.enabled ?? isEnabled;
   const logInfo = dependencies.logInfo ?? ((tag, message, data) => log.info(tag, message, data));
+  const now = dependencies.now ?? (() => Date.now());
+  const successTtlMs = dependencies.successTtlMs ?? DEFAULT_SHADOW_SUCCESS_TTL_MS;
+  const transientFailureTtlMs = dependencies.transientFailureTtlMs ?? DEFAULT_SHADOW_TRANSIENT_FAILURE_TTL_MS;
 
   return function record(options: LineaEstimateGasShadowOptions) {
     if (!enabled()) return;
     const key = `${options.tag}:${options.functionName}`;
-    if (shadowedKeys.has(key)) return;
-    shadowedKeys.add(key);
+    const currentMs = now();
+    const suppressUntil = shadowedUntilByKey.get(key);
+    if (suppressUntil !== undefined && currentMs < suppressUntil) return;
+    shadowedUntilByKey.set(key, currentMs + successTtlMs);
 
     return (async () => {
       try {
@@ -91,10 +149,14 @@ export function createLineaEstimateGasShadowRecorder(
           ratioBps: ratioBps(lineaGas, options.baselineGas),
         });
       } catch (error) {
+        const reason = classifyShadowUnavailableReason(error);
+        if (reason === "timeout" || reason === "rate-limited" || reason === "network") {
+          shadowedUntilByKey.set(key, now() + transientFailureTtlMs);
+        }
         logInfo("GasShadow", "linea_estimateGas shadow unavailable", {
           tag: options.tag,
           functionName: options.functionName,
-          reason: classifyShadowUnavailableReason(error),
+          reason,
         });
       }
     })();
@@ -132,6 +194,7 @@ export async function estimateLineaGasAndFees(options: {
   abi: Abi;
   functionName: string;
   args: readonly unknown[];
+  value?: bigint;
 }): Promise<LineaGasAndFeeEstimate | null> {
   const reqFn = (options.publicClient as unknown as { request?: unknown }).request;
   if (typeof reqFn !== "function") return null;
@@ -141,12 +204,18 @@ export async function estimateLineaGasAndFees(options: {
       functionName: options.functionName,
       args: options.args,
     });
+    const callParams: { from: Address; to: Address; data: Hex; value?: Hex } = {
+      from: options.account,
+      to: options.to,
+      data,
+      ...(options.value !== undefined && options.value > 0n ? { value: toHex(options.value) } : {}),
+    };
     const raw = await (reqFn as (args: {
       method: string;
-      params: [{ from: Address; to: Address; data: Hex }];
+      params: [{ from: Address; to: Address; data: Hex; value?: Hex }];
     }) => Promise<unknown>)({
       method: "linea_estimateGas",
-      params: [{ from: options.account, to: options.to, data }],
+      params: [callParams],
     });
     if (raw !== null && typeof raw === "object") {
       const obj = raw as Record<string, unknown>;
@@ -161,7 +230,10 @@ export async function estimateLineaGasAndFees(options: {
     const gasLimit = parseOptionalBigIntHexOrDec(raw);
     if (!gasLimit || gasLimit <= 0n) return null;
     return { gasLimit };
-  } catch {
+  } catch (error) {
+    if (isDeterministicContractRevertError(error)) {
+      throw error;
+    }
     return null;
   }
 }

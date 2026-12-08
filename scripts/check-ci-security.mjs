@@ -196,7 +196,9 @@ export function assessCiSecuritySource(source, initialIssues = []) {
     issues.push("The Windows checks job must run exactly the reviewed compact command rows in order");
   }
 
-  p1HardeningRows = ubuntuRunScripts.filter((scriptName) => scriptName === "test:p1-hardening:all").length === 1
+  p1HardeningRows = ubuntuRunScripts.filter((scriptName) => scriptName === "test:p1-hardening").length === 1
+    && ubuntuRunScripts.filter((scriptName) => scriptName === "test:contract:v11").length === 1
+    && ubuntuRunScripts.filter((scriptName) => scriptName === "proof:ci-security:summary").length === 1
     && ubuntuRunScripts.filter((scriptName) => scriptName === "perf:p1:self-test").length === 1
     && windowsRunScripts.filter((scriptName) => scriptName === "test:p1-hardening:summary").length === 1
     && windowsRunScripts.filter((scriptName) => scriptName === "perf:p1:self-test").length === 1;

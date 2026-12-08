@@ -41,7 +41,7 @@ const EXPECTED_CHECK_IDS = [
 
 function replaceRequired(source, needle, replacement) {
   assert.ok(source.includes(needle), `security follow-up fixture is missing ${needle}`);
-  return source.replace(needle, replacement);
+  return source.replaceAll(needle, replacement);
 }
 
 function buildCurrentFixture() {

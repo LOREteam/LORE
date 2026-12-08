@@ -63,7 +63,7 @@ export function runReleaseDocumentationTests() {
     );
   }
 
-  const v10DeployedIdentityBoundaryDoc = readFileSync("docs/v10-deployed-identity-boundary.md", "utf8");
+  const v10DeployedIdentityBoundaryDoc = readFileSync("docs/archive/v10-deployed-identity-boundary.md", "utf8");
   assert.match(
     v10DeployedIdentityBoundaryDoc,
     /npm\.cmd run proof:contract-deployed:v10:summary[\s\S]*runtimeBytecode: false[\s\S]*runtimeExecutable: true[\s\S]*metadataOnlyMismatch: true[\s\S]*transactionSent: false/,

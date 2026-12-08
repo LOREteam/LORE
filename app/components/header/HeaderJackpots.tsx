@@ -75,9 +75,9 @@ function JackpotCard({
           <div className={`absolute inset-0 ${theme.card.pulseClass} opacity-70`} />
         </div>
       )}
-      <div className="relative z-30 flex min-h-[5.15rem] items-center gap-1.5 pl-2 pr-2.5 py-2.5 sm:min-h-[5.55rem] sm:gap-2 sm:pl-2.5 sm:pr-3.5 sm:py-3">
+      <div className="relative z-30 flex min-h-[2.45rem] items-center gap-1.5 px-2.5 py-1 sm:min-h-[5.55rem] sm:gap-2 sm:pl-2.5 sm:pr-3.5 sm:py-3">
         {/* LEFT - Crest with integrated shield-groove / moon-ring progress */}
-        <div className="-ml-2.5 -my-3 shrink-0 sm:-ml-3 transition-transform duration-200 ease-out [@media(hover:hover)_and_(pointer:fine)]:group-hover:scale-[1.03]">
+        <div className="hidden sm:block -ml-2.5 -my-3 shrink-0 sm:-ml-3 transition-transform duration-200 ease-out [@media(hover:hover)_and_(pointer:fine)]:group-hover:scale-[1.03]">
           {isForge ? (
             <DailyJackpotIcon meterPct={meterPct} isAwardedWindow={isAwardedWindow} />
           ) : (
@@ -88,24 +88,24 @@ function JackpotCard({
         {/* CENTER - Pure, spacious 2-line royal hero typography (no flat bar clutter) */}
         <div className="min-w-0 flex-1 flex flex-col items-center justify-center text-center">
           <div className="flex max-w-full items-center justify-center gap-1 leading-none">
-            <h3 className={`lore-display lore-stone-text shrink-0 whitespace-nowrap text-[10.5px] sm:text-[11px] xl:text-[12px] font-bold uppercase tracking-[0.06em] xl:tracking-[0.08em] ${theme.card.titleClass}`}>
+            <h3 className={`lore-display lore-stone-text shrink-0 whitespace-nowrap text-[11px] xl:text-[12px] font-bold uppercase tracking-[0.05em] xl:tracking-[0.08em] ${theme.card.titleClass}`}>
               {theme.cardTitle}
             </h3>
-            <span aria-hidden="true" className="text-[10px] text-[#cbbda9]/55">&middot;</span>
-            <span className={`lore-display shrink-0 whitespace-nowrap text-[10px] sm:text-[10.5px] xl:text-[11px] font-semibold uppercase tracking-[0.05em] ${theme.card.labelClass}`}>
+            <span aria-hidden="true" className="hidden min-[380px]:inline text-[11px] text-[#cbbda9]/55">&middot;</span>
+            <span className={`lore-display hidden min-[380px]:inline shrink-0 whitespace-nowrap text-[11px] font-semibold uppercase tracking-[0.04em] ${theme.card.labelClass}`}>
               {compactWindow}
               <span className="hidden 2xl:inline"> {extendedWindow}</span>
             </span>
           </div>
 
-          <div className="mt-1 flex min-w-0 max-w-full items-baseline justify-center gap-1 xl:gap-1.5">
+          <div className="mt-0.5 sm:mt-1 flex min-w-0 max-w-full items-baseline justify-center gap-1 xl:gap-1.5">
             <span className="sr-only">{metricLabel}</span>
             <span
               data-testid={`jackpot-${kind}-metric`}
               className={`lore-nums lore-stone-text min-w-0 max-w-full truncate font-extrabold tabular-nums leading-none ${
                 isAwardedWindow
-                  ? "text-sm tracking-[0.05em]"
-                  : "text-[1.28rem] sm:text-[1.38rem] xl:text-[1.64rem] 2xl:text-[1.74rem]"
+                  ? "text-xs sm:text-sm tracking-[0.05em]"
+                  : "text-[1.05rem] sm:text-[1.38rem] xl:text-[1.64rem] 2xl:text-[1.74rem]"
               } ${
                 isForge
                   ? "text-[#fff5dd] [text-shadow:0_2px_6px_rgba(0,0,0,0.92),0_0_16px_rgba(245,158,11,0.42)]"
@@ -176,7 +176,7 @@ function JackpotRelicVessel({
 
   return (
     <div
-      className="relative -mr-0.5 flex h-[2.85rem] w-[2.85rem] xl:h-[3.35rem] xl:w-[3.35rem] 2xl:h-[3.65rem] 2xl:w-[3.65rem] shrink-0 items-center justify-center"
+      className="relative -mr-0.5 hidden sm:flex h-[2.85rem] w-[2.85rem] xl:h-[3.35rem] xl:w-[3.35rem] 2xl:h-[3.65rem] 2xl:w-[3.65rem] shrink-0 items-center justify-center"
       title={title}
       aria-label={`${isForge ? "Forge Core" : "Moon Vault"} charge: ${Math.round(effectivePct)}% (${title})`}
     >
@@ -572,7 +572,7 @@ export const HeaderJackpots = React.memo(function HeaderJackpots({
         : jackpotInfo.lastWeeklyWeek === weeklyNowIdx;
 
   return (
-    <div data-testid="header-jackpots-row" className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+    <div data-testid="header-jackpots-row" className="grid grid-cols-2 gap-1.5 sm:gap-2.5">
       <JackpotCard
         kind="daily"
         poolAmount={jackpotInfo.dailyPool}

@@ -436,7 +436,13 @@ export async function rotateAdminSession(
     expiresAt: Math.min(now + ADMIN_AUTH_SESSION_IDLE_TTL_MS, previous.absoluteExpiresAt),
   };
   const token = serialize(next);
-  if (!(await rotateSessionRecord(previous, next, now))) return null;
+  if (!(await rotateSessionRecord(previous, next, now))) {
+    const currentRecord = await readSessionRecord(previous, now);
+    if (currentRecord && safeEqual(currentRecord, serializeSessionRecord(next))) {
+      response.headers?.set("x-admin-session-concurrent-rotation", "1");
+    }
+    return null;
+  }
   setAdminSessionCookie(response, token, next.expiresAt);
   return next.expiresAt;
 }
@@ -468,11 +474,17 @@ async function readAdminSessionFromStore(
 export async function readAdminSession(
   request: NextRequest,
   now = Date.now(),
+  options?: { throwOnStoreError?: boolean },
 ): Promise<AdminSessionPayload | null> {
   try {
     return await readAdminSessionFromStore(request, now);
-  } catch {
-    return null;
+  } catch (error) {
+    if (options?.throwOnStoreError) throw error;
+    const message = error instanceof Error ? error.message : String(error ?? "");
+    if (message.includes("not configured")) {
+      return null;
+    }
+    throw error;
   }
 }
 

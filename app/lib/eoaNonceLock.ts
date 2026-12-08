@@ -28,6 +28,12 @@ type EoaNonceLockIdentity = {
 
 type EoaNonceLockOptions = {
   ifAvailable?: boolean;
+  /**
+   * Opt-in same-tab in-memory mutex fallback when Web Locks (`navigator.locks`)
+   * are unavailable (e.g., restricted mobile Web3 webviews). Defaults to false
+   * so cross-tab nonce safety fails closed unless explicitly opted in.
+   */
+  allowSameTabFallback?: boolean;
   errorFactory?: (reason: EoaNonceLockFailure) => Error;
 };
 
@@ -35,6 +41,16 @@ export type EoaNonceLockLease = {
   name: string;
   release: () => void;
 };
+
+const IN_MEMORY_SAME_TAB_LOCKS = new Map<string, Promise<void>>();
+
+function createDeferred<T>() {
+  let resolve!: (value: T | PromiseLike<T>) => void;
+  const promise = new Promise<T>((res) => {
+    resolve = res;
+  });
+  return { promise, resolve };
+}
 
 function lockError(options: EoaNonceLockOptions, reason: EoaNonceLockFailure) {
   return options.errorFactory?.(reason) ?? new EoaNonceLockError(reason);
@@ -61,8 +77,36 @@ function resolveLockName(identity: EoaNonceLockIdentity, options: EoaNonceLockOp
 
 function getBrowserLocks(options: EoaNonceLockOptions) {
   const locks = typeof navigator !== "undefined" ? navigator.locks : undefined;
-  if (!locks) throw lockError(options, "unavailable");
+  if (!locks) {
+    if (options.allowSameTabFallback) return null;
+    throw lockError(options, "unavailable");
+  }
   return locks;
+}
+
+async function withSameTabLock<T>(
+  name: string,
+  options: EoaNonceLockOptions,
+  operation: () => Promise<T>,
+): Promise<T> {
+  const existing = IN_MEMORY_SAME_TAB_LOCKS.get(name);
+  if (existing && options.ifAvailable) {
+    throw lockError(options, "contended");
+  }
+  const { promise: gate, resolve: release } = createDeferred<void>();
+  const chained = (existing ?? Promise.resolve()).then(() => gate);
+  IN_MEMORY_SAME_TAB_LOCKS.set(name, chained);
+  if (existing) {
+    await existing;
+  }
+  try {
+    return await operation();
+  } finally {
+    release();
+    if (IN_MEMORY_SAME_TAB_LOCKS.get(name) === chained) {
+      IN_MEMORY_SAME_TAB_LOCKS.delete(name);
+    }
+  }
 }
 
 export async function withEoaNonceLock<T>(
@@ -72,6 +116,9 @@ export async function withEoaNonceLock<T>(
 ): Promise<T> {
   const name = resolveLockName(identity, options);
   const locks = getBrowserLocks(options);
+  if (!locks) {
+    return withSameTabLock(name, options, operation);
+  }
   return locks.request(
     name,
     options.ifAvailable
@@ -90,8 +137,28 @@ export async function acquireEoaNonceLockLease(
 ): Promise<EoaNonceLockLease> {
   const name = resolveLockName(identity, options);
   const locks = getBrowserLocks(options);
-  const { promise: acquired, resolve: reportAcquired } = Promise.withResolvers<boolean>();
-  const { promise: hold, resolve: releaseHold } = Promise.withResolvers<void>();
+  if (!locks) {
+    if (IN_MEMORY_SAME_TAB_LOCKS.has(name)) {
+      throw lockError(options, "contended");
+    }
+    const { promise: hold, resolve: releaseHold } = createDeferred<void>();
+    IN_MEMORY_SAME_TAB_LOCKS.set(name, hold);
+    let released = false;
+    return {
+      name,
+      release: () => {
+        if (released) return;
+        released = true;
+        releaseHold();
+        if (IN_MEMORY_SAME_TAB_LOCKS.get(name) === hold) {
+          IN_MEMORY_SAME_TAB_LOCKS.delete(name);
+        }
+      },
+    };
+  }
+
+  const { promise: acquired, resolve: reportAcquired } = createDeferred<boolean>();
+  const { promise: hold, resolve: releaseHold } = createDeferred<void>();
 
   void locks.request(
     name,
@@ -112,7 +179,7 @@ export async function acquireEoaNonceLockLease(
     release: () => {
       if (released) return;
       released = true;
-      releaseHold?.();
+      releaseHold();
     },
   };
 }

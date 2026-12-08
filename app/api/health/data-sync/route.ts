@@ -731,7 +731,7 @@ function toHealthResponse(
   payload: DataSyncHealthResponse,
   strictStatus = false,
 ) {
-  const status = strictStatus && payload.status !== "ok" ? 503 : 200;
+  const status = strictStatus && payload.status !== "healthy" ? 503 : 200;
   return applyNoStoreHeaders(
     NextResponse.json(authorized ? payload : redactHealthResponse(payload), { status }),
   );

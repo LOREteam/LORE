@@ -45,6 +45,8 @@ const LIVE_STATE_SNAPSHOT_MAX_FUTURE_SKEW_MS = 5_000;
 const LIVE_STATE_BOOT_TIMEOUT_MS = 2_500;
 const LIVE_READ_DEFER_MS = 1_200;
 const LIVE_STATE_CACHE_WRITE_MIN_MS = 60_000;
+const LIVE_STATE_SSE_BACKOFF_INITIAL_MS = 3_000;
+const LIVE_STATE_SSE_BACKOFF_MAX_MS = 30_000;
 const LIVE_STATE_DISPOSE_ABORT_REASON = "live-state-effect-disposed";
 const LIVE_STATE_TIMEOUT_ABORT_REASON = "live-state-request-timeout";
 
@@ -139,6 +141,18 @@ function getSnapshotSignature(snapshot: LiveStateApiResponse | null) {
   }
 }
 
+function getCachePersistenceSignature(snapshot: LiveStateApiResponse | null) {
+  if (!snapshot) return "";
+  try {
+    const { fetchedAt, currentBlock, ...persistableSnapshot } = snapshot;
+    void fetchedAt;
+    void currentBlock;
+    return JSON.stringify(persistableSnapshot);
+  } catch {
+    return "";
+  }
+}
+
 function toBigIntOrNull(value?: string | null) {
   if (!value) return null;
   try {
@@ -203,6 +217,8 @@ export function useGameLiveStateSnapshot(options: UseGameLiveStateSnapshotOption
     [snapshotState.snapshot],
   );
   const snapshotSignatureRef = useRef(snapshotSignature);
+  const cacheSignatureRef = useRef(getCachePersistenceSignature(snapshotState.snapshot));
+  const lastPersistedEpochRef = useRef<string | null>(snapshotState.snapshot?.currentEpoch ?? null);
   const lastCacheWriteAtRef = useRef(
     typeof initialSnapshot?.fetchedAt === "number" ? initialSnapshot.fetchedAt : 0,
   );
@@ -268,7 +284,30 @@ export function useGameLiveStateSnapshot(options: UseGameLiveStateSnapshotOption
     let requestInFlight = false;
     let sseConnected = false;
     let lastSseMessageAt = 0;
+    let sseFailureCount = 0;
     let eventSource: EventSource | null = null;
+    let sseReconnectTimer: number | null = null;
+
+    const persistSnapshotIfDue = (payload: LiveStateApiResponse) => {
+      const now = Date.now();
+      const nextCacheSignature = getCachePersistenceSignature(payload);
+      const epochChanged =
+        typeof payload.currentEpoch === "string" &&
+        payload.currentEpoch !== lastPersistedEpochRef.current;
+      const intervalElapsed = now - lastCacheWriteAtRef.current >= LIVE_STATE_CACHE_WRITE_MIN_MS;
+      const materialChange =
+        nextCacheSignature !== cacheSignatureRef.current &&
+        now - lastCacheWriteAtRef.current >= 15_000;
+      if (!epochChanged && !intervalElapsed && !materialChange) return;
+      cacheSignatureRef.current = nextCacheSignature;
+      lastPersistedEpochRef.current = payload.currentEpoch ?? lastPersistedEpochRef.current;
+      try {
+        window.localStorage.setItem(getLiveStateSnapshotKey(), JSON.stringify(payload));
+        lastCacheWriteAtRef.current = now;
+      } catch {
+        // Ignore storage quota/privacy mode failures.
+      }
+    };
 
     const applyIncomingPayload = (payload: LiveStateApiResponse) => {
       consecutiveFailures = 0;
@@ -285,22 +324,9 @@ export function useGameLiveStateSnapshot(options: UseGameLiveStateSnapshotOption
           bootstrapPending: false,
           liveContractReadsEnabled: disableLiveReads ? false : current.liveContractReadsEnabled,
         }));
-        try {
-          window.localStorage.setItem(getLiveStateSnapshotKey(), JSON.stringify(payload));
-          lastCacheWriteAtRef.current = Date.now();
-        } catch {
-          // Ignore storage quota/privacy mode failures.
-        }
+        persistSnapshotIfDue(payload);
       } else {
-        const now = Date.now();
-        if (now - lastCacheWriteAtRef.current >= LIVE_STATE_CACHE_WRITE_MIN_MS) {
-          try {
-            window.localStorage.setItem(getLiveStateSnapshotKey(), JSON.stringify(payload));
-            lastCacheWriteAtRef.current = now;
-          } catch {
-            // Ignore storage quota/privacy mode failures.
-          }
-        }
+        persistSnapshotIfDue(payload);
         setSnapshotState((current) => {
           const nextLiveReadsEnabled = disableLiveReads ? false : current.liveContractReadsEnabled;
           if (!current.bootstrapPending && nextLiveReadsEnabled === current.liveContractReadsEnabled) return current;
@@ -364,31 +390,71 @@ export function useGameLiveStateSnapshot(options: UseGameLiveStateSnapshotOption
       }
     };
 
-    if (typeof EventSource !== "undefined") {
+    const closeEventSource = () => {
+      if (eventSource) {
+        try {
+          eventSource.close();
+        } catch {
+          // ignore close errors
+        }
+        eventSource = null;
+      }
+    };
+
+    const scheduleSseReconnect = () => {
+      if (controller.signal.aborted || sseReconnectTimer !== null) return;
+      const exponent = Math.min(Math.max(0, sseFailureCount - 1), 4);
+      const backoffMs = Math.min(
+        LIVE_STATE_SSE_BACKOFF_MAX_MS,
+        LIVE_STATE_SSE_BACKOFF_INITIAL_MS * 2 ** exponent,
+      );
+      sseReconnectTimer = window.setTimeout(() => {
+        sseReconnectTimer = null;
+        if (!controller.signal.aborted) {
+          connectEventSource();
+        }
+      }, backoffMs);
+    };
+
+    const connectEventSource = () => {
+      if (typeof EventSource === "undefined" || controller.signal.aborted) return;
+      closeEventSource();
       try {
-        eventSource = new EventSource("/api/live-stream");
-        eventSource.addEventListener("open", () => {
+        const nextSource = new EventSource("/api/live-stream");
+        eventSource = nextSource;
+        nextSource.addEventListener("open", () => {
+          if (controller.signal.aborted || eventSource !== nextSource) return;
           sseConnected = true;
+          sseFailureCount = 0;
         });
-        eventSource.addEventListener("live-state", (event) => {
-          if (controller.signal.aborted) return;
+        nextSource.addEventListener("live-state", (event) => {
+          if (controller.signal.aborted || eventSource !== nextSource) return;
           try {
             const parsed = JSON.parse((event as MessageEvent<string>).data) as LiveStateApiResponse;
             if (!parsed || typeof parsed !== "object") return;
             sseConnected = true;
+            sseFailureCount = 0;
             lastSseMessageAt = Date.now();
             applyIncomingPayload(parsed);
           } catch {
             // ignore malformed SSE frame
           }
         });
-        eventSource.addEventListener("error", () => {
+        nextSource.addEventListener("error", () => {
+          if (controller.signal.aborted || eventSource !== nextSource) return;
           sseConnected = false;
+          sseFailureCount += 1;
+          closeEventSource();
+          scheduleSseReconnect();
         });
       } catch {
         sseConnected = false;
+        sseFailureCount += 1;
+        scheduleSseReconnect();
       }
-    }
+    };
+
+    connectEventSource();
 
     if (bootstrapPendingRef.current || typeof EventSource === "undefined") {
       void fetchLiveState();
@@ -402,7 +468,11 @@ export function useGameLiveStateSnapshot(options: UseGameLiveStateSnapshotOption
     }, LIVE_STATE_FALLBACK_POLL_MS);
     return () => {
       controller.abort(LIVE_STATE_DISPOSE_ABORT_REASON);
-      if (eventSource) eventSource.close();
+      if (sseReconnectTimer !== null) {
+        window.clearTimeout(sseReconnectTimer);
+        sseReconnectTimer = null;
+      }
+      closeEventSource();
       window.clearInterval(intervalId);
     };
   }, [isPageVisible]);

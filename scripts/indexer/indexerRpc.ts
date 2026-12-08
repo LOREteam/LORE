@@ -273,7 +273,7 @@ async function fetchLogsRequestAdaptiveSplit(
       throw err;
     }
     const span = to - from + 1n;
-    if (span <= MIN_ADAPTIVE_LOG_RANGE_BLOCKS) {
+    if (span <= 1n) {
       throw err;
     }
     signal.throwIfAborted();
@@ -351,7 +351,7 @@ async function fetchLogsByTopicsAdaptive(
   } catch (error) {
     if (!isIndexerRpcResponseLimitError(error)) throw error;
     const span = to - from + 1n;
-    if (span <= MIN_ADAPTIVE_LOG_RANGE_BLOCKS) throw error;
+    if (span <= 1n) throw error;
     budget.consumeSplitNode();
     const leftTo = from + (span / 2n) - 1n;
     const rightFrom = leftTo + 1n;

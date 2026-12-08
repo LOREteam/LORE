@@ -177,13 +177,16 @@ function runImportBoundarySelfTest() {
 }
 
 const stripSolidityMetadata = (bytecode) => {
-  if (bytecode.length < 4) return bytecode;
-  const encodedLength = bytecode.slice(-4);
-  if (!/^[0-9a-f]{4}$/i.test(encodedLength)) return bytecode;
+  const clean = bytecode.toLowerCase();
+  if (clean.length < 4) return clean;
+  const encodedLength = clean.slice(-4);
+  if (!/^[0-9a-f]{4}$/i.test(encodedLength)) return clean;
   const metadataBytes = Number.parseInt(encodedLength, 16);
   const metadataHexLength = (metadataBytes + 2) * 2;
-  if (metadataBytes === 0 || metadataHexLength > bytecode.length) return bytecode;
-  return bytecode.slice(0, -metadataHexLength);
+  if (metadataBytes === 0 || metadataHexLength > clean.length) return clean;
+  const metadataSlice = clean.slice(clean.length - metadataHexLength, clean.length - 4);
+  if (!/^a[1-9a-f](?:64|65|69)/.test(metadataSlice)) return clean;
+  return clean.slice(0, -metadataHexLength);
 };
 const normalizeImmutables = (bytecode, references) => {
   let normalized = bytecode;

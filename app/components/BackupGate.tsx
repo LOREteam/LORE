@@ -87,6 +87,8 @@ export function BackupGate({
   exportError = null,
 }: BackupGateProps) {
   const [checked, setChecked] = useState(false);
+  const [confirmingAlreadySaved, setConfirmingAlreadySaved] = useState(false);
+  const [alreadySavedChecked, setAlreadySavedChecked] = useState(false);
   const [isExporting, setIsExporting] = useState(false);
   const [localExportError, setLocalExportError] = useState<string | null>(null);
   const mountedRef = useRef(false);
@@ -136,10 +138,14 @@ export function BackupGate({
   }, [embeddedWalletAddress, checked, onConfirm]);
 
   const handleAlreadySaved = useCallback(() => {
-    if (!embeddedWalletAddress) return;
+    setConfirmingAlreadySaved((prev) => !prev);
+  }, []);
+
+  const handleConfirmAlreadySaved = useCallback(() => {
+    if (!embeddedWalletAddress || !alreadySavedChecked) return;
     setBackupConfirmed(embeddedWalletAddress);
     onConfirm();
-  }, [embeddedWalletAddress, onConfirm]);
+  }, [alreadySavedChecked, embeddedWalletAddress, onConfirm]);
 
   if (!isVisible) return null;
 
@@ -181,7 +187,7 @@ export function BackupGate({
             >
               {actionState.exportDisabled ? (
                 <>
-                  <svg className="w-4 h-4 animate-spin" fill="none" viewBox="0 0 24 24">
+                  <svg aria-hidden="true" className="w-4 h-4 animate-spin" fill="none" viewBox="0 0 24 24">
                     <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
                     <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
                   </svg>
@@ -223,6 +229,7 @@ export function BackupGate({
               <button
                 type="button"
                 data-testid="backup-gate-already-saved"
+                aria-expanded={confirmingAlreadySaved}
                 onClick={handleAlreadySaved}
                 className="inline-flex min-h-11 items-center justify-center rounded-lg px-2.5 py-1.5 text-xs font-semibold text-[#dfd4c3] underline underline-offset-2 transition-colors hover:text-[#fff8ec] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300/80"
               >
@@ -239,6 +246,40 @@ export function BackupGate({
                 </button>
               )}
             </div>
+
+            {confirmingAlreadySaved && (
+              <div
+                role="region"
+                aria-label="Confirm existing key backup"
+                className="space-y-2.5 rounded-xl border border-amber-400/40 bg-[#261c17]/95 p-3"
+              >
+                <p className="text-xs leading-relaxed text-amber-100">
+                  Only skip export if you already exported and stored the private key for{" "}
+                  <span className="font-semibold text-white">this specific wallet</span> on another device. LORE cannot recover lost keys.
+                </p>
+                <label className="flex min-h-11 cursor-pointer items-start gap-2.5 py-1">
+                  <input
+                    type="checkbox"
+                    data-testid="backup-gate-already-saved-checkbox"
+                    checked={alreadySavedChecked}
+                    onChange={(e) => setAlreadySavedChecked(e.target.checked)}
+                    className="mt-0.5 h-4 w-4 shrink-0 rounded border-2 border-amber-400/60 bg-black/40 accent-amber-400 focus:ring-amber-400/60"
+                  />
+                  <span className="text-xs leading-snug text-[#efe5d5]">
+                    I confirm I already backed up this wallet&apos;s private key elsewhere.
+                  </span>
+                </label>
+                <button
+                  type="button"
+                  data-testid="backup-gate-already-saved-confirm"
+                  onClick={handleConfirmAlreadySaved}
+                  disabled={!alreadySavedChecked}
+                  className={`min-h-11 w-full rounded-lg border border-amber-300/55 bg-amber-500/20 px-3 py-2 text-xs font-bold uppercase tracking-wider text-amber-100 transition-colors hover:bg-amber-500/30 disabled:cursor-not-allowed disabled:opacity-40 ${uiTokens.focusRing}`}
+                >
+                  Confirm existing backup &amp; continue
+                </button>
+              </div>
+            )}
           </div>
         </div>
       </div>

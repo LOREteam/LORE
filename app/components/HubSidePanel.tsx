@@ -27,6 +27,7 @@ import {
   deriveManualMiningAction,
   deriveWalletCta,
   getManualPendingStageLabel,
+  pickColdestTiles,
   type AutoMinerFormState,
   type BatchAndVaultViewProps,
 } from "./BetPanel";
@@ -35,13 +36,20 @@ import { UiTabs } from "./ui/UiTabs";
 import { UI_ASSETS } from "../../config/uiAssets";
 import { RasterLayer } from "./ui/RasterAsset";
 
-type ConsoleTabId = "manual" | "auto" | "batch" | "chat";
+type BetModeTabId = "manual" | "auto" | "batch";
+type ConsoleTabId = BetModeTabId | "chat";
 
 const CONSOLE_TAB_ORDER: Record<ConsoleTabId, number> = {
   manual: 0,
   auto: 1,
   batch: 2,
   chat: 3,
+};
+
+const BET_MODE_HINTS: Record<BetModeTabId, string> = {
+  manual: "1 round · Pick tiles on grid & bet from Vault or Wallet",
+  auto: "Funds stay in wallet · Random tiles each round while tab stays open",
+  batch: "1 on-chain tx · ~77% gas saved · Runs offline with Solo Guard",
 };
 
 interface RunningParams {
@@ -168,6 +176,8 @@ export const HubSidePanel = React.memo(function HubSidePanel({
     liveStateReady,
     readOnlyReason,
     formattedBalance,
+    balanceWei: tokenBalanceWei,
+    vaultBalanceWei: vaultProps?.vaultBalanceWei ?? null,
     walletConnected,
     runningParams,
     lowEthForGas: lowEthBalance,
@@ -269,7 +279,11 @@ export const HubSidePanel = React.memo(function HubSidePanel({
     const wrapEl = tabsWrapRef.current;
     if (!wrapEl) return;
     const measure = () => {
-      const btn = wrapEl.querySelector<HTMLElement>(`#bet-mode-tab-${selectedConsoleTab}`);
+      const selector =
+        selectedConsoleTab === "chat"
+          ? "#bet-mode-chat-toggle"
+          : `#bet-mode-tab-${selectedConsoleTab}`;
+      const btn = wrapEl.querySelector<HTMLElement>(selector);
       if (!btn) return;
       const nextLeft = btn.offsetLeft;
       const nextWidth = btn.offsetWidth;
@@ -300,6 +314,14 @@ export const HubSidePanel = React.memo(function HubSidePanel({
     }
     activeAnimationsRef.current = [];
 
+    const prefersOsReducedMotion =
+      typeof window !== "undefined" &&
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (reducedMotion || prefersOsReducedMotion) {
+      return;
+    }
+
     const panelEl =
       selectedConsoleTab === "manual"
         ? manualPanelRef.current
@@ -314,99 +336,88 @@ export const HubSidePanel = React.memo(function HubSidePanel({
     const startedAnimations: Animation[] = [];
     let chatPortalRaf = 0;
 
-    if (reducedMotion) {
-      if (panelEl && typeof panelEl.animate === "function") {
-        startedAnimations.push(
-          panelEl.animate(
-            [{ opacity: 0.4 }, { opacity: 1 }],
-            { duration: 120, easing: "cubic-bezier(0.22, 1, 0.36, 1)" },
-          ),
-        );
-      }
-    } else {
-      const animatePanelIn = (target: HTMLElement) => {
-        if (typeof target.animate !== "function") return;
-        startedAnimations.push(
-          target.animate(
-            [
-              {
-                opacity: 0,
-                transform: `translate3d(${dir * 26}px, ${nextIsChat ? 10 : -8}px, 0) scale(0.968)`,
-              },
-              {
-                opacity: 1,
-                transform: "translate3d(0, 0, 0) scale(1)",
-              },
-            ],
-            { duration: 280, easing: "cubic-bezier(0.22, 1, 0.36, 1)" },
-          ),
-        );
-      };
+    const animatePanelIn = (target: HTMLElement) => {
+      if (typeof target.animate !== "function") return;
+      startedAnimations.push(
+        target.animate(
+          [
+            {
+              opacity: 0,
+              transform: `translate3d(${dir * 26}px, ${nextIsChat ? 10 : -8}px, 0) scale(0.968)`,
+            },
+            {
+              opacity: 1,
+              transform: "translate3d(0, 0, 0) scale(1)",
+            },
+          ],
+          { duration: 280, easing: "cubic-bezier(0.22, 1, 0.36, 1)" },
+        ),
+      );
+    };
 
-      if (panelEl) {
-        animatePanelIn(panelEl);
-      }
-      if (nextIsChat && typeof window !== "undefined") {
-        chatPortalRaf = window.requestAnimationFrame(() => {
-          const portaledChat = chatSlotRef.current?.querySelector<HTMLElement>("#lore-chat-panel");
-          if (portaledChat) {
-            animatePanelIn(portaledChat);
-          }
-        });
-      }
+    if (panelEl) {
+      animatePanelIn(panelEl);
+    }
+    if (nextIsChat && typeof window !== "undefined") {
+      chatPortalRaf = window.requestAnimationFrame(() => {
+        const portaledChat = chatSlotRef.current?.querySelector<HTMLElement>("#lore-chat-panel");
+        if (portaledChat) {
+          animatePanelIn(portaledChat);
+        }
+      });
+    }
 
-      const shellEl = consoleShellRef.current;
-      if (shellEl && typeof shellEl.animate === "function") {
-        startedAnimations.push(
-          shellEl.animate(
-            [
-              { transform: `translate3d(${dir * 6}px, ${nextIsChat ? 5 : -4}px, 0) scale(0.988)` },
-              { transform: "translate3d(0, 0, 0) scale(1)" },
-            ],
-            { duration: 240, easing: "cubic-bezier(0.22, 1, 0.36, 1)" },
-          ),
-        );
-      }
+    const shellEl = consoleShellRef.current;
+    if (shellEl && typeof shellEl.animate === "function") {
+      startedAnimations.push(
+        shellEl.animate(
+          [
+            { transform: `translate3d(${dir * 6}px, ${nextIsChat ? 5 : -4}px, 0) scale(0.988)` },
+            { transform: "translate3d(0, 0, 0) scale(1)" },
+          ],
+          { duration: 240, easing: "cubic-bezier(0.22, 1, 0.36, 1)" },
+        ),
+      );
+    }
 
-      const sheenBarEl = consoleSheenBarRef.current;
-      if (sheenBarEl && typeof sheenBarEl.animate === "function") {
-        startedAnimations.push(
-          sheenBarEl.animate(
-            [
-              {
-                opacity: 0,
-                transform:
-                  dir > 0
-                    ? "translate3d(-115%, 0, 0) skewX(-14deg)"
-                    : "translate3d(215%, 0, 0) skewX(-14deg)",
-              },
-              { opacity: 1, offset: 0.38 },
-              {
-                opacity: 0,
-                transform:
-                  dir > 0
-                    ? "translate3d(215%, 0, 0) skewX(-14deg)"
-                    : "translate3d(-115%, 0, 0) skewX(-14deg)",
-              },
-            ],
-            { duration: 310, easing: "cubic-bezier(0.22, 1, 0.36, 1)" },
-          ),
-        );
-      }
+    const sheenBarEl = consoleSheenBarRef.current;
+    if (sheenBarEl && typeof sheenBarEl.animate === "function") {
+      startedAnimations.push(
+        sheenBarEl.animate(
+          [
+            {
+              opacity: 0,
+              transform:
+                dir > 0
+                  ? "translate3d(-115%, 0, 0) skewX(-14deg)"
+                  : "translate3d(215%, 0, 0) skewX(-14deg)",
+            },
+            { opacity: 1, offset: 0.38 },
+            {
+              opacity: 0,
+              transform:
+                dir > 0
+                  ? "translate3d(215%, 0, 0) skewX(-14deg)"
+                  : "translate3d(-115%, 0, 0) skewX(-14deg)",
+            },
+          ],
+          { duration: 310, easing: "cubic-bezier(0.22, 1, 0.36, 1)" },
+        ),
+      );
+    }
 
-      const edgeFlashEl = consoleEdgeFlashRef.current;
-      if (edgeFlashEl && typeof edgeFlashEl.animate === "function") {
-        startedAnimations.push(
-          edgeFlashEl.animate(
-            [
-              { opacity: 0, transform: "scaleX(0.35)" },
-              { opacity: 1, transform: "scaleX(1)", offset: 0.32 },
-              { opacity: 0, transform: "scaleX(1.04)" },
-            ],
-            { duration: 320, easing: "cubic-bezier(0.22, 1, 0.36, 1)" },
-          ),
-        );
-      }
+    const edgeFlashEl = consoleEdgeFlashRef.current;
+    if (edgeFlashEl && typeof edgeFlashEl.animate === "function") {
+      startedAnimations.push(
+        edgeFlashEl.animate(
+          [
+            { opacity: 0, transform: "scaleX(0.35)" },
+            { opacity: 1, transform: "scaleX(1)", offset: 0.32 },
+            { opacity: 0, transform: "scaleX(1.04)" },
+          ],
+          { duration: 320, easing: "cubic-bezier(0.22, 1, 0.36, 1)" },
+        ),
+      );
     }
 
     activeAnimationsRef.current = startedAnimations;
@@ -435,19 +446,24 @@ export const HubSidePanel = React.memo(function HubSidePanel({
     };
   }, []);
 
-  const handleConsoleTabChange = React.useCallback(
-    (nextTab: "manual" | "auto" | "batch" | "chat") => {
-      if (nextTab === "chat") {
-        requestChatOpenChange(true);
-        return;
-      }
-      setActiveMode(nextTab);
+  const handleBetModeChange = React.useCallback(
+    (nextMode: BetModeTabId) => {
+      setActiveMode(nextMode);
       if (chatOpen) {
         requestChatOpenChange(false);
       }
     },
     [chatOpen, requestChatOpenChange],
   );
+
+  const handleToggleConsoleChat = React.useCallback(() => {
+    requestChatOpenChange(!chatOpen);
+  }, [chatOpen, requestChatOpenChange]);
+
+  const handleQuickPickColdest = React.useCallback(() => {
+    if (!onQuickPickTiles) return;
+    onQuickPickTiles(pickColdestTiles(tileViewData ?? [], 5));
+  }, [onQuickPickTiles, tileViewData]);
 
   const handleClearSelectedTiles = React.useCallback(() => {
     onQuickPickTiles?.([]);
@@ -523,7 +539,7 @@ export const HubSidePanel = React.memo(function HubSidePanel({
           "gameplay-action-rail min-[900px]:col-span-4 min-w-0 flex flex-col gap-1.5",
           isEmbeddedChatActive
             ? "min-[900px]:self-stretch lg:h-full lg:min-h-0 lg:max-h-full lg:pb-[3.1rem]"
-            : "min-[900px]:self-start min-[900px]:pb-1 lg:pb-1 lg:max-h-full",
+            : cn("min-[900px]:self-start min-[900px]:pb-1 lg:max-h-full", demoControls ? "lg:pb-16" : "lg:pb-1"),
         )}
       >
         {/* Carved Neutral Dark-Grey Stone Console Tablet — 3-slice unstretched corners per mode */}
@@ -534,37 +550,60 @@ export const HubSidePanel = React.memo(function HubSidePanel({
           )}
         >
           <div className="relative z-20 -mb-[3px] shrink-0 px-2 min-[900px]:px-2 xl:px-[6.5%]">
-            <div ref={tabsWrapRef} className="relative">
-              <UiTabs
-                idPrefix="bet-mode"
-                aria-label="Betting mode"
-                size="sm"
-                variant="stone"
-                fullWidth
-                value={selectedConsoleTab}
-                onChange={handleConsoleTabChange}
-                className="gap-1 border-0 bg-transparent p-0 [&_[role=tab]]:min-w-0 [&_[role=tab]]:flex-none [&_[role=tab]]:grow [&_[role=tab]]:whitespace-nowrap [&_[role=tab]]:rounded-t-lg [&_[role=tab]]:rounded-b-none [&_[role=tab]]:border-b-0 [&_[role=tab]]:px-1.5 xl:[&_[role=tab]]:px-2 [&_[role=tab]]:py-1.5 [&_[role=tab]]:text-[11px] xl:[&_[role=tab]]:text-[11.5px] [&_[role=tab]]:transition-[background-color,color,transform] [&_[role=tab]]:duration-200 [&_[role=tab]]:active:scale-[0.98] max-[899px]:[&_[role=tab]]:min-h-11 [&_[role=tab][aria-selected=true]]:-translate-y-[1px] [&_[role=tab][aria-selected=true]]:border-[#565c68]/80 [&_[role=tab][aria-selected=true]]:bg-[#2a2e35] [&_[role=tab][aria-selected=true]]:text-[#f3ece1] [&_[role=tab][aria-selected=true]]:shadow-[inset_0_2px_0_rgba(245,158,11,0.75),0_-4px_12px_rgba(0,0,0,0.52)] [&_[role=tab][aria-selected=false]]:border-[#3a3e47]/75 [&_[role=tab][aria-selected=false]]:bg-[#181a1f]/95 [&_[role=tab][aria-selected=false]]:text-[#b0aca4] [&_[role=tab][aria-selected=false]:hover]:bg-[#22252c] [&_[role=tab][aria-selected=false]:hover]:text-[#f3ece1]"
-                items={[
-                  { id: "manual", label: "Manual Bet" },
-                  {
-                    id: "auto",
-                    label: "Auto-Miner",
-                    dot: isAutoMining || autoMinePhase === "retry-wait" || autoMinePhase === "session-expired",
-                    pulseDot: isAutoMining,
-                  },
-                  {
-                    id: "batch",
-                    label: "Batch",
-                    dot: hasOngoingBatch,
-                    pulseDot: hasOngoingBatch && !vaultProps?.isSoloStandingPaused,
-                  },
-                  {
-                    id: "chat",
-                    label: "Chat",
-                    dot: chatOpen,
-                  },
-                ]}
-              />
+            <div ref={tabsWrapRef} className="relative flex items-end gap-1.5">
+              <div className="min-w-0 flex-1">
+                <UiTabs
+                  idPrefix="bet-mode"
+                  aria-label="Betting mode"
+                  size="sm"
+                  variant="stone"
+                  fullWidth
+                  value={activeMode}
+                  onChange={handleBetModeChange}
+                  className={cn(
+                    "gap-1 border-0 bg-transparent p-0 [&_[role=tab]]:min-w-0 [&_[role=tab]]:flex-auto [&_[role=tab]]:whitespace-nowrap [&_[role=tab]]:rounded-t-lg [&_[role=tab]]:rounded-b-none [&_[role=tab]]:border-b-0 [&_[role=tab]]:px-1.5 xl:[&_[role=tab]]:px-2 [&_[role=tab]]:py-1.5 [&_[role=tab]]:text-[11px] xl:[&_[role=tab]]:text-[11.5px] [&_[role=tab]]:transition-[background-color,color,transform] [&_[role=tab]]:duration-200 [&_[role=tab]]:active:scale-[0.98] max-[899px]:[&_[role=tab]]:min-h-11 [&_[role=tab][aria-selected=false]]:border-[#3a3e47]/75 [&_[role=tab][aria-selected=false]]:bg-[#181a1f]/95 [&_[role=tab][aria-selected=false]]:text-[#b0aca4] [&_[role=tab][aria-selected=false]:hover]:bg-[#22252c] [&_[role=tab][aria-selected=false]:hover]:text-[#f3ece1]",
+                    isEmbeddedChatActive
+                      ? "[&_[role=tab][aria-selected=true]]:border-[#3a3e47]/75 [&_[role=tab][aria-selected=true]]:bg-[#1d2026]/95 [&_[role=tab][aria-selected=true]]:text-[#cbbda9]"
+                      : "[&_[role=tab][aria-selected=true]]:-translate-y-[1px] [&_[role=tab][aria-selected=true]]:border-[#565c68]/80 [&_[role=tab][aria-selected=true]]:bg-[#2a2e35] [&_[role=tab][aria-selected=true]]:text-[#f3ece1] [&_[role=tab][aria-selected=true]]:shadow-[inset_0_2px_0_rgba(245,158,11,0.75),0_-4px_12px_rgba(0,0,0,0.52)]",
+                  )}
+                  items={[
+                    { id: "manual", label: "Manual Bet" },
+                    {
+                      id: "auto",
+                      label: "Auto-Miner",
+                      dot: isAutoMining || autoMinePhase === "retry-wait" || autoMinePhase === "session-expired",
+                      pulseDot: isAutoMining && !reducedMotion,
+                    },
+                    {
+                      id: "batch",
+                      label: "Batch",
+                      dot: hasOngoingBatch,
+                      pulseDot: hasOngoingBatch && !vaultProps?.isSoloStandingPaused && !reducedMotion,
+                    },
+                  ]}
+                />
+              </div>
+
+              <button
+                id="bet-mode-chat-toggle"
+                type="button"
+                aria-pressed={chatOpen}
+                aria-label={chatOpen ? "Close Miner Chat" : "Open Miner Chat"}
+                onClick={handleToggleConsoleChat}
+                className={cn(
+                  "lore-pressable inline-flex shrink-0 items-center justify-center gap-1 whitespace-nowrap rounded-t-lg rounded-b-none border border-b-0 px-2.5 py-1.5 text-[11px] xl:text-[11.5px] font-bold transition-[background-color,color,transform] duration-200 active:scale-[0.98] max-[899px]:min-h-11 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-300/85",
+                  chatOpen
+                    ? "-translate-y-[1px] border-cyan-400/55 bg-[#232b34] text-cyan-100 shadow-[inset_0_2px_0_rgba(56,232,255,0.8),0_-4px_12px_rgba(0,0,0,0.52)]"
+                    : "border-[#3a3e47]/75 bg-[#161a20]/95 text-[#b0aca4] hover:bg-[#20252d] hover:text-cyan-100",
+                )}
+              >
+                <svg aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-cyan-300/90" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                  <path strokeLinecap="round" strokeLinejoin="round" d="M8 10h8m-8 4h5m-9 5l1.6-3.2A8 8 0 1112 20a8.2 8.2 0 01-3.6-.8L4 19z" />
+                </svg>
+                <span>Chat</span>
+                {chatOpen && <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-cyan-300" />}
+              </button>
+
               <div
                 aria-hidden="true"
                 className="pointer-events-none absolute inset-x-0 bottom-0 z-10 h-[2.5px] overflow-hidden"
@@ -641,17 +680,28 @@ export const HubSidePanel = React.memo(function HubSidePanel({
             </div>
 
             <div className="relative z-10 flex w-full min-w-0 max-w-full min-h-0 box-border flex-1 flex-col">
+              {!isEmbeddedChatActive && (
+                <div
+                  data-testid="bet-mode-hint"
+                  className="mb-1.5 rounded-lg border border-[#454a54]/45 bg-[#15181e]/88 px-2.5 py-1 text-[11px] font-medium leading-snug text-[#d7c8b2]"
+                >
+                  {BET_MODE_HINTS[activeMode]}
+                </div>
+              )}
+
               {((isAutoMining && selectedConsoleTab !== "auto") || (hasOngoingBatch && selectedConsoleTab !== "batch")) && (
                 <div className="mb-1.5 flex flex-wrap items-center gap-1.5">
                   {isAutoMining && selectedConsoleTab !== "auto" && (
                     <button
                       type="button"
-                      onClick={() => handleConsoleTabChange("auto")}
+                      onClick={() => handleBetModeChange("auto")}
                       className="inline-flex max-[899px]:min-h-11 min-[900px]:min-h-8 flex-1 items-center justify-between gap-2 rounded-lg border border-cyan-400/45 bg-cyan-500/12 px-2.5 py-1 text-[11px] font-bold text-cyan-100 transition-colors hover:bg-cyan-500/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-300 touch-manipulation"
                     >
                       <span className="flex items-center gap-1.5 truncate">
                         <span className="relative flex h-2 w-2 shrink-0">
-                          <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-cyan-400 opacity-75" />
+                          {!reducedMotion && (
+                            <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-cyan-400 opacity-75" />
+                          )}
                           <span className="relative inline-flex h-2 w-2 rounded-full bg-cyan-300" />
                         </span>
                         <span className="truncate">Auto Bot LIVE</span>
@@ -664,7 +714,7 @@ export const HubSidePanel = React.memo(function HubSidePanel({
                   {hasOngoingBatch && selectedConsoleTab !== "batch" && (
                     <button
                       type="button"
-                      onClick={() => handleConsoleTabChange("batch")}
+                      onClick={() => handleBetModeChange("batch")}
                       className={cn(
                         "inline-flex max-[899px]:min-h-11 min-[900px]:min-h-8 flex-1 items-center justify-between gap-2 rounded-lg border px-2.5 py-1 text-[11px] font-bold transition-colors focus-visible:outline-none focus-visible:ring-2 touch-manipulation",
                         vaultProps?.isSoloStandingPaused
@@ -674,7 +724,7 @@ export const HubSidePanel = React.memo(function HubSidePanel({
                     >
                       <span className="flex items-center gap-1.5 truncate">
                         <span className="relative flex h-2 w-2 shrink-0">
-                          {!vaultProps?.isSoloStandingPaused && (
+                          {!vaultProps?.isSoloStandingPaused && !reducedMotion && (
                             <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-75" />
                           )}
                           <span
@@ -688,7 +738,7 @@ export const HubSidePanel = React.memo(function HubSidePanel({
                           {vaultProps?.isSoloStandingPaused ? "Batch PAUSED · Solo Guard" : "Batch LIVE"}
                         </span>
                       </span>
-                      <span className="lore-nums shrink-0 text-[10.5px] font-semibold">
+                      <span className="lore-nums shrink-0 text-[11px] font-semibold">
                         #{vaultProps?.standingOrder?.startEpoch.toString()}→#{vaultProps?.standingOrder?.endEpoch.toString()}
                       </span>
                     </button>
@@ -724,7 +774,7 @@ export const HubSidePanel = React.memo(function HubSidePanel({
                   isPending={isPending}
                   isRevealing={isRevealing}
                   isAutoMining={isAutoMining}
-                  mobileActionDocked={!betPanelInView && !chatOpen && activeMode !== "batch" && (selectedTilesCount > 0 || isAutoMining || isPending)}
+                  mobileActionDocked={!betPanelInView && !chatOpen && activeMode === "manual"}
                   hideHeaderTitle
                   manualBetForm={manualBetForm}
                   onMine={handleManualAction}
@@ -763,11 +813,13 @@ export const HubSidePanel = React.memo(function HubSidePanel({
                   embeddedWalletSyncing={embeddedWalletSyncing}
                   walletSetupCreating={walletSetupCreating}
                   lowEthForGas={lowEthBalance}
-                  mobileActionDocked={!betPanelInView && !chatOpen && activeMode !== "batch" && (selectedTilesCount > 0 || isAutoMining || isPending)}
+                  mobileActionDocked={!betPanelInView && !chatOpen && activeMode === "auto"}
                   hideHeaderTitle
                   recentWins={recentWins}
                   walletAddress={walletAddress}
                   tileViewData={tileViewData}
+                  vaultProps={vaultProps}
+                  walletBalanceWei={tokenBalanceWei}
                   onToggle={handleAutoAction}
                   onWalletSetup={handleWalletSetup}
                 />
@@ -787,7 +839,11 @@ export const HubSidePanel = React.memo(function HubSidePanel({
                     formattedBalance={formattedBalance}
                     demoMode={isDemoMode}
                     onQuickPickTiles={onQuickPickTiles}
+                    walletAuthenticated={walletAuthenticated}
                     walletConnected={walletConnected}
+                    embeddedWalletSyncing={embeddedWalletSyncing}
+                    walletSetupCreating={walletSetupCreating}
+                    onWalletSetup={handleWalletSetup}
                     liveStateReady={liveStateReady}
                     isPending={isPending}
                     isAutoMining={isAutoMining}
@@ -797,14 +853,15 @@ export const HubSidePanel = React.memo(function HubSidePanel({
                     actualCurrentEpoch={actualCurrentEpoch}
                     vaultProps={vaultProps}
                     walletBalanceWei={tokenBalanceWei}
+                    dockedOnMobile={!betPanelInView && !chatOpen && activeMode === "batch"}
                   />
                 )}
               </div>
 
               <div
                 id="bet-mode-panel-chat"
-                role="tabpanel"
-                aria-labelledby="bet-mode-tab-chat"
+                role="region"
+                aria-label="Miner Chat panel"
                 hidden={!isEmbeddedChatActive}
                 className={isEmbeddedChatActive ? "flex min-w-0 w-full max-w-full min-h-0 flex-1 flex-col" : "hidden"}
               >
@@ -940,10 +997,11 @@ export const HubSidePanel = React.memo(function HubSidePanel({
       </div>
 
       <MobileMiningActionBar
-        activeMode={activeMode === "batch" ? "manual" : activeMode}
+        activeMode={activeMode}
         onActiveModeChange={setActiveMode}
         betPanelInView={betPanelInView}
-        hiddenForBatch={activeMode === "batch"}
+        hasOngoingBatch={hasOngoingBatch}
+        isSoloStandingPaused={Boolean(vaultProps?.isSoloStandingPaused)}
         autoMinePhase={autoMinePhase}
         autoMinerForm={autoMinerForm}
         chatOpen={chatOpen}
@@ -968,6 +1026,7 @@ export const HubSidePanel = React.memo(function HubSidePanel({
         unclaimedRewardAmountDisplay={unclaimedRewardAmountDisplay}
         alreadyBetInCurrentRound={alreadyBetInCurrentRound}
         onClearTiles={handleClearSelectedTiles}
+        onQuickPickColdest={handleQuickPickColdest}
         readOnlyReason={readOnlyReason}
         selectedTilesCount={selectedTilesCount}
         walletAuthenticated={walletAuthenticated}
@@ -1072,6 +1131,7 @@ function compactManualActionLabel(label: string): string {
 
 function compactAutoActionLabel(label: string): string {
   if (label === "START BOT") return "START BOT";
+  if (label === "RE-LOGIN WALLET") return "RE-LOGIN";
   if (label === "DEMO MANUAL ONLY") return "DEMO ONLY";
   if (label === "LOGIN TO START") return "LOGIN · BOT";
   if (label === "TX PENDING") return "PENDING";
@@ -1084,7 +1144,8 @@ function MobileMiningActionBar({
   activeMode = "manual",
   onActiveModeChange,
   betPanelInView = false,
-  hiddenForBatch = false,
+  hasOngoingBatch = false,
+  isSoloStandingPaused = false,
   autoMinePhase,
   autoMinerForm,
   chatOpen,
@@ -1109,6 +1170,7 @@ function MobileMiningActionBar({
   unclaimedRewardAmountDisplay = null,
   alreadyBetInCurrentRound = false,
   onClearTiles,
+  onQuickPickColdest,
   readOnlyReason,
   selectedTilesCount,
   walletAuthenticated,
@@ -1118,10 +1180,11 @@ function MobileMiningActionBar({
   walletSetupError,
   onWalletSetup,
 }: {
-  activeMode?: "manual" | "auto";
-  onActiveModeChange?: (mode: "manual" | "auto") => void;
+  activeMode?: BetModeTabId;
+  onActiveModeChange?: (mode: BetModeTabId) => void;
   betPanelInView?: boolean;
-  hiddenForBatch?: boolean;
+  hasOngoingBatch?: boolean;
+  isSoloStandingPaused?: boolean;
   autoMinePhase: AutoMinePhase;
   autoMinerForm: AutoMinerFormState;
   chatOpen: boolean;
@@ -1146,6 +1209,7 @@ function MobileMiningActionBar({
   unclaimedRewardAmountDisplay?: string | null;
   alreadyBetInCurrentRound?: boolean;
   onClearTiles?: () => void;
+  onQuickPickColdest?: () => void;
   readOnlyReason?: string | null;
   selectedTilesCount: number;
   walletAuthenticated: boolean;
@@ -1193,15 +1257,31 @@ function MobileMiningActionBar({
   const autoWalletCta = deriveWalletCta({ walletAuthenticated, walletConnected, embeddedWalletSyncing, walletSetupCreating });
   const mobileWalletStatus = walletSetupError ?? (walletSetupCreating ? "Creating wallet..." : null);
   const isManualMode = activeMode === "manual";
+  const isAutoMode = activeMode === "auto";
+  const isBatchMode = activeMode === "batch";
   const visibleStatus = isManualMode
     ? manualBetForm.betAmountError
       ?? (walletConnected && lowEthBalance && !manualBetForm.manualInsufficient ? "Low ETH for gas" : null)
       ?? (manualAction.disabled ? manualBetForm.disabledReason : null)
       ?? "Amount per tile"
-    : (autoAction.disabled && !isAutoMining ? autoMinerForm.disabledReason : null)
-      ?? `${autoMinerForm.displayTargets} tiles × ${autoMinerForm.displayBetSize} LINEA · ${autoMinerForm.displayCycles} rds`;
+    : isAutoMode
+      ? (autoAction.disabled && !isAutoMining ? autoMinerForm.disabledReason : null)
+        ?? `${autoMinerForm.displayTargets} tiles × ${autoMinerForm.displayBetSize} LINEA · ${autoMinerForm.displayCycles} rds`
+      : demoMode
+        ? "Batch requires a live wallet"
+        : hasOngoingBatch
+          ? isSoloStandingPaused
+            ? "Solo Guard active — 0% loss until opponent joins"
+            : "On-chain Batch order is running"
+          : selectedTilesCount === 0
+            ? "Tap tiles on grid or Pick Cold 5"
+            : "1 tx on-chain · ~77% less gas · Runs offline";
 
-  if (chatOpen || betPanelInView || hiddenForBatch || (selectedTilesCount === 0 && !isAutoMining && !isPending)) return null;
+  const scrollToBetPanel = React.useCallback(() => {
+    document.getElementById("bet-panel")?.scrollIntoView({ behavior: "smooth", block: "start" });
+  }, []);
+
+  if (chatOpen || betPanelInView) return null;
 
   return (
     <div
@@ -1214,85 +1294,111 @@ function MobileMiningActionBar({
     >
       <div className="rounded-2xl border border-[#454a54]/55 bg-[#16181c]/96 p-2 shadow-[0_14px_34px_rgba(0,0,0,0.72)]">
         <div className="mb-1.5 flex min-w-0 items-center justify-between gap-2 px-0.5">
-          {isManualMode ? (
-            <>
-              <div className="min-w-0" aria-label={selection.fullLabel}>
-                <div className="flex items-center gap-2 text-xs font-semibold leading-none text-slate-300">
-                  <span>{selection.count} selected</span>
-                  {selection.count > 0 && onClearTiles && !isPending && !isAutoMining && (
-                    <button
-                      type="button"
-                      onClick={onClearTiles}
-                      className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-lg px-2.5 -my-2.5 text-xs font-semibold text-violet-300 transition-colors hover:bg-white/[0.06] hover:text-violet-200 underline underline-offset-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400"
-                    >
-                      Clear
-                    </button>
-                  )}
-                </div>
-                <div className="mt-0.5 truncate text-xs font-bold leading-none text-violet-200" title={selection.fullLabel}>
-                  {selection.compactLabel}
-                </div>
-              </div>
-              <div className="flex shrink-0 items-center gap-2">
-                {onActiveModeChange && !demoMode && (
+          {onActiveModeChange && !demoMode ? (
+            <div role="group" aria-label="Mobile betting mode" className="flex shrink-0 items-center gap-1">
+              {(["manual", "auto", "batch"] as const).map((modeId) => {
+                const selected = activeMode === modeId;
+                const modeLabel = modeId === "manual" ? "Manual" : modeId === "auto" ? "Auto" : "Batch";
+                return (
                   <button
+                    key={modeId}
                     type="button"
-                    aria-label="Switch to Auto-Miner mode"
-                    onClick={() => onActiveModeChange("auto")}
-                    className="inline-flex min-h-11 min-w-11 items-center justify-center whitespace-nowrap rounded-lg border border-white/14 bg-white/[0.05] px-2.5 py-1 text-[11px] font-bold text-slate-300 transition-colors hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300/80"
-                  >
-                    Auto Bot
-                  </button>
-                )}
-                <div className="min-w-0 text-right">
-                  <div className="text-xs font-semibold leading-none text-slate-300">Exact total</div>
-                  <output
-                    aria-label="Exact total stake"
+                    aria-pressed={selected}
+                    onClick={() => onActiveModeChange(modeId)}
                     className={cn(
-                      "lore-nums no-scrollbar mt-0.5 block max-w-[8rem] overflow-x-auto whitespace-nowrap text-[13px] font-extrabold leading-none tabular-nums",
-                      exactTotal === null || manualBetForm.manualInsufficient ? "text-red-300" : "text-amber-200",
+                      "inline-flex min-h-11 min-w-11 items-center justify-center rounded-lg border px-2.5 text-[11px] font-bold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300/80 touch-manipulation select-none",
+                      selected
+                        ? "border-amber-300/60 bg-[#2a241c] text-amber-100"
+                        : "border-white/12 bg-white/[0.04] text-slate-300 hover:text-white",
                     )}
                   >
-                    {exactTotal ?? "Unavailable"} LINEA
-                  </output>
-                </div>
-              </div>
-            </>
-          ) : (
-            <>
-              <div className="min-w-0">
-                <div className="text-xs font-semibold leading-none text-sky-200">Auto Bot</div>
-                <div className="lore-nums mt-0.5 truncate text-xs font-bold leading-none text-[#f3ece1]">
-                  {autoMinerForm.displayTargets}&times;{autoMinerForm.displayBetSize} LINEA &middot; {autoMinerForm.displayCycles} rds
-                </div>
-              </div>
-              <div className="flex shrink-0 items-center gap-1.5">
-                {onActiveModeChange && !isAutoMining && (
-                  <button
-                    type="button"
-                    onClick={() => onActiveModeChange("manual")}
-                    className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-lg border border-white/14 bg-white/[0.05] px-2.5 py-1 text-[11px] font-bold text-slate-300 transition-colors hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300/80"
-                  >
-                    Manual
+                    {modeLabel}
                   </button>
-                )}
+                );
+              })}
+            </div>
+          ) : (
+            <div className="min-w-0" aria-label={selection.fullLabel}>
+              <div className="text-xs font-semibold leading-none text-slate-300">
+                {selection.count} selected
+              </div>
+              <div className="mt-0.5 truncate text-xs font-bold leading-none text-violet-200" title={selection.fullLabel}>
+                {selection.compactLabel}
+              </div>
+            </div>
+          )}
+
+          {isManualMode ? (
+            <div className="flex min-w-0 items-center gap-1.5">
+              {selection.count === 0 && onQuickPickColdest && !isPending && !isAutoMining ? (
                 <button
                   type="button"
-                  onClick={() => {
-                    document.getElementById("bet-panel")?.scrollIntoView({ behavior: "smooth", block: "start" });
-                  }}
-                  className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-lg border border-sky-400/30 bg-sky-500/12 px-2.5 py-1 text-[11px] font-bold text-sky-200 transition-colors hover:bg-sky-500/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300/80"
+                  onClick={onQuickPickColdest}
+                  className="inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg border border-cyan-300/40 bg-cyan-500/12 px-2.5 text-[11px] font-bold text-cyan-100 transition-colors hover:bg-cyan-500/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-300"
                 >
-                  Settings &darr;
+                  Cold 5
                 </button>
+              ) : selection.count > 0 && onClearTiles && !isPending && !isAutoMining ? (
+                <button
+                  type="button"
+                  onClick={onClearTiles}
+                  className="inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg px-2 text-xs font-semibold text-violet-300 underline underline-offset-2 transition-colors hover:bg-white/[0.06] hover:text-violet-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400"
+                >
+                  Clear
+                </button>
+              ) : null}
+              <div className="min-w-0 text-right">
+                <div className="text-[11px] font-semibold leading-none text-slate-300">
+                  {selection.count} sel &middot; Total
+                </div>
+                <output
+                  aria-label="Exact total stake"
+                  className={cn(
+                    "lore-nums no-scrollbar mt-0.5 block max-w-[7.5rem] overflow-x-auto whitespace-nowrap text-[13px] font-extrabold leading-none tabular-nums",
+                    exactTotal === null || manualBetForm.manualInsufficient ? "text-red-300" : "text-amber-200",
+                  )}
+                >
+                  {exactTotal ?? "Unavailable"} LINEA
+                </output>
               </div>
-            </>
+            </div>
+          ) : isAutoMode ? (
+            <button
+              type="button"
+              onClick={scrollToBetPanel}
+              className="inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg border border-sky-400/30 bg-sky-500/12 px-2.5 py-1 text-[11px] font-bold text-sky-200 transition-colors hover:bg-sky-500/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300/80"
+            >
+              Settings &darr;
+            </button>
+          ) : (
+            <div className="flex shrink-0 items-center gap-1.5">
+              {selection.count === 0 && onQuickPickColdest && !hasOngoingBatch && (
+                <button
+                  type="button"
+                  onClick={onQuickPickColdest}
+                  className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-lg border border-cyan-300/40 bg-cyan-500/12 px-2.5 text-[11px] font-bold text-cyan-100 hover:bg-cyan-500/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-300"
+                >
+                  Cold 5
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={scrollToBetPanel}
+                className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-lg border border-amber-300/35 bg-amber-500/12 px-2.5 py-1 text-[11px] font-bold text-amber-200 transition-colors hover:bg-amber-500/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300/80"
+              >
+                Rounds &darr;
+              </button>
+            </div>
           )}
         </div>
 
-        <div className={isManualMode ? "grid grid-cols-[minmax(0,7rem)_minmax(0,1fr)] items-end gap-1.5" : "grid grid-cols-1 gap-1.5"}>
-          <label className={cn("min-w-0", !isManualMode && "hidden")}>
-            <span className="mb-0.5 block truncate px-0.5 text-[10px] font-semibold leading-none text-slate-400">
+        <div className={isManualMode ? "grid grid-cols-[minmax(0,6.5rem)_minmax(0,1fr)] items-end gap-1.5" : "grid grid-cols-1 gap-1.5"}>
+          <label
+            hidden={!isManualMode}
+            style={!isManualMode ? { display: "none" } : undefined}
+            className={cn("min-w-0", !isManualMode && "hidden")}
+          >
+            <span className="mb-0.5 block truncate px-0.5 text-[11px] font-semibold leading-none text-slate-300">
               Amount / tile
             </span>
             <input
@@ -1316,6 +1422,7 @@ function MobileMiningActionBar({
           <UiButton
             data-testid="mobile-manual-bet-action"
             aria-label={manualAction.label}
+            aria-busy={isPending || undefined}
             aria-describedby={manualAction.disabled && manualBetForm.disabledReason ? "mobile-manual-bet-disabled-reason" : undefined}
             onClick={() => {
               if (manualWalletCta === "login") {
@@ -1331,6 +1438,8 @@ function MobileMiningActionBar({
             disabled={manualAction.disabled}
             variant={manualAction.variant}
             size="sm"
+            hidden={!isManualMode}
+            style={!isManualMode ? { display: "none" } : undefined}
             className={cn("h-11 min-w-0 whitespace-nowrap rounded-xl px-2 text-xs font-bold leading-tight", !isManualMode && "hidden")}
           >
             {isPending ? getManualPendingStageLabel(manualBetStage) : compactManualActionLabel(manualAction.label)}
@@ -1339,10 +1448,15 @@ function MobileMiningActionBar({
           <UiButton
             data-testid="mobile-auto-miner-action"
             aria-label={autoAction.label}
+            aria-busy={isPending || undefined}
             aria-describedby={autoAction.disabled && autoMinerForm.disabledReason && !isAutoMining ? "mobile-auto-miner-disabled-reason" : undefined}
             onClick={() => {
               if (isAutoMining) {
                 void onAutoAction(autoMinerForm.betSize, autoMinerForm.targets, autoMinerForm.cycles);
+                return;
+              }
+              if (autoMinePhase === "session-expired") {
+                requestWalletLogin();
                 return;
               }
               if (demoMode) return;
@@ -1359,9 +1473,55 @@ function MobileMiningActionBar({
             disabled={autoAction.disabled}
             variant={autoAction.variant === "primary" ? "sky" : autoAction.variant}
             size="sm"
-            className={cn("h-11 min-w-0 whitespace-nowrap rounded-xl px-2 text-xs font-bold leading-tight", isManualMode && "hidden")}
+            hidden={!isAutoMode}
+            style={!isAutoMode ? { display: "none" } : undefined}
+            className={cn("h-11 min-w-0 whitespace-nowrap rounded-xl px-2 text-xs font-bold leading-tight", !isAutoMode && "hidden")}
           >
             {compactAutoActionLabel(autoAction.label)}
+          </UiButton>
+
+          <UiButton
+            data-testid="mobile-batch-bet-action"
+            onClick={() => {
+              if (demoMode) return;
+              if (manualWalletCta === "login") {
+                requestWalletLogin();
+                return;
+              }
+              if (manualWalletCta === "create") {
+                onWalletSetup();
+                return;
+              }
+              if (!hasOngoingBatch && selectedTilesCount === 0 && onQuickPickColdest) {
+                onQuickPickColdest();
+                return;
+              }
+              scrollToBetPanel();
+            }}
+            disabled={demoMode || Boolean(readOnlyReason) || manualWalletCta === "creating" || manualWalletCta === "syncing"}
+            variant={demoMode ? "locked" : hasOngoingBatch ? "success" : "primary"}
+            size="sm"
+            hidden={!isBatchMode}
+            style={!isBatchMode ? { display: "none" } : undefined}
+            className={cn("h-11 min-w-0 whitespace-nowrap rounded-xl px-2 text-xs font-bold leading-tight", !isBatchMode && "hidden")}
+          >
+            {demoMode
+              ? "DEMO MANUAL ONLY"
+              : readOnlyReason
+                ? "PAUSED"
+                : manualWalletCta === "login"
+                  ? "LOGIN · BATCH"
+                  : manualWalletCta === "create"
+                    ? "CREATE WALLET"
+                    : manualWalletCta === "creating"
+                      ? "CREATING..."
+                      : manualWalletCta === "syncing"
+                        ? "SYNCING..."
+                        : hasOngoingBatch
+                          ? "MANAGE ACTIVE BATCH ↓"
+                          : selectedTilesCount === 0
+                            ? "PICK COLD 5 TILES"
+                            : `CONFIGURE BATCH (${selectedTilesCount} TILES) ↓`}
           </UiButton>
         </div>
 

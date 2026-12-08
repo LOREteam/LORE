@@ -355,14 +355,18 @@ async function runV11Tests() {
     await evm.sendOk(user, token, "approve", [v11.address.toString(), MAX_UINT256]);
   }
 
-  // Verify V11.2 ABI surface & hardening constants
+  // Verify V11.6 ABI surface & hardening constants
   const v11FunctionNames = new Set(compiled.game.abi.filter((x) => x.type === "function").map((x) => x.name));
   assert.equal(v11FunctionNames.has("placeBatchBets"), false);
   assert.equal(v11FunctionNames.has("placeBatchBetsSameAmount"), false);
   assert.equal(v11FunctionNames.has("placeBatchBetsBitmap"), false);
   assert.equal(v11FunctionNames.has("placeBatchBetsForEpoch"), false);
   assert.equal(v11FunctionNames.has("resolveEpoch"), true);
-  assert.equal(v11FunctionNames.has("epochUniqueBettors"), true);
+  assert.equal(v11FunctionNames.has("getActiveBet"), false);
+  assert.equal(v11FunctionNames.has("epochHasManualBet"), false);
+  assert.equal(v11FunctionNames.has("resolveCommitter"), false);
+  assert.equal(v11FunctionNames.has("userEpochBets"), false);
+  assert.equal(v11FunctionNames.has("epochUniqueBettors"), false);
   assert.equal(v11FunctionNames.has("epochEndBlock"), true);
   assert.equal(v11FunctionNames.has("epochBlocks"), true);
   assert.equal(v11FunctionNames.has("queueEpochBlocks"), true);
@@ -371,15 +375,12 @@ async function runV11Tests() {
   assert.equal(v11FunctionNames.has("grandActiveRounds"), true);
   assert.equal(v11FunctionNames.has("burnFee"), false);
   assert.equal(await evm.read(v11, "MIN_BET_PER_TILE"), 10n ** 18n);
-  assert.equal(await evm.read(v11, "MIN_JACKPOT_UNIQUE_BETTORS"), 2);
-  assert.equal(await evm.read(v11, "SURGE_ODDS_DENOMINATOR"), 120);
-  assert.equal(await evm.read(v11, "GRAND_ODDS_DENOMINATOR"), 4320);
+  assert.equal(await evm.read(v11, "MAX_STANDING_EPOCHS"), 1000);
   assert.equal(v11FunctionNames.has("SURGE_PITY_ROUNDS"), false);
   assert.equal(v11FunctionNames.has("GRAND_PITY_ROUNDS"), false);
-  assert.equal(await evm.read(v11, "MIN_EPOCH_BLOCKS"), 5n);
-  assert.equal(await evm.read(v11, "MAX_EPOCH_BLOCKS"), 600n);
   assert.equal(await evm.read(v11, "epochBlocks"), 20n);
   assert.ok((await evm.read(v11, "epochEndBlock")) > 0n, "epochEndBlock must be anchored at deploy");
+  assert.ok(compiled.game.runtimeBytes <= 22_500, `V11.6 runtime size (${compiled.game.runtimeBytes}) must stay <= 22500 B for EIP-170 headroom`);
 
   // Block helpers: evm.blockNumber is the block the NEXT transaction executes in.
   const readEndBlock = async () => BigInt(await evm.read(v11, "epochEndBlock"));
@@ -408,7 +409,7 @@ async function runV11Tests() {
   await evm.sendOk(actors.alice, v11, "placeBatchBetsBitmapForEpoch", [1n, fullMask, betPerTile]);
   await evm.sendRevert(actors.alice, v11, "placeBatchBetsBitmapForEpoch", [1n, 1, betPerTile], "AlreadyBetInEpoch()");
   await evm.sendOk(actors.bob, v11, "placeBatchBetsBitmapForEpoch", [1n, 0b11111, betPerTile]);
-  assert.equal(await evm.read(v11, "epochUniqueBettors", [1n]), 2);
+  assert.equal((await evm.read(v11, "epochs", [1n]))[0], 30n * betPerTile);
 
   // T-1.1 exploit block: nothing can resolve/commit before the fixed epochEndBlock
   await evm.sendRevert(actors.resolver, v11, "commitResolve", [1n], "TimerNotEnded()");
@@ -474,9 +475,9 @@ async function runV11Tests() {
   const claimAllGas = claimAllResult.totalGasSpent ?? claimAllResult.execResult?.executionGasUsed;
   assert.equal(await evm.read(v11, "rewardClaimed", [1n, actors.alice.hex]), true, "packed win-claim flag must be set");
   assert.equal(await evm.read(v11, "nearMissClaimed", [1n, actors.alice.hex]), true, "packed near-miss flag must be set");
-  const aliceBetTuple = await evm.read(v11, "userEpochBets", [1n, actors.alice.hex]);
-  assert.equal(aliceBetTuple[0], fullMask, "userEpochBets getter must keep returning tileMask");
-  assert.equal(aliceBetTuple[1], betPerTile, "userEpochBets getter must keep returning amount");
+  const aliceBetsAfterClaim = await evm.read(v11, "getUserBets", [1n, actors.alice.hex]);
+  assert.equal(aliceBetsAfterClaim.length, 25, "getUserBets must return 25 tiles");
+  assert.ok(aliceBetsAfterClaim.every((amt) => amt === betPerTile), "getUserBets must keep returning per-tile amount");
   const aliceAfter = await evm.read(token, "balanceOf", [actors.alice.hex]);
   assert.equal(aliceAfter - aliceBefore, aliceSummary[0] + aliceSummary[1]);
 
@@ -542,7 +543,7 @@ async function runV11Tests() {
   assert.ok(surgeBeforeSoloSweep > 0n && grandBeforeSoloSweep > 0n, "both jackpot pools must be funded before solo sweep test");
 
   await evm.sendOk(actors.carol, v11, "placeBatchBetsBitmapForEpoch", [6n, fullMask, 10n * 10n ** 18n]);
-  assert.equal(await evm.read(v11, "epochUniqueBettors", [6n]), 1);
+  assert.equal((await evm.read(v11, "epochs", [6n]))[0], 250n * 10n ** 18n);
   await evm.mineBlock(864_000n); // 10 days wall-clock elapsed!
   await minePastEpochEnd(2n);
   await evm.sendOk(actors.resolver, v11, "resolveEpoch", [6n]);
@@ -581,7 +582,7 @@ async function runV11Tests() {
 
   // 4b. 1-TX reinvest auto-resolve of a funded 2-player Epoch 8 -> Epoch 9 (claims Epoch 8 winnings in the same tx)
   await evm.sendOk(actors.alice, v11, "placeBatchBetsBitmapForEpoch", [8n, fullMask, 10n * 10n ** 18n]);
-  assert.equal(await evm.read(v11, "epochUniqueBettors", [8n]), 2);
+  assert.equal((await evm.read(v11, "epochs", [8n]))[0], 300n * 10n ** 18n);
   const end8 = await readEndBlock();
   await mineUntilBlock(end8 + 1n);
   await evm.sendRevert(actors.alice, v11, "reinvestBetsBitmapForEpoch", [9n, 1 << 2, 20n * 10n ** 18n, [8n]], "RevealBlockNotReached()"); // block end8+1
@@ -666,7 +667,7 @@ async function runV11Tests() {
   await evm.sendRevert(actors.owner, v11, "applyEpochDuration", [], "TimelockNotReached()");
   await evm.sendOk(actors.owner, v11, "queueEpochBlocks", [15n]);
   await evm.sendRevert(actors.owner, v11, "applyEpochBlocks", [], "TimelockNotReached()");
-  const treasuryDelay = await evm.read(v11, "TREASURY_TIMELOCK");
+  const treasuryDelay = 24n * 3600n;
   await evm.mineBlock(treasuryDelay + 1n);
   await evm.sendOk(actors.owner, v11, "applyTreasuryRecipient", []);
   assert.equal((await evm.read(v11, "treasuryRecipient")).toLowerCase(), actors.carol.hex.toLowerCase());
@@ -675,7 +676,7 @@ async function runV11Tests() {
   await evm.sendOk(actors.owner, v11, "applyEpochBlocks", []);
   assert.equal(await evm.read(v11, "epochBlocks"), 15n);
 
-  const seasonRecycleDelay = await evm.read(v11, "SEASON_RECYCLE_DELAY");
+  const seasonRecycleDelay = 30n * 24n * 3600n;
   await evm.sendRevert(actors.owner, v11, "recycleExpiredSeasonBudget", [1n], "SeasonRecycleTooEarly()");
   await evm.mineBlock(seasonRecycleDelay + 1n);
   const xpBeforeRecycle = await evm.read(v11, "xpMerklePool");
@@ -846,7 +847,7 @@ async function runV11Tests() {
   await mineV3Past(5n);
   await evm.sendOk(actors.bob, v3, "placeBatchBetsBitmapForEpoch", [epWake, 1 << 4, minBetPerTile]);
   assert.equal(await evm.read(v3, "isSoloStandingPaused"), false, "2nd bettor must clear solo pause");
-  assert.equal(await evm.read(v3, "epochUniqueBettors", [epWake]), 2);
+  assert.equal((await evm.read(v3, "epochs", [epWake]))[0], 4n * minBetPerTile);
   await mineV3Past(2n);
   await evm.sendOk(actors.resolver, v3, "resolveEpoch", [epWake]);
   assert.equal(await evm.read(v3, "currentEpoch"), epWake + 1n);
@@ -978,6 +979,102 @@ async function runV11Tests() {
   assert.equal(soAfterZeroClaim[3], 0, "claimAndWithdraw must clear finished standing order even when payout is 0");
   await evm.sendRevert(actors.carol, v3, "claimAndWithdraw", [], "NothingToClaim()");
 
+  // V11.6 >250-epoch standing order test: 260 consecutive losing rounds followed by a guaranteed win at offset 265!
+  // Proves zero starvation / zero lost claims via claimAll([winEpoch]) and O(N) getClaimableSummary dedup.
+  const epLongStart = await evm.read(v3, "currentEpoch");
+  await evm.sendOk(actors.carol, v3, "placeStandingOrder", [epLongStart, 1 << 0, minBetPerTile, 305]);
+  const predictTile = (rHashHex, epNum, poolWei) => {
+    const seed = BigInt(
+      keccak256(
+        encodeAbiParameters(
+          [{ type: "bytes32" }, { type: "uint256" }, { type: "uint256" }, { type: "address" }],
+          [rHashHex, epNum, poolWei, v3.address.toString()],
+        ),
+      ),
+    );
+    return Number((seed % 25n) + 1n);
+  };
+  const mineControlledEntropyBlock = async (epNum, poolWei, predicate) => {
+    const end = await readV3End();
+    await mineUntilBlock(end + 1n);
+    for (let tries = 0; tries < 500; tries += 1) {
+      const candidate = evm.makeBlock(evm.blockNumber);
+      const tile = predictTile(bytesToHex(candidate.hash()), epNum, poolWei);
+      if (predicate(tile)) {
+        await evm.mineBlock(0n);
+        await evm.mineBlock(2n);
+        return tile;
+      }
+      evm.timestamp += 1n;
+    }
+    throw new Error(`Could not find deterministic entropy block for epoch ${epNum}`);
+  };
+
+  let winEpoch265 = 0n;
+  const losingWindow = [];
+  for (let r = 0; r < 275; r += 1) {
+    const e = await evm.read(v3, "currentEpoch");
+    await evm.sendOk(actors.bob, v3, "placeBatchBetsBitmapForEpoch", [e, 1 << 24, minBetPerTile]);
+    const poolWei = 2n * minBetPerTile;
+    if (r < 260) {
+      // Corner tile #1 has winning tile 1 and adjacent tiles 2, 6 -> force 0 payout across 260 consecutive rounds!
+      await mineControlledEntropyBlock(e, poolWei, (tile) => tile !== 1 && tile !== 2 && tile !== 6);
+      losingWindow.push(e);
+    } else if (r === 265) {
+      await mineControlledEntropyBlock(e, poolWei, (tile) => tile === 1);
+      winEpoch265 = e;
+    } else {
+      await mineControlledEntropyBlock(e, poolWei, (tile) => tile !== 1 && tile !== 2 && tile !== 6);
+    }
+    await evm.sendOk(actors.resolver, v3, "resolveEpoch", [e]);
+  }
+  assert.ok(winEpoch265 > epLongStart + 260n, "winEpoch265 must be past MAX_AUTO_SETTLE_EPOCHS=250");
+  assert.deepEqual(
+    await evm.read(v3, "getClaimableSummary", [actors.carol.hex, losingWindow]),
+    [0n, 0n],
+    "first 260 standing-order rounds must have 0 claimable payout",
+  );
+  const expectedWin265 = await evm.read(v3, "getClaimableSummary", [actors.carol.hex, [winEpoch265]]);
+  assert.ok(expectedWin265[0] > 0n, "epoch at offset 265 must have a positive win payout");
+  // O(N) bitset deduplication: duplicate/unsorted epochs must not double-count
+  assert.deepEqual(
+    await evm.read(v3, "getClaimableSummary", [actors.carol.hex, [winEpoch265, epLongStart, winEpoch265, winEpoch265]]),
+    expectedWin265,
+    "getClaimableSummary must deduplicate duplicate standing-order epochs in O(N)",
+  );
+  // Bounded getTotalClaimable must report full 275 unsettled epochs while capping scan to first 250 (0 payout)
+  const boundedPreview = await evm.read(v3, "getTotalClaimable", [actors.carol.hex]);
+  assert.equal(boundedPreview[5], 275, "getTotalClaimable must report full unsettledStandingEpochs count");
+  assert.equal(boundedPreview[3], 0n, "bounded getTotalClaimable scans first 250 losing epochs without OOG");
+
+  // Single-tx claimAll([winEpoch265]) must NOT revert NothingToClaim() and MUST pay epoch 265!
+  const carolBalBeforeLongClaim = await evm.read(token, "balanceOf", [actors.carol.hex]);
+  const longClaimRes = await evm.sendOk(actors.carol, v3, "claimAll", [[winEpoch265]]);
+  gasBench.claimAllPast250EpochsGas = longClaimRes.totalGasSpent.toString();
+  const carolBalAfterLongClaim = await evm.read(token, "balanceOf", [actors.carol.hex]);
+  assert.equal(
+    carolBalAfterLongClaim - carolBalBeforeLongClaim,
+    expectedWin265[0] + expectedWin265[1],
+    "claimAll([winEpoch265]) past 260 losing epochs must pay exact winning reward in 1 tx",
+  );
+  assert.equal(await evm.read(v3, "rewardClaimed", [winEpoch265, actors.carol.hex]), true, "winEpoch265 must be marked claimed");
+  assert.equal(
+    (await evm.read(v3, "getTotalClaimable", [actors.carol.hex]))[5],
+    9,
+    "remaining 9 settled-past epochs (266..274) must stay intact and unsettled",
+  );
+  // Claiming remaining all-loss standing chunk via claimAll must advance settledThroughEpoch cleanly without reverting
+  await evm.sendOk(actors.carol, v3, "claimAll", [[winEpoch265 + 9n]]);
+  assert.equal((await evm.read(v3, "getTotalClaimable", [actors.carol.hex]))[5], 0);
+  // Cancel remaining future rounds (275..304) while solo-paused -> refunds current + future epochs and clears standing order
+  await evm.sendOk(actors.carol, v3, "cancelStandingOrder", [true]);
+  const soAfterLongCancel = await evm.read(v3, "getStandingOrder", [actors.carol.hex]);
+  assert.equal(soAfterLongCancel[3], 0, "solo cancel after settling through cur-1 must clear standing order cleanly");
+  await evm.sendRevert(actors.carol, v3, "settleStandingOrder", [10], "NothingToClaim()");
+  // Advance past the now-empty epoch so subsequent tests start fresh
+  await mineV3Past(2n);
+  await evm.sendOk(actors.resolver, v3, "resolveEpoch", [await evm.read(v3, "currentEpoch")]);
+
   // Compact packed calldata entrypoints (betPacked / standingOrderPacked) + front-run-safe depositWithPermit
   const epPacked = await evm.read(v3, "currentEpoch");
   const packedBetWord = epPacked | (BigInt(1 << 4) << 64n) | (minBetPerTile << 96n);
@@ -1038,12 +1135,20 @@ async function runV11Tests() {
     v11AbiTs.includes(`LINEA_ORE_V11_ABI_SHA256 = "${compiledAbiSha}"`),
     "lineaOreV11Abi.ts must stay synchronized with LineaOreV11.compilation.json",
   );
+  // Verify RESOLVE_ABI includes custom errors + isSoloStandingPaused so keeper/bootstrap decode reverts cleanly
+  assert.ok(
+    v11AbiTs.includes("export const RESOLVE_ABI =") &&
+      v11AbiTs.slice(v11AbiTs.indexOf("export const RESOLVE_ABI =")).includes('"name": "isSoloStandingPaused"') &&
+      v11AbiTs.slice(v11AbiTs.indexOf("export const RESOLVE_ABI =")).includes('"name": "RevealWindowExpired"') &&
+      v11AbiTs.slice(v11AbiTs.indexOf("export const RESOLVE_ABI =")).includes('"name": "SoloStandingEpochCannotResolve"'),
+    "RESOLVE_ABI must include isSoloStandingPaused and custom errors",
+  );
 
   console.log(
     JSON.stringify({
       status: "passed",
       contract: "LineaOreV11",
-      version: "V11.5-constant-odds-gas-optimized",
+      version: "V11.6-eip170-headroom-unbounded-standing-claims",
       runtimeBytes: compiled.game.runtimeBytes,
       eip170Limit: EIP_170_LIMIT,
       adjacentExampleFrom13: getAdjacentTile(13),

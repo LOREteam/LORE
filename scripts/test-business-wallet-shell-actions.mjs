@@ -558,7 +558,8 @@ export async function runWalletShellAndMiningActionTests() {
   assert.equal(mobileTabButtons.length, 6, "mobile navigation must render every public tab");
   assert.ok(mobileTabButtons.every((button) => /\btype="button"/.test(button)), "mobile navigation actions must not submit surrounding forms");
   assert.equal(mobileTabButtons.filter((button) => /aria-current="page"/.test(button)).length, 1, "only the active mobile tab must expose current-page semantics");
-  assert.match(mobileTabButtons[0], /aria-label="Hub"[\s\S]*aria-current="page"[\s\S]*aria-pressed="true"/, "the active mobile tab must expose its accessible label and selection state");
+  assert.match(mobileTabButtons[0], /aria-label="Hub"[\s\S]*aria-current="page"/, "the active mobile tab must expose its accessible label and current-page state");
+  assert.ok(mobileTabButtons.every((button) => !/aria-pressed=/.test(button)), "mobile navigation buttons must not mix aria-pressed toggle semantics with aria-current");
   const maintenanceOverlayMarkup = renderToStaticMarkup(React.createElement(MaintenanceOverlay));
   assert.match(
     maintenanceOverlayMarkup,

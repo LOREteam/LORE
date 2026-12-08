@@ -90,7 +90,7 @@ export function runSecurityFollowupCheck({
       /async function readBootstrapReceipt[\s\S]*waitForTransactionReceipt[\s\S]*if \(isReceiptPendingError\(message\)\) return null[\s\S]*function readAgreedBootstrapReceipt[\s\S]*"bootstrap_receipt"[\s\S]*function pendingResolveResponse[\s\S]*action: "pending"[\s\S]*reason: "resolve_receipt_timeout"/.test(bootstrapRoute)),
     check("keeper-bot-receipts", "keeper requires independent agreement and locks one signed resolve until confirmation", () =>
       /type PendingResolve = \{[\s\S]*signer: `0x\$\{string\}`;[\s\S]*hash: `0x\$\{string\}`;[\s\S]*nonce: number;[\s\S]*serializedTransaction: Hex;[\s\S]*retryAt\?: number;[\s\S]*\}/.test(keeperBot) &&
-      /selectKeeperAgreementRpcUrls\(rpcUrls\)/.test(keeperBot) &&
+      /selectKeeperAgreementRpcUrls\((?:readRpcUrls|rpcUrls)\)/.test(keeperBot) &&
       /readAgreedKeeperEligibility\([\s\S]*agreementClients/.test(keeperBot) &&
       /readAgreedKeeperNonce\([\s\S]*agreementClients/.test(keeperBot) &&
       /keeper_pending_nonce_unbound latest=\$\{latestNonce\.toString\(\)\} pending=\$\{pendingNonce\.toString\(\)\}/.test(keeperBot) &&

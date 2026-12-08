@@ -13,17 +13,42 @@ const MAX_SAFE_INTEGER_BIGINT = BigInt(Number.MAX_SAFE_INTEGER);
 const CANONICAL_AUDIT_COUNTERS = ["info", "low", "moderate", "high", "critical", "total"];
 const CANONICAL_AUDIT_SEVERITIES = new Set(CANONICAL_AUDIT_COUNTERS.filter((name) => name !== "total"));
 const SEVERITY_RANK = new Map([["critical", 4], ["high", 3], ["moderate", 2], ["low", 1], ["info", 0]]);
-const KNOWN_DEV_TOOLCHAIN_HIGH_NAMES = new Set([
-  "@eslint/config-array",
-  "@eslint/eslintrc",
-  "brace-expansion",
-  "eslint",
-  "eslint-config-next",
-  "eslint-plugin-import",
-  "eslint-plugin-jsx-a11y",
-  "eslint-plugin-react",
-  "minimatch",
-]);
+// Strict GHSA-ID allowlist for reviewed dev-only toolchain advisories (never blanket package names).
+// Currently empty because `proof:deps:all` has 0 high and 0 critical advisories.
+export const KNOWN_DEV_TOOLCHAIN_HIGH_ADVISORY_IDS = new Set([]);
+const GHSA_ID_RE = /\bGHSA-[a-z0-9]{4}-[a-z0-9]{4}-[a-z0-9]{4}\b/gi;
+
+function extractVulnerabilityGhsaIds(item, vulnerabilityByName = new Map(), visited = new Set()) {
+  if (!isPlainObject(item) || typeof item.name !== "string" || visited.has(item.name)) {
+    return [];
+  }
+  visited.add(item.name);
+  const ids = new Set();
+  const viaEntries = Array.isArray(item.via) ? item.via : [];
+  for (const via of viaEntries) {
+    if (typeof via === "string") {
+      const matches = via.match(GHSA_ID_RE);
+      if (matches) {
+        for (const id of matches) ids.add(id.toUpperCase());
+      }
+      const transitive = vulnerabilityByName.get(via);
+      if (transitive) {
+        for (const id of extractVulnerabilityGhsaIds(transitive, vulnerabilityByName, visited)) {
+          ids.add(id);
+        }
+      }
+    } else if (isPlainObject(via)) {
+      for (const field of [via.url, via.id, via.ghsaId, via.title]) {
+        if (typeof field !== "string") continue;
+        const matches = field.match(GHSA_ID_RE);
+        if (matches) {
+          for (const id of matches) ids.add(id.toUpperCase());
+        }
+      }
+    }
+  }
+  return [...ids];
+}
 
 export function describeDependencyAuditError(error) {
   const text = redactProofText(error instanceof Error ? error.message : String(error))
@@ -58,7 +83,13 @@ function printTable(log, headers, rows) {
   for (const row of rows) log(`| ${row.join(" | ")} |`);
 }
 
-export function analyzeDependencyAuditReport(audit, { allowKnownDevToolchainHigh = false } = {}) {
+export function analyzeDependencyAuditReport(
+  audit,
+  {
+    allowKnownDevToolchainHigh = false,
+    knownDevToolchainHighAdvisoryIds = KNOWN_DEV_TOOLCHAIN_HIGH_ADVISORY_IDS,
+  } = {},
+) {
   if (!isPlainObject(audit)) return { status: "malformed", detail: "top-level-object" };
   if (Object.hasOwn(audit, "error")) return { status: "malformed", detail: "top-level-error" };
   if (audit.auditReportVersion !== 2) return { status: "malformed", detail: "audit-report-version" };
@@ -126,12 +157,19 @@ export function analyzeDependencyAuditReport(audit, { allowKnownDevToolchainHigh
     countIssues.add("metadata-vulnerability-total-mismatch");
   }
 
-  const isKnownDevToolchainHigh = (item) => (
-    isPlainObject(item)
-    && allowKnownDevToolchainHigh
-    && item.severity === "high"
-    && KNOWN_DEV_TOOLCHAIN_HIGH_NAMES.has(item.name)
+  const vulnerabilityByName = new Map(
+    vulnerabilityEntries.filter(([, item]) => isPlainObject(item)).map(([name, item]) => [name, item]),
   );
+  const allowedAdvisorySet = new Set(
+    [...knownDevToolchainHighAdvisoryIds].map((id) => String(id).toUpperCase()),
+  );
+  const isKnownDevToolchainHigh = (item) => {
+    if (!isPlainObject(item) || !allowKnownDevToolchainHigh || item.severity !== "high" || allowedAdvisorySet.size === 0) {
+      return false;
+    }
+    const ghsaIds = extractVulnerabilityGhsaIds(item, vulnerabilityByName);
+    return ghsaIds.length > 0 && ghsaIds.every((id) => allowedAdvisorySet.has(id));
+  };
   const allowedKnownDevToolchainHigh = vulnerabilities
     .filter(isKnownDevToolchainHigh)
     .map((item) => item.name)
@@ -185,6 +223,7 @@ export async function runDependencyAuditCli({
   log = console.log,
   errorLog = console.error,
   now = () => new Date(),
+  knownDevToolchainHighAdvisoryIds = KNOWN_DEV_TOOLCHAIN_HIGH_ADVISORY_IDS,
 } = {}) {
   const includeDev = argv.includes("--include-dev");
   const summaryOnly = argv.includes("--summary-only");
@@ -233,7 +272,10 @@ export async function runDependencyAuditCli({
     return { exitCode: 1, issue: "audit-json" };
   }
 
-  const analysis = analyzeDependencyAuditReport(audit, { allowKnownDevToolchainHigh });
+  const analysis = analyzeDependencyAuditReport(audit, {
+    allowKnownDevToolchainHigh,
+    knownDevToolchainHighAdvisoryIds,
+  });
   if (analysis.status === "malformed") {
     if (summaryOnly) {
       log(JSON.stringify({ status: "fail", scope, issue: "audit-report", detail: analysis.detail }));

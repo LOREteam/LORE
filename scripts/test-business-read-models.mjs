@@ -1403,10 +1403,10 @@ export async function runReadModelTests() {
     /initialCacheRef\.current = loadLeaderboardsCache\(\)[\s\S]*setError\(getLeaderboardsLoadError\(\)\)[\s\S]*const initialDelay = getLeaderboardsRefreshDelay\(savedAt\)/,
     "leaderboards hook must bind the executable cache, safe-error, and strict refresh policies",
   );
-  const pageAncillarySource = readFileSync("app/hooks/usePageAncillaryData.ts", "utf8");
+  const leaderboardsContainerSource = readFileSync("app/components/LeaderboardsContainer.tsx", "utf8");
   assert.match(
-    pageAncillarySource,
+    leaderboardsContainerSource,
     /useLeaderboards\(shouldEnableLeaderboards\(activeTab, isPageVisible\)\)/,
-    "page ancillary hook must bind the executable visible-leaderboard activation policy",
+    "leaderboards container must bind the executable visible-leaderboard activation policy",
   );
 }

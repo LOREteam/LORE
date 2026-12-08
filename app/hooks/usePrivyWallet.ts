@@ -11,16 +11,18 @@ import {
 } from "@privy-io/react-auth";
 import { useSetActiveWallet } from "@privy-io/wagmi";
 import { useAccount, usePublicClient } from "wagmi";
-import { createPublicClient, http, toHex, getAddress } from "viem";
+import { createPublicClient, decodeFunctionData, http, toHex, getAddress } from "viem";
 import { getPreferredLineaRpcs, getStableLineaReadRpcs } from "../../config/publicConfig";
-import { APP_CHAIN, APP_CHAIN_ID, APP_CHAIN_NAME, APP_NETWORK } from "../lib/constants";
+import { APP_CHAIN, APP_CHAIN_ID, APP_CHAIN_NAME, APP_NETWORK, CONTRACT_ADDRESS, GAME_ABI } from "../lib/constants";
 import {
   assertKeeperFeeBudget,
   assertNormalFeeBudget,
+  assertUserExitFeeBudget,
   getFallbackFeeOverrides,
   getKeeperFeeOverrides,
   getLineaFeeOverrides,
   hasCompleteFeeOverrides,
+  isUserExitContractFunction,
   mergeFeeOverrides,
   type FeeOverrides,
 } from "../lib/lineaFees";
@@ -149,11 +151,23 @@ async function addAndSwitchAppChainViaEip3085(
   );
 }
 
+function isSilentUserExitTx(tx: { to: `0x${string}`; data?: `0x${string}`; feeMode?: "normal" | "keeper" | "exit" }): boolean {
+  if (tx.feeMode === "exit") return true;
+  if (tx.feeMode === "keeper" || !tx.data || tx.to.toLowerCase() !== CONTRACT_ADDRESS.toLowerCase()) return false;
+  try {
+    const decoded = decodeFunctionData({ abi: GAME_ABI, data: tx.data });
+    return isUserExitContractFunction(decoded.functionName);
+  } catch {
+    return false;
+  }
+}
+
 /** Resolve fee overrides for embedded-wallet sends. */
 function resolveFeeOverrides(
   publicClient: { estimateFeesPerGas: () => Promise<{ maxFeePerGas?: bigint; maxPriorityFeePerGas?: bigint; gasPrice?: bigint }> } | null | undefined,
   feeMode: "normal" | "keeper",
   chainId: number,
+  preserveQuotedPriority = false,
 ): Promise<FeeOverrides | undefined> {
   if (!publicClient) return Promise.resolve(undefined);
   return publicClient
@@ -161,7 +175,7 @@ function resolveFeeOverrides(
     .then((fees) =>
       feeMode === "keeper"
         ? getKeeperFeeOverrides(fees, chainId)
-        : getLineaFeeOverrides(fees, chainId),
+        : getLineaFeeOverrides(fees, chainId, undefined, undefined, preserveQuotedPriority ? { preserveQuotedPriority: true } : undefined),
     )
     .catch(() => getFallbackFeeOverrides(chainId, feeMode));
 }
@@ -299,7 +313,7 @@ export function usePrivyWallet() {
     async (
       tx: TransferAwareTransaction & {
         nonce?: number;
-        feeMode?: "normal" | "keeper";
+        feeMode?: "normal" | "keeper" | "exit";
       },
       gasOverrides?: FeeOverrides,
     ) => {
@@ -317,6 +331,8 @@ export function usePrivyWallet() {
         }
       }
       const feeMode = tx.feeMode ?? "normal";
+      const isUserExitTx = isSilentUserExitTx(tx);
+      const feeLookupMode: "normal" | "keeper" = feeMode === "keeper" ? "keeper" : "normal";
       const effectiveGas = tx.gas ?? (
         feeMode === "normal" && tx.data === undefined ? NORMAL_VALUE_TRANSFER_GAS_LIMIT : undefined
       );
@@ -331,9 +347,11 @@ export function usePrivyWallet() {
       // Resolve fee overrides once, apply to the request.
       const resolvedFees = hasCompleteFeeOverrides(gasOverrides)
         ? undefined
-        : ((await resolveFeeOverrides(publicClient, feeMode, APP_CHAIN_ID)) ?? getFallbackFeeOverrides(APP_CHAIN_ID, feeMode));
+        : ((await resolveFeeOverrides(publicClient, feeLookupMode, APP_CHAIN_ID, isUserExitTx)) ?? getFallbackFeeOverrides(APP_CHAIN_ID, feeLookupMode));
       const effectiveFees = mergeFeeOverrides(resolvedFees, gasOverrides);
-      if (feeMode === "normal") {
+      if (isUserExitTx) {
+        assertUserExitFeeBudget(effectiveFees, effectiveGas, APP_CHAIN_ID);
+      } else if (feeMode === "normal") {
         assertNormalFeeBudget(effectiveFees, effectiveGas, APP_CHAIN_ID);
       } else {
         assertKeeperFeeBudget(effectiveFees, effectiveGas ?? 0n, APP_CHAIN_ID, "keeper");
@@ -569,6 +587,15 @@ export function usePrivyWallet() {
     [externalWallet],
   );
 
+  const getExternalWalletProvider = useCallback(async (): Promise<ExternalWalletEip1193Provider | null> => {
+    if (!externalWallet) return null;
+    try {
+      return (await externalWallet.getEthereumProvider()) as ExternalWalletEip1193Provider;
+    } catch {
+      return null;
+    }
+  }, [externalWallet]);
+
   return useMemo(
     () => ({
       authenticated,
@@ -581,6 +608,7 @@ export function usePrivyWallet() {
       exportEmbeddedWallet,
       createEmbeddedWallet,
       switchExternalWalletChain,
+      getExternalWalletProvider,
       sendTransactionSilent,
       sendTransactionFromExternal,
     }),
@@ -595,6 +623,7 @@ export function usePrivyWallet() {
       exportEmbeddedWallet,
       createEmbeddedWallet,
       switchExternalWalletChain,
+      getExternalWalletProvider,
       sendTransactionSilent,
       sendTransactionFromExternal,
     ],

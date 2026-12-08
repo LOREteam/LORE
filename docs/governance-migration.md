@@ -11,22 +11,20 @@ Move LORE from a single-key `Ownable` setup to an ownership model that is accept
 ## Current Contract Profile
 
 The reviewed deployment candidate is
-[contracts/LineaOreV10.sol](../contracts/LineaOreV10.sol). The currently active
-address remains environment-defined until the V10 cutover is verified.
+[contracts/LineaOreV11.sol](../contracts/LineaOreV11.sol). The active Linea Sepolia
+address is pinned in `config/lineaV11SepoliaDeploymentManifest.json`, and Mainnet
+pre-deploy parameters are tracked in `config/lineaV11MainnetDeploymentManifest.json`.
 
 Key governance properties:
 
 - `Ownable` -> `Ownable2Step`
-- separate `feeRecipient` treasury address
-- timelocked treasury change:
-  - `scheduleFeeRecipientChange(address)`
-  - `cancelFeeRecipientChange()`
+- separate `treasuryRecipient` treasury address
+- timelocked treasury and epoch timing changes (`queueTreasuryRecipient` / `applyTreasuryRecipient`, epoch timing timelocks)
 - ownership renounce disabled
-- protocol fees now go to `feeRecipient`, not `owner()`
-- equal-size multi-bets use `placeBatchBetsSameAmount(...)`
-- compact equal-size multi-bets use `placeBatchBetsBitmap(uint32 tileMask, uint256 amount)`
-- Safety Pool accounting reuses per-user epoch volume and excludes any player with winning-tile volume from that epoch's consolation payout
-- empty rollover-only epochs no longer leak fees into jackpot / protocol / burn buckets
+- protocol fees accrue to `treasuryRecipient`, not `owner()`
+- epoch-bound bitmap & packed bets (`betPacked` / `standingOrderPacked`) plus EIP-2612 `depositWithPermit`
+- Near-Miss consolation pool accounting excludes any player with winning-tile volume from that epoch's consolation payout
+- empty rollover-only epochs do not leak fees into jackpot / treasury buckets
 
 This matters because a `TimelockController` can safely be the owner without trapping protocol fees.
 
@@ -62,15 +60,16 @@ For LORE, immutability is less important than removing single-key risk.
 
 ## Deployment checklist
 
-1. Deploy the exact manifest-matched `LineaOreV10` candidate with:
-   - `tokenAddress`
+1. Deploy the exact manifest-matched `LineaOreV11` candidate via `scripts/deploy-v11-mainnet.ts` with:
+   - `lineaTokenAddress`
    - `initialOwner`
-   - `initialFeeRecipient`
-2. Verify the contract source.
+   - `treasuryRecipient`
+   - `epochDurationSeconds` / `epochBlocks`
+2. Verify the contract source and manifest (`npm run proof:contract-deployed:v11:mainnet-manifest:summary`).
 3. If using the preferred model:
    - deploy `TimelockController`
    - set the Safe as proposer/executor/admin as planned
-   - transfer ownership of `LineaOreV10` to the timelock
+   - transfer ownership of `LineaOreV11` to the timelock
    - call `acceptOwnership` from the timelock flow
 4. Update frontend constants:
    - `LINEA_NETWORK` / `NEXT_PUBLIC_LINEA_NETWORK`

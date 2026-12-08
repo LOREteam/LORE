@@ -27,6 +27,7 @@ import {
 } from "../lib/hubFeeEstimate";
 import { HubGameBoard } from "./HubGameBoard";
 import { HubSidePanel } from "./HubSidePanel";
+import { PanelErrorBoundary } from "./PanelErrorBoundary";
 
 interface TileViewRow {
   tileId: number;
@@ -546,6 +547,7 @@ export const HubContent = React.memo(function HubContent({
           </div>
         )}
         <div className="relative z-10 grid grid-cols-1 gap-2.5 min-[900px]:grid-cols-12 lg:min-h-0 lg:flex-1">
+          <PanelErrorBoundary panelName="Mining Grid" fallbackClassName="min-[900px]:col-span-8">
           <HubGameBoard
             gridDisplayEpoch={effectiveGridDisplayEpoch}
             coldBootDefaults={effectiveColdBootDefaults}
@@ -599,7 +601,9 @@ export const HubContent = React.memo(function HubContent({
             demoMode={isDemoActive}
             onToggleDemo={handleToggleDemoMode}
           />
+          </PanelErrorBoundary>
 
+          <PanelErrorBoundary panelName="Betting Console" fallbackClassName="min-[900px]:col-span-4">
           <HubSidePanel
             chatOpen={chatOpen}
             coldBootDefaults={effectiveColdBootDefaults}
@@ -644,6 +648,7 @@ export const HubContent = React.memo(function HubContent({
             tokenBalanceWei={isDemoActive ? null : tokenBalanceWei}
             demoControls={demoControls}
           />
+          </PanelErrorBoundary>
         </div>
       </section>
     </>

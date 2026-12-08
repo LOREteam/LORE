@@ -25,11 +25,24 @@ import {
   getPreferredLineaRpcs,
   getStableLineaReadRpcs,
 } from "../config/publicConfig";
-import { parseV11MainnetDeploymentManifest } from "./verify-v11-mainnet-deployment-manifest.mjs";
+import {
+  parseV11MainnetDeploymentManifest,
+  verifyV11MainnetDeploymentManifest,
+} from "./verify-v11-mainnet-deployment-manifest.mjs";
 
 const CONFIRM_FLAG = "--confirm";
 const ALLOW_EOA_OWNER_FLAG = "--allow-eoa-owner";
+const ALLOW_EOA_TREASURY_FLAG = "--allow-eoa-treasury";
 const CHECK_RPC_FLAG = "--check-rpc";
+const ERC20_DECIMALS_ABI = [
+  {
+    type: "function",
+    name: "decimals",
+    stateMutability: "view",
+    inputs: [],
+    outputs: [{ type: "uint8" }],
+  },
+] as const;
 const MAINNET_CHAIN_ID = 59144;
 const MIN_EPOCH_DURATION_SECONDS = 30;
 const MAX_EPOCH_DURATION_SECONDS = 300;
@@ -135,7 +148,7 @@ function readCompilerImport(repoRoot: string, importName: string) {
   return { error: `Import not found: ${importName}` };
 }
 
-function compileLineaOreV11(repoRoot: string) {
+function compileLineaOreV11(repoRoot: string, options: { verifyGitArtifact: boolean }) {
   const compilerConfig = JSON.parse(
     fs.readFileSync(path.resolve(repoRoot, COMPILER_CONFIG_PATH), "utf8"),
   ) as {
@@ -151,6 +164,11 @@ function compileLineaOreV11(repoRoot: string) {
     normalizedExecutableRuntimeSha256: string;
     runtimeImmutableReferences?: Array<{ start: number; length: number }>;
   };
+  verifyV11MainnetDeploymentManifest({
+    projectRoot: repoRoot,
+    verifyGitArtifact: options.verifyGitArtifact,
+    requireDeployed: false,
+  });
   const mainnetManifestRaw = fs.readFileSync(path.resolve(repoRoot, MAINNET_MANIFEST_PATH), "utf8");
   const mainnetManifest = parseV11MainnetDeploymentManifest(mainnetManifestRaw);
 
@@ -226,13 +244,16 @@ function compileLineaOreV11(repoRoot: string) {
 }
 
 function stripSolidityMetadata(bytecodeHex: string): string {
-  if (bytecodeHex.length < 4) return bytecodeHex;
-  const encodedLength = bytecodeHex.slice(-4);
-  if (!/^[0-9a-f]{4}$/i.test(encodedLength)) return bytecodeHex;
+  const clean = bytecodeHex.toLowerCase();
+  if (clean.length < 4) return clean;
+  const encodedLength = clean.slice(-4);
+  if (!/^[0-9a-f]{4}$/i.test(encodedLength)) return clean;
   const metadataBytes = Number.parseInt(encodedLength, 16);
   const metadataHexLength = (metadataBytes + 2) * 2;
-  if (metadataBytes === 0 || metadataHexLength > bytecodeHex.length) return bytecodeHex;
-  return bytecodeHex.slice(0, -metadataHexLength);
+  if (metadataBytes === 0 || metadataHexLength > clean.length) return clean;
+  const metadataSlice = clean.slice(clean.length - metadataHexLength, clean.length - 4);
+  if (!/^a[1-9a-f](?:64|65|69)/.test(metadataSlice)) return clean;
+  return clean.slice(0, -metadataHexLength);
 }
 
 function computeNormalizedExecutableRuntimeSha256(
@@ -263,6 +284,7 @@ async function main() {
   const confirmFlag = process.argv.includes(CONFIRM_FLAG);
   const executeConfirmed = confirmFlag && process.env.LORE_MAINNET_DEPLOY_EXECUTE === "1";
   const allowEoaOwner = process.argv.includes(ALLOW_EOA_OWNER_FLAG);
+  const allowEoaTreasury = process.argv.includes(ALLOW_EOA_TREASURY_FLAG);
   const checkRpc = process.argv.includes(CHECK_RPC_FLAG) || executeConfirmed;
 
   if (confirmFlag && !executeConfirmed) {
@@ -281,7 +303,7 @@ async function main() {
     throw new Error(`Refusing Mainnet deploy: configured network is ${network} (${chain.id}), expected mainnet (${MAINNET_CHAIN_ID}). Set LINEA_NETWORK=mainnet and NEXT_PUBLIC_LINEA_NETWORK=mainnet.`);
   }
 
-  const compiled = compileLineaOreV11(repoRoot);
+  const compiled = compileLineaOreV11(repoRoot, { verifyGitArtifact: executeConfirmed });
   if (executeConfirmed && compiled.mainnetManifest.deploymentStatus === "deployed") {
     throw new Error(
       `Refusing duplicate Mainnet deploy: ${MAINNET_MANIFEST_PATH} already lists deployed contract ${compiled.mainnetManifest.contractAddress}.`,
@@ -321,17 +343,25 @@ async function main() {
       getStableLineaReadRpcs(rpcInput, network).map((url) => http(url, { timeout: 25_000, retryCount: 2 })),
     );
     const publicClient = createPublicClient({ chain, transport: readTransport });
-    const [rpcChainId, tokenCode, ownerCode, treasuryCode] = await Promise.all([
+    const [rpcChainId, tokenCode, ownerCode, treasuryCode, tokenDecimals] = await Promise.all([
       publicClient.getChainId(),
       publicClient.getCode({ address: lineaToken }),
       publicClient.getCode({ address: initialOwner }),
       publicClient.getCode({ address: treasuryRecipient }),
+      publicClient.readContract({
+        address: lineaToken,
+        abi: ERC20_DECIMALS_ABI,
+        functionName: "decimals",
+      }),
     ]);
     if (rpcChainId !== MAINNET_CHAIN_ID) {
       throw new Error(`RPC chain ID mismatch: expected ${MAINNET_CHAIN_ID}, got ${rpcChainId}.`);
     }
     if (!tokenCode || tokenCode === "0x") {
       throw new Error(`LINEA token ${lineaToken} has no deployed contract bytecode on Linea Mainnet.`);
+    }
+    if (Number(tokenDecimals) !== 18) {
+      throw new Error(`LINEA token ${lineaToken} decimals mismatch: expected 18, got ${String(tokenDecimals)}.`);
     }
     const ownerHasContractCode = Boolean(ownerCode && ownerCode !== "0x");
     if (!ownerHasContractCode && !allowEoaOwner) {
@@ -340,17 +370,19 @@ async function main() {
       );
     }
     const treasuryHasContractCode = Boolean(treasuryCode && treasuryCode !== "0x");
-    if (!treasuryHasContractCode && !allowEoaOwner) {
+    if (!treasuryHasContractCode && !allowEoaTreasury) {
       throw new Error(
-        `treasuryRecipient ${treasuryRecipient} has no deployed contract code (expected Safe multisig). Pass --allow-eoa-owner only if deliberately deploying with an EOA treasury recipient.`,
+        `treasuryRecipient ${treasuryRecipient} has no deployed contract code (expected Safe multisig). Pass --allow-eoa-treasury only if deliberately deploying with an EOA treasury recipient.`,
       );
     }
     rpcChecks = {
       rpcChainId,
       tokenHasCode: true,
+      tokenDecimals: Number(tokenDecimals),
       ownerHasContractCode,
       treasuryHasContractCode,
       allowEoaOwner,
+      allowEoaTreasury,
     };
   }
 
@@ -448,15 +480,16 @@ async function main() {
   }
 
   const deployedAddress = getAddress(receipt.contractAddress);
+  const deployBlockNumber = receipt.blockNumber;
   const [onChainOwner, onChainTreasury, onChainToken, onChainEpochDuration, onChainEpochBlocks, onChainEpoch, deployedCode] =
     await Promise.all([
-      publicClient.readContract({ address: deployedAddress, abi: compiled.abi, functionName: "owner" }),
-      publicClient.readContract({ address: deployedAddress, abi: compiled.abi, functionName: "treasuryRecipient" }),
-      publicClient.readContract({ address: deployedAddress, abi: compiled.abi, functionName: "lineaToken" }),
-      publicClient.readContract({ address: deployedAddress, abi: compiled.abi, functionName: "epochDuration" }),
-      publicClient.readContract({ address: deployedAddress, abi: compiled.abi, functionName: "epochBlocks" }),
-      publicClient.readContract({ address: deployedAddress, abi: compiled.abi, functionName: "currentEpoch" }),
-      publicClient.getCode({ address: deployedAddress }),
+      publicClient.readContract({ address: deployedAddress, abi: compiled.abi, functionName: "owner", blockNumber: deployBlockNumber }),
+      publicClient.readContract({ address: deployedAddress, abi: compiled.abi, functionName: "treasuryRecipient", blockNumber: deployBlockNumber }),
+      publicClient.readContract({ address: deployedAddress, abi: compiled.abi, functionName: "lineaToken", blockNumber: deployBlockNumber }),
+      publicClient.readContract({ address: deployedAddress, abi: compiled.abi, functionName: "epochDuration", blockNumber: deployBlockNumber }),
+      publicClient.readContract({ address: deployedAddress, abi: compiled.abi, functionName: "epochBlocks", blockNumber: deployBlockNumber }),
+      publicClient.readContract({ address: deployedAddress, abi: compiled.abi, functionName: "currentEpoch", blockNumber: deployBlockNumber }),
+      publicClient.getCode({ address: deployedAddress, blockNumber: deployBlockNumber }),
     ]);
 
   if (!deployedCode || deployedCode === "0x") {

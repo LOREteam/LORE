@@ -1,6 +1,10 @@
 import { readdirSync, rmSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import {
+  MINING_HOUR_EPOCHS_META_KEY,
+  normalizeMiningHourEpochIds,
+} from "../../app/lib/miningHour";
+import {
   pruneSeasonMerkleHistory,
   SEASON_MERKLE_HISTORY_META_KEY,
   SEASON_MERKLE_META_KEY,
@@ -620,19 +624,24 @@ export function rollbackIndexerToBlock(
     }
     prepareCached(`DELETE FROM ${SCOPED_STANDING_ORDERS_TABLE} WHERE scope = ? AND block_number > ?`)
       .run(CURRENT_STORAGE_SCOPE, blockNumber);
-    prepareCached(`
-      UPDATE ${SCOPED_STANDING_ORDERS_TABLE}
-      SET cancelled_from_epoch = NULL, cancelled_block_number = NULL
-      WHERE scope = ? AND cancelled_block_number > ?
-    `).run(CURRENT_STORAGE_SCOPE, blockNumber);
 
+    const affectedCancelledOrders = prepareCached(`
+      SELECT id
+      FROM ${SCOPED_STANDING_ORDERS_TABLE}
+      WHERE scope = ? AND cancelled_block_number > ?
+    `).all(CURRENT_STORAGE_SCOPE, blockNumber) as Array<Record<string, unknown>>;
     const affectedSettledOrders = prepareCached(`
       SELECT id
       FROM ${SCOPED_STANDING_ORDERS_TABLE}
       WHERE scope = ? AND settled_block_number > ?
     `).all(CURRENT_STORAGE_SCOPE, blockNumber) as Array<Record<string, unknown>>;
-    if (affectedSettledOrders.length > 0) {
-      const affectedIdSet = new Set(
+    if (affectedCancelledOrders.length > 0 || affectedSettledOrders.length > 0) {
+      const affectedCancelIdSet = new Set(
+        affectedCancelledOrders
+          .map((row) => String(row.id ?? ""))
+          .filter((id) => id.length > 0),
+      );
+      const affectedSettleIdSet = new Set(
         affectedSettledOrders
           .map((row) => String(row.id ?? ""))
           .filter((id) => id.length > 0),
@@ -644,15 +653,16 @@ export function rollbackIndexerToBlock(
         ORDER BY block_number DESC, log_index DESC
       `).all(CURRENT_STORAGE_SCOPE) as Array<Record<string, unknown>>;
 
-      const settledEventRows = prepareCached(`
+      const standingEventRows = prepareCached(`
         SELECT block_number, payload_json
         FROM ${SCOPED_INDEXER_EVENTS_TABLE}
         WHERE scope = ? AND category = 'standing_order'
         ORDER BY block_number ASC, id ASC
       `).all(CURRENT_STORAGE_SCOPE) as Array<Record<string, unknown>>;
 
+      const bestCancelByOrderId = new Map<string, { cancelledFromEpoch: number; blockNumber: number }>();
       const bestSettleByOrderId = new Map<string, { toEpoch: number; blockNumber: number }>();
-      for (const row of settledEventRows) {
+      for (const row of standingEventRows) {
         let payload: JsonMap | null = null;
         try {
           const parsed = JSON.parse(String(row.payload_json ?? "{}")) as JsonMap;
@@ -662,46 +672,101 @@ export function rollbackIndexerToBlock(
         } catch {
           payload = null;
         }
-        if (!payload || payload.kind !== "settled") continue;
-        const evUser = normalizeWallet(String(payload.user ?? ""));
-        const toEpoch = parseSafePositiveIntegerString(String(payload.toEpoch ?? ""));
-        const evBlock = parseSafePositiveIntegerString(
-          String(payload.blockNumber ?? row.block_number ?? ""),
-        );
-        if (!evUser || toEpoch === null || evBlock === null || evBlock > blockNumber) continue;
+        if (!payload) continue;
 
-        const target = survivingOrders.find((order) =>
-          normalizeWallet(String(order.user ?? "")) === evUser &&
-          Number(order.start_epoch ?? 0) <= toEpoch &&
-          Number(order.end_epoch ?? 0) >= toEpoch &&
-          Number(order.block_number ?? 0) <= evBlock
-        );
-        const targetId = typeof target?.id === "string" ? target.id : "";
-        if (!targetId || !affectedIdSet.has(targetId)) continue;
+        if (payload.kind === "cancelled" && affectedCancelIdSet.size > 0) {
+          const evUser = normalizeWallet(String(payload.user ?? ""));
+          const cancelledFromEpoch = parseSafePositiveIntegerString(
+            String(payload.cancelledFromEpoch ?? payload.fromEpoch ?? ""),
+          );
+          const evBlock = parseSafePositiveIntegerString(
+            String(payload.blockNumber ?? row.block_number ?? ""),
+          );
+          const evLogIndex = normalizeIndexerLogIndex(payload.logIndex);
+          if (!evUser || cancelledFromEpoch === null || evBlock === null || evBlock > blockNumber) {
+            continue;
+          }
+          const target = survivingOrders.find((order) => {
+            if (normalizeWallet(String(order.user ?? "")) !== evUser) return false;
+            if (Number(order.start_epoch ?? 0) > cancelledFromEpoch) return false;
+            if (Number(order.end_epoch ?? 0) < cancelledFromEpoch) return false;
+            const orderBlock = Number(order.block_number ?? 0);
+            if (orderBlock > evBlock) return false;
+            if (evLogIndex !== null && orderBlock === evBlock && Number(order.log_index ?? 0) > Number(evLogIndex)) {
+              return false;
+            }
+            return true;
+          });
+          const targetId = typeof target?.id === "string" ? target.id : "";
+          if (!targetId || !affectedCancelIdSet.has(targetId)) continue;
 
-        const prev = bestSettleByOrderId.get(targetId);
-        if (
-          !prev ||
-          toEpoch > prev.toEpoch ||
-          (toEpoch === prev.toEpoch && evBlock > prev.blockNumber)
-        ) {
-          bestSettleByOrderId.set(targetId, { toEpoch, blockNumber: evBlock });
+          const prev = bestCancelByOrderId.get(targetId);
+          if (!prev || evBlock >= prev.blockNumber) {
+            bestCancelByOrderId.set(targetId, { cancelledFromEpoch, blockNumber: evBlock });
+          }
+          continue;
+        }
+
+        if (payload.kind === "settled" && affectedSettleIdSet.size > 0) {
+          const evUser = normalizeWallet(String(payload.user ?? ""));
+          const toEpoch = parseSafePositiveIntegerString(String(payload.toEpoch ?? ""));
+          const evBlock = parseSafePositiveIntegerString(
+            String(payload.blockNumber ?? row.block_number ?? ""),
+          );
+          if (!evUser || toEpoch === null || evBlock === null || evBlock > blockNumber) continue;
+
+          const target = survivingOrders.find((order) =>
+            normalizeWallet(String(order.user ?? "")) === evUser &&
+            Number(order.start_epoch ?? 0) <= toEpoch &&
+            Number(order.end_epoch ?? 0) >= toEpoch &&
+            Number(order.block_number ?? 0) <= evBlock
+          );
+          const targetId = typeof target?.id === "string" ? target.id : "";
+          if (!targetId || !affectedSettleIdSet.has(targetId)) continue;
+
+          const prev = bestSettleByOrderId.get(targetId);
+          if (
+            !prev ||
+            toEpoch > prev.toEpoch ||
+            (toEpoch === prev.toEpoch && evBlock > prev.blockNumber)
+          ) {
+            bestSettleByOrderId.set(targetId, { toEpoch, blockNumber: evBlock });
+          }
         }
       }
 
-      const updateAffectedSettleStmt = prepareCached(`
-        UPDATE ${SCOPED_STANDING_ORDERS_TABLE}
-        SET settled_through_epoch = ?, settled_block_number = ?
-        WHERE scope = ? AND id = ?
-      `);
-      for (const id of affectedIdSet) {
-        const best = bestSettleByOrderId.get(id);
-        updateAffectedSettleStmt.run(
-          best ? best.toEpoch : null,
-          best ? best.blockNumber : null,
-          CURRENT_STORAGE_SCOPE,
-          id,
-        );
+      if (affectedCancelIdSet.size > 0) {
+        const updateAffectedCancelStmt = prepareCached(`
+          UPDATE ${SCOPED_STANDING_ORDERS_TABLE}
+          SET cancelled_from_epoch = ?, cancelled_block_number = ?
+          WHERE scope = ? AND id = ?
+        `);
+        for (const id of affectedCancelIdSet) {
+          const best = bestCancelByOrderId.get(id);
+          updateAffectedCancelStmt.run(
+            best ? best.cancelledFromEpoch : null,
+            best ? best.blockNumber : null,
+            CURRENT_STORAGE_SCOPE,
+            id,
+          );
+        }
+      }
+
+      if (affectedSettleIdSet.size > 0) {
+        const updateAffectedSettleStmt = prepareCached(`
+          UPDATE ${SCOPED_STANDING_ORDERS_TABLE}
+          SET settled_through_epoch = ?, settled_block_number = ?
+          WHERE scope = ? AND id = ?
+        `);
+        for (const id of affectedSettleIdSet) {
+          const best = bestSettleByOrderId.get(id);
+          updateAffectedSettleStmt.run(
+            best ? best.toEpoch : null,
+            best ? best.blockNumber : null,
+            CURRENT_STORAGE_SCOPE,
+            id,
+          );
+        }
       }
     }
 
@@ -722,6 +787,11 @@ export function rollbackIndexerToBlock(
             AND b.id GLOB ('[0-9]*_' || o.tx_hash || '_' || o.log_index)
         )
     `).get(CURRENT_STORAGE_SCOPE) as { max_epoch?: unknown } | undefined;
+    const maxStandingOrderEpochRow = prepareCached(`
+      SELECT MAX(start_epoch) AS max_epoch
+      FROM ${SCOPED_STANDING_ORDERS_TABLE}
+      WHERE scope = ?
+    `).get(CURRENT_STORAGE_SCOPE) as { max_epoch?: unknown } | undefined;
     const maxResolvedEpoch =
       typeof maxResolvedEpochRow?.max_epoch === "number" &&
       isSafePositiveInteger(maxResolvedEpochRow.max_epoch)
@@ -732,9 +802,15 @@ export function rollbackIndexerToBlock(
       isSafePositiveInteger(maxManualBetEpochRow.max_epoch)
         ? maxManualBetEpochRow.max_epoch
         : 0;
+    const maxStandingOrderEpoch =
+      typeof maxStandingOrderEpochRow?.max_epoch === "number" &&
+      isSafePositiveInteger(maxStandingOrderEpochRow.max_epoch)
+        ? maxStandingOrderEpochRow.max_epoch
+        : 0;
     const derivedEpochBound = Math.max(
       maxResolvedEpoch > 0 ? maxResolvedEpoch + 1 : 0,
       maxManualBetEpoch,
+      maxStandingOrderEpoch,
     );
     const storedCurrentEpoch = getMetaNumber("currentEpoch");
     if (storedCurrentEpoch !== null) {
@@ -746,6 +822,21 @@ export function rollbackIndexerToBlock(
         setMetaValue("currentEpoch", String(clampedCurrentEpoch));
       }
     }
+
+    const rawMiningHourEpochs = getMetaJson<unknown>(MINING_HOUR_EPOCHS_META_KEY);
+    if (Array.isArray(rawMiningHourEpochs) && rawMiningHourEpochs.length > 0) {
+      const normalizedMiningHour = normalizeMiningHourEpochIds(rawMiningHourEpochs);
+      const retainedMiningHour = normalizedMiningHour.filter((epochId) => {
+        const epochNum = parseSafePositiveIntegerString(epochId);
+        return epochNum !== null && maxResolvedEpoch > 0 && epochNum <= maxResolvedEpoch;
+      });
+      if (retainedMiningHour.length !== normalizedMiningHour.length) {
+        setMetaJson(MINING_HOUR_EPOCHS_META_KEY, retainedMiningHour);
+      }
+    }
+
+    prepareCached("DELETE FROM meta WHERE key = ?")
+      .run(scopeMetaKey("snapshot:live-state:v1"));
 
     syncStandingOrderBetsInTransaction({ deferModelSync: true });
     resetLeaderboardEpochIndexCache();
@@ -883,6 +974,27 @@ export function pruneSeasonData(options: PruneSeasonDataOptions = {}): PruneSeas
       resolvedEpochs: existingBaseline.resolvedEpochs + archivedEpochsDelta,
     });
 
+    const fullPruneMaxEpoch =
+      maxEpoch === undefined
+        ? (() => {
+            const maxEpRow = prepareCached(`
+              SELECT MAX(ep) AS max_ep FROM (
+                SELECT MAX(epoch) AS ep FROM ${SCOPED_EPOCHS_TABLE} WHERE scope = ?
+                UNION ALL
+                SELECT MAX(epoch) AS ep FROM ${SCOPED_BETS_TABLE} WHERE scope = ?
+                UNION ALL
+                SELECT MAX(end_epoch) AS ep FROM ${SCOPED_STANDING_ORDERS_TABLE} WHERE scope = ?
+              )
+            `).get(CURRENT_STORAGE_SCOPE, CURRENT_STORAGE_SCOPE, CURRENT_STORAGE_SCOPE) as { max_ep?: unknown } | undefined;
+            const tableMax =
+              typeof maxEpRow?.max_ep === "number" && isSafePositiveInteger(maxEpRow.max_ep)
+                ? maxEpRow.max_ep
+                : 0;
+            const currentMeta = getMetaNumber("currentEpoch") ?? 0;
+            return Math.max(tableMax, Number.isSafeInteger(currentMeta) && currentMeta > 0 ? currentMeta : 0);
+          })()
+        : null;
+
     const delBets = prepareCached(`DELETE FROM ${SCOPED_BETS_TABLE} WHERE scope = ?${epochClause}`).run(...epochParams);
     const delEpochs = prepareCached(`DELETE FROM ${SCOPED_EPOCHS_TABLE} WHERE scope = ?${epochClause}`).run(...epochParams);
     const delJackpots = prepareCached(`DELETE FROM ${SCOPED_JACKPOTS_TABLE} WHERE scope = ?${epochClause}`).run(...epochParams);
@@ -908,6 +1020,11 @@ export function pruneSeasonData(options: PruneSeasonDataOptions = {}): PruneSeas
 
     if (maxEpoch === undefined) {
       prepareCached(`DELETE FROM ${SCOPED_STANDING_ORDERS_TABLE} WHERE scope = ?`).run(CURRENT_STORAGE_SCOPE);
+      if (fullPruneMaxEpoch !== null && fullPruneMaxEpoch > 0) {
+        const prevPrunedThrough = getMetaNumber(PRUNED_THROUGH_EPOCH_META_KEY) ?? 0;
+        const nextPrunedThrough = Math.max(prevPrunedThrough, fullPruneMaxEpoch);
+        setMetaValue(PRUNED_THROUGH_EPOCH_META_KEY, String(nextPrunedThrough));
+      }
     } else {
       prepareCached(`
         DELETE FROM ${SCOPED_STANDING_ORDERS_TABLE}

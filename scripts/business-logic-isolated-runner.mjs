@@ -5,10 +5,12 @@ import { basename, dirname, isAbsolute, join, relative, resolve } from "node:pat
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
+process.env.NoDefaultCurrentDirectoryInExePath = "1";
+
 const PROTECTED_DB_RELATIVE_PATHS = Object.freeze([
-  "data/lore-v10.sqlite",
-  "data/lore-v10.sqlite-wal",
-  "data/lore-v10.sqlite-shm",
+  "data/lore.sqlite",
+  "data/lore.sqlite-wal",
+  "data/lore.sqlite-shm",
 ]);
 const TEMP_PREFIX = "lore-business-logic-";
 

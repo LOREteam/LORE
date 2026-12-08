@@ -23,7 +23,7 @@ import { prepareAutoMineRunSetup } from "../lib/mining/autoMineRunSetup";
 import { createAutoMineLoopAdapter } from "../lib/mining/autoMineLoopAdapter";
 import { createAutoMineLoopRuntime } from "../lib/mining/autoMineLoopRuntime";
 import { writeAutoMineDiagnostics } from "../lib/mining/autoMineDiagnostics";
-import { getAutoMineRunnerCatchStopReason } from "../lib/mining/autoMineRunnerStopReason";
+import { getAutoMineRunnerCatchStopReason } from "../lib/mining/autoMineLoopModel";
 import type { AutoMinePhase, GasOverrides, RunningParams } from "./useMining.types";
 import type { PendingApproveState, PendingBetState, ReceiptState } from "./useMining.stateTypes";
 import type { createAutoMineRuntimeController } from "../lib/mining/autoMineRuntimeController";

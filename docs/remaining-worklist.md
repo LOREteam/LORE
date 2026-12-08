@@ -1,6 +1,6 @@
 # Remaining Worklist
 
-Last updated: 2026-11-28. This is the active queue. Historical detail belongs
+Last updated: 2026-12-08. This is the active queue. Historical detail belongs
 under [`docs/archive/`](archive/).
 
 ## P0: trustworthy local release candidate
@@ -18,9 +18,8 @@ under [`docs/archive/`](archive/).
       `64269` bytes), and an empty `output/`: `2115` files / `286318496` bytes total.
       Runtime dependencies, current test/release
       evidence, recovery assets, project data, and SQLite files were retained.
-      A subsequent bounded apply removed `0 B`: the active
-      `.tmp-npm-runtime-115` runtime, protected `.tmp` recovery children,
-      historical artifacts, and unchanged protected SQLite base were retained.
+      A subsequent bounded apply removed `0 B`: active runtime dependencies,
+      historical artifacts, and external SQLite backups were retained.
 - [x] Preserve a quiescent no-overwrite external backup of `data/lore-v10.sqlite`
       (`C:\Users\bogda\lore-db-backups\lore-v10-20261125-319488.sqlite`, SHA-256
       `4EA3ECB92D5EFD081030F1C10E84C444E75460E628BB216FD063E72941BF38F7`), and
@@ -54,17 +53,17 @@ under [`docs/archive/`](archive/).
 - [x] Consolidate branch `codex/repo-cleanup`, bind `sourceArtifactGitSha` in V11 Sepolia/Mainnet
       manifests on clean commits, and seal production build provenance (`npm run build:sealed`).
 - [ ] On the final immutable SHA, run a detached clean checkout with fresh `npm ci`, hosted
-      Linux/Windows CI, HTTP/browser smoke, 50-epoch Sepolia soak on `0x04Ea2A64...`, and the
-      supported final security scan when disk and entitlement permit.
+      Linux/Windows CI, HTTP/browser smoke, 50-epoch Sepolia soak on the active deployed V11 target
+      (`config/lineaV11SepoliaDeploymentManifest.json`), and the supported final security scan when
+      disk and entitlement permit.
 - [x] Fix local `next.config.mjs` Sentry plugin behavior so `sentry-cli` release
       calls only run in `CI`/`VERCEL`/`SENTRY_UPLOAD_SOURCEMAPS=1`, and pass
       isolated `build:isolated` (`39` routes, `35/35` static pages, TypeScript
       `11.7s`), `tsc --noEmit`, `lint:summary` (`670` files, `0` errors),
       `run-business-logic-summary.mjs` (`0` assertion failures), and
       `run-p1-hardening-tests.mjs` (`41/41`).
-- [x] Locate and verify the already-present isolated Node `24.5.0` + npm
-      `11.5.1` toolchain under `.tmp-npm-runtime-115/`. Keep the resolver and
-      version pin strict.
+- [x] Enforce strict Node `24.x` + `npm@11.5.1` resolution through `scripts/trusted-npm-cli.mjs`
+      and `.nvmrc` without depending on a repo-local `.tmp-npm-runtime-115/` directory.
 - [x] Pass the full isolated business suite and P1 hardening suite (`41/41`) on
       the current worktree. Clean-checkout detached SHA CI still remains open.
 - [x] Refresh `docs/release-candidate-current.md` (`17` post-`c55294383` candidate paths, `31`
@@ -272,7 +271,7 @@ under [`docs/archive/`](archive/).
 
 ## Long-duration test campaigns
 
-Detailed criteria are in [`testnet-hardening-plan.md`](testnet-hardening-plan.md).
+Historical campaign criteria are archived in [`docs/archive/testnet-hardening-plan.md`](archive/testnet-hardening-plan.md).
 
 - [ ] 2–4h read-only topology rehearsal.
 - [ ] 6 unique-epoch signed canary after fresh Preview and separate bounded
@@ -288,17 +287,14 @@ Detailed criteria are in [`testnet-hardening-plan.md`](testnet-hardening-plan.md
 
 ## V11 protocol policy
 
-- [x] Routine local/prelaunch gates and active runtime paths are **V11.1**-oriented.
-- [ ] Keep the known block-context randomness risk open (`lastBetBlock + 1` blockhash
+- [x] Routine local/prelaunch gates and active runtime paths are **V11**-oriented (V11.6 local hardening candidate / V11.5 deployed on Linea Sepolia at `0xb5a2ef4521b47654f2c7939465af0514a7a8916f`, block `34073689`).
+- [ ] Keep the known block-context randomness risk open (`epochEndBlock + 1` blockhash
       with emergency commit-reveal fallback); external VRF redesign remains deferred.
-- [x] Require epoch-bound V11 bitmap mode in managed frontend, canary, and sign-off gates
-      (`NEXT_PUBLIC_CONTRACT_REQUIRES_EPOCH_BOUND_BETS=1`, selector `0xd2815478`).
-- [x] Bind active Sepolia verification to `0x5447fbc8db5f9a0ad749acb1562b7458769b40c6`
-      at block `33913826` (`epochBlocks = 10`, `16564` B runtime), and maintain Mainnet pre-deploy readiness in
+- [x] Require epoch-bound V11 bitmap/packed mode in managed frontend, canary, and sign-off gates
+      (`NEXT_PUBLIC_CONTRACT_REQUIRES_EPOCH_BOUND_BETS=1`, `0xd2815478` / packed V11 selectors).
+- [x] Bind active Sepolia deployment manifest (`config/lineaV11SepoliaDeploymentManifest.json`) to deployed V11.5
+      `0xb5a2ef4521b47654f2c7939465af0514a7a8916f` at block `34073689` (`epochBlocks = 10`), prepare V11.6 standing-order settlement (>250 epochs) & EIP-170 headroom (>2 KB) locally in `contracts/LineaOreV11.sol`, and maintain Mainnet pre-deploy readiness in
       `config/lineaV11MainnetDeploymentManifest.json` (`chainId: 59144`).
-
-- [x] **V11.4 Pre-Mainnet Standing Order Limit Upgrade (100 → 1,000 rounds) & Bytecode Optimization:**
-      Raised `MAX_STANDING_EPOCHS` in `contracts/LineaOreV11.sol` from `100` to `1000` (`public constant`), added `MAX_AUTO_SETTLE_EPOCHS = 250` chunking + overwrite protection, `uint16` schedule-delta overflow guard, `getTileData` single-pass unpack, and EIP-170 deduplication (`23,981` B runtime, `595` B headroom, `0` compiler advisories, local EVM 1,000-round + 250-settle verified). Deployed to Linea Sepolia (`0x935d811157e8d789794f64ec5efcccedef4c2ffb`, block `34069356`, tx `0x7709009f402a59227b251a6a26f4d7c5bf8d4599658ad5c69f65150dcb2c9f56`); frontend defaults `MAX_STANDING_EPOCHS` to `1000` (overridable via `NEXT_PUBLIC_MAX_STANDING_EPOCHS`). Mainnet deploy remains pending.
 
 ## External and live blockers
 

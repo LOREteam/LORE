@@ -10,9 +10,9 @@ import {
 } from "./run-indexer-storage-summary.mjs";
 
 const PROTECTED_DATABASE_PATHS = [
-  "data/lore-v10.sqlite",
-  "data/lore-v10.sqlite-wal",
-  "data/lore-v10.sqlite-shm",
+  "data/lore.sqlite",
+  "data/lore.sqlite-wal",
+  "data/lore.sqlite-shm",
 ];
 
 function protectedDatabaseSnapshot() {

@@ -3,17 +3,19 @@
 import React from "react";
 import dynamic from "next/dynamic";
 import type { BackupGate } from "./BackupGate";
-import type { WalletSettingsModal } from "./WalletSettingsModal";
+import type { WalletSettingsContainerProps } from "./WalletSettingsContainer";
 
 const LazyBackupGate = dynamic(() => import("./BackupGate").then((mod) => mod.BackupGate));
-const LazyWalletSettingsModal = dynamic(() => import("./WalletSettingsModal").then((mod) => mod.WalletSettingsModal));
+const LazyWalletSettingsContainer = dynamic(
+  () => import("./WalletSettingsContainer").then((mod) => mod.WalletSettingsContainer),
+);
 
 interface WalletShellProps {
   backupGateVersion: number;
   backupProps: Omit<React.ComponentProps<typeof BackupGate>, "key">;
   showBackupGate: boolean;
   showWalletSettings: boolean;
-  walletSettingsProps: React.ComponentProps<typeof WalletSettingsModal>;
+  walletSettingsProps: WalletSettingsContainerProps;
 }
 
 export const WalletShell = React.memo(function WalletShell({
@@ -25,7 +27,7 @@ export const WalletShell = React.memo(function WalletShell({
 }: WalletShellProps) {
   return (
     <>
-      {showWalletSettings && <LazyWalletSettingsModal {...walletSettingsProps} />}
+      {showWalletSettings && <LazyWalletSettingsContainer {...walletSettingsProps} />}
       {showBackupGate && <LazyBackupGate key={backupGateVersion} {...backupProps} />}
     </>
   );

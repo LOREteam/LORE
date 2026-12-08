@@ -138,21 +138,14 @@ function saveCache(wins: RecentWin[]) {
 }
 
 export function useRecentWins(initialWins: RecentWin[] = []) {
-  const initialCacheRef = useRef<{ wins: RecentWin[]; savedAt: number | null } | null>(null);
-  if (initialCacheRef.current === null) {
-    initialCacheRef.current = loadRecentWinsCache();
-  }
-
   const [wins, setWins] = useState<RecentWin[]>(() => initialWins);
-  const [isPageVisible, setIsPageVisible] = useState(() =>
-    typeof document === "undefined" ? true : document.visibilityState === "visible",
-  );
+  const [isPageVisible, setIsPageVisible] = useState(true);
   const runningRef = useRef(false);
   const initializedRef = useRef(false);
   const warnAtRef = useRef(0);
   const mountedRef = useRef(false);
-  const cacheSavedAtRef = useRef<number | null>(initialCacheRef.current?.savedAt ?? null);
-  const cachedWinsCountRef = useRef(initialCacheRef.current?.wins.length ?? 0);
+  const cacheSavedAtRef = useRef<number | null>(null);
+  const cachedWinsCountRef = useRef(0);
   const winsRef = useRef<RecentWin[]>(initialWins);
   const abortRef = useRef<AbortController | null>(null);
 
@@ -168,6 +161,7 @@ export function useRecentWins(initialWins: RecentWin[] = []) {
     const syncVisibility = () => {
       setIsPageVisible(document.visibilityState === "visible");
     };
+    syncVisibility();
     document.addEventListener("visibilitychange", syncVisibility);
     return () => {
       document.removeEventListener("visibilitychange", syncVisibility);
@@ -177,7 +171,7 @@ export function useRecentWins(initialWins: RecentWin[] = []) {
   useEffect(() => {
     if (initializedRef.current) return;
     initializedRef.current = true;
-    const cached = initialCacheRef.current ?? { wins: [], savedAt: null };
+    const cached = loadRecentWinsCache();
     if (initialWins.length > 0) {
       const now = Date.now();
       saveCache(initialWins);

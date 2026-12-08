@@ -19,9 +19,9 @@ import { parsePositiveIntegerEnv } from "./env-parsing.mjs";
 const CHECK_LOCAL_REPO_ROOT = resolve(".");
 const CHECK_LOCAL_TEMP_ROOT = resolve(".tmp");
 const CHECK_LOCAL_PROTECTED_DB_PATHS = [
-  resolve("data", "lore-v10.sqlite"),
-  resolve("data", "lore-v10.sqlite-wal"),
-  resolve("data", "lore-v10.sqlite-shm"),
+  resolve("data", "lore.sqlite"),
+  resolve("data", "lore.sqlite-wal"),
+  resolve("data", "lore.sqlite-shm"),
 ];
 let CHECK_LOCAL_PORT;
 let CHECK_LOCAL_DIST_DIR;

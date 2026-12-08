@@ -6,7 +6,11 @@ const extraDocs = process.argv
   .filter((arg) => arg.startsWith("--extra-doc="))
   .map((arg) => arg.slice("--extra-doc=".length).trim())
   .filter(Boolean);
+const includeRepoDocs = process.argv.includes("--include-repo-docs");
 const summaryOnly = process.argv.includes("--summary-only");
+const repoDocs = includeRepoDocs
+  ? ["README.md", "SECURITY.md", "AGENTS.md", "docs/current_state.md"]
+  : [];
 const docs = [
   "docs/launch-evidence-command-map.md",
   "docs/launch-proof-manifest-templates.md",
@@ -14,6 +18,7 @@ const docs = [
   "docs/mainnet-status-board.md",
   "docs/mainnet-proof-record.md",
   "docs/production-runbook.md",
+  ...repoDocs,
   ...extraDocs,
 ];
 const inlineEnvBeforeNpm = /\b[A-Z][A-Z0-9_]*=[^\r\n`|;&]*\bnpm(?:\.cmd)?\s+run\b/;
@@ -72,7 +77,7 @@ function findCommandSyntaxIssues(text) {
 
 function scanMissingPackageScripts(text) {
   const missing = [];
-  const pattern = /\bnpm\.cmd\s+run\s+([A-Za-z0-9:_-]+)/g;
+  const pattern = /\bnpm(?:\.cmd)?\s+run\s+([A-Za-z0-9:_-]+)/g;
   let scanned = 0;
   let overLimit = false;
   let match = pattern.exec(text);

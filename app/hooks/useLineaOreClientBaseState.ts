@@ -13,11 +13,6 @@ import { useSound } from "./useSound";
 import { useStableChatWalletAddress } from "./useStableChatWalletAddress";
 import type { TabId } from "../lib/types";
 
-const STATIC_IDLE_CHART = {
-  chartData: [] as number[],
-  linePath: "",
-};
-
 interface UseLineaOreClientBaseStateOptions {
   initialLiveState?: LiveStateApiResponse | null;
   initialTab?: TabId;
@@ -62,7 +57,6 @@ export function useLineaOreClientBaseState({
   const coldBootDefaults =
     uiHydrated && gameData.liveStateBootstrapPending && !gameData.liveStateReady;
   const publicClient = usePublicClient({ chainId: APP_CHAIN_ID });
-  const chart = STATIC_IDLE_CHART;
 
   return useMemo(
     () => ({
@@ -72,7 +66,6 @@ export function useLineaOreClientBaseState({
       wallet,
       shell,
       gameData,
-      chart,
       publicClient,
       normalizedEmbeddedAddress,
       chatWalletAddress,
@@ -85,7 +78,6 @@ export function useLineaOreClientBaseState({
       wallet,
       shell,
       gameData,
-      chart,
       publicClient,
       normalizedEmbeddedAddress,
       chatWalletAddress,

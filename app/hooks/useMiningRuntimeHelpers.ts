@@ -227,7 +227,7 @@ export function useMiningRuntimeHelpers({
   );
 
   const estimateGas = useCallback(
-    async (functionName: string, args: readonly unknown[], bufferExtra: bigint) => {
+    async (functionName: string, args: readonly unknown[], bufferExtra: bigint, isPiggyback = false) => {
       const isBatchBet =
         functionName === "betPacked" ||
         functionName === "placeBatchBetsBitmapForEpoch" ||
@@ -237,10 +237,10 @@ export function useMiningRuntimeHelpers({
           ? Number((args[0] >> 64n) & 0xffffffffn)
           : args[1];
       const dynamicBatchMin = isBatchBet
-        ? getDynamicPlaceBatchMinGas(popcountMask(batchTileMask))
+        ? getDynamicPlaceBatchMinGas(popcountMask(batchTileMask), isPiggyback)
         : minGasPlaceBet;
       const minGas = isBatchBet
-        ? (dynamicBatchMin < minGasPlaceBatch ? dynamicBatchMin : minGasPlaceBatch)
+        ? (dynamicBatchMin > minGasPlaceBatch ? dynamicBatchMin : minGasPlaceBatch)
         : minGasPlaceBet;
       const pc = publicClientRef.current;
       const actorAddress = getActorAddress();

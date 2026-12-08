@@ -1,4 +1,4 @@
-import { lstatSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, dirname, join, parse, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -221,12 +221,27 @@ export function trustedNpmEnvironment(sourceEnv = {}, launcher = resolveTrustedN
   const nodeBin = dirname(launcher.command);
   const localBin = join(launcher.repoRoot, "node_modules", ".bin");
   const userConfig = canonicalRegularFile(join(launcher.repoRoot, ".npmrc"), "Repository npm config");
-  env.PATH = [nodeBin, localBin].join(delimiter);
   Object.assign(env, SAFE_NPM_CONFIG);
   env.npm_config_userconfig = userConfig;
 
   if (process.platform === "win32") {
     const { commandShell, systemRoot } = trustedWindowsRuntime(launcher, sourceEnv);
+    const trustedPathDirs = [
+      nodeBin,
+      localBin,
+      join(systemRoot, "System32"),
+      systemRoot,
+      join(systemRoot, "System32", "WindowsPowerShell", "v1.0"),
+    ];
+    const programFilesGitCmd = resolve(parse(systemRoot).root, "Program Files", "Git", "cmd");
+    if (existsSync(programFilesGitCmd)) {
+      try {
+        trustedPathDirs.push(canonicalDirectory(programFilesGitCmd, "Windows Git CLI directory"));
+      } catch {
+        // Optional system Git path; skip if non-canonical.
+      }
+    }
+    env.PATH = trustedPathDirs.join(delimiter);
     env.SystemRoot = systemRoot;
     env.WINDIR = systemRoot;
     env.ComSpec = commandShell;
@@ -234,6 +249,8 @@ export function trustedNpmEnvironment(sourceEnv = {}, launcher = resolveTrustedN
     env.NoDefaultCurrentDirectoryInExePath = "1";
     env.npm_config_script_shell = commandShell;
   } else {
+    const posixDirs = [nodeBin, localBin, "/usr/local/bin", "/usr/bin", "/bin"].filter((dir) => existsSync(dir));
+    env.PATH = posixDirs.join(delimiter);
     env.npm_config_script_shell = canonicalRegularFile("/bin/sh", "POSIX command shell");
   }
 

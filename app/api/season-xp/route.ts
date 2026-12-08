@@ -6,6 +6,7 @@ import {
   getPublicReadModelRevision,
   getSeasonXpDataRevision,
   pruneSeasonData,
+  runInTransaction,
   setMetaJson,
 } from "../../../server/storage";
 import { sanitizePublicLeaderboardName } from "../_lib/publicReadModelPolicy";
@@ -155,7 +156,16 @@ export async function POST(request: NextRequest) {
   });
   if (rateLimited) return applyNoStoreHeaders(rateLimited, { varyCookie: true });
 
-  if (!(await readAdminSession(request))) {
+  let adminSession;
+  try {
+    adminSession = await readAdminSession(request, undefined, { throwOnStoreError: true });
+  } catch {
+    return applyNoStoreHeaders(
+      NextResponse.json({ error: "Admin session store unavailable" }, { status: 503 }),
+      { varyCookie: true },
+    );
+  }
+  if (!adminSession) {
     return applyNoStoreHeaders(
       NextResponse.json({ error: "Admin auth required" }, { status: 401 }),
       { varyCookie: true },
@@ -225,7 +235,7 @@ export async function POST(request: NextRequest) {
   try {
     const now = Date.now();
     getPublicReadModelRevision();
-    const board = await getSharedSeasonXpBoard(getSeasonXpDataRevision(), now);
+    const board = await getSharedSeasonXpBoard(getSeasonXpDataRevision(), now, { forceFresh: true });
     const snapshot = buildSeasonMerkleSnapshot({
       week,
       miners: board.allMiners,
@@ -239,17 +249,19 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const existingHistory = getMetaJson<SeasonMerkleSnapshot[]>(SEASON_MERKLE_HISTORY_META_KEY);
-    const existingLatest = getMetaJson<SeasonMerkleSnapshot>(SEASON_MERKLE_META_KEY);
-    const baseHistory = Array.isArray(existingHistory)
-      ? existingHistory
-      : existingLatest
-        ? [existingLatest]
-        : [];
-    const nextHistory = upsertSeasonMerkleSnapshotHistory(baseHistory, snapshot, now, SEASON_MERKLE_RETENTION_MS);
-
-    setMetaJson(SEASON_MERKLE_META_KEY, snapshot);
-    setMetaJson(SEASON_MERKLE_HISTORY_META_KEY, nextHistory);
+    const nextHistory = runInTransaction(() => {
+      const existingHistory = getMetaJson<SeasonMerkleSnapshot[]>(SEASON_MERKLE_HISTORY_META_KEY);
+      const existingLatest = getMetaJson<SeasonMerkleSnapshot>(SEASON_MERKLE_META_KEY);
+      const baseHistory = Array.isArray(existingHistory)
+        ? existingHistory
+        : existingLatest
+          ? [existingLatest]
+          : [];
+      const updatedHistory = upsertSeasonMerkleSnapshotHistory(baseHistory, snapshot, now, SEASON_MERKLE_RETENTION_MS);
+      setMetaJson(SEASON_MERKLE_META_KEY, snapshot);
+      setMetaJson(SEASON_MERKLE_HISTORY_META_KEY, updatedHistory);
+      return updatedHistory;
+    }, "season_xp_merkle_snapshot");
     invalidateSharedSeasonXpBoardCache();
     return applyNoStoreHeaders(
       NextResponse.json({
@@ -279,7 +291,16 @@ export async function DELETE(request: NextRequest) {
   });
   if (rateLimited) return applyNoStoreHeaders(rateLimited, { varyCookie: true });
 
-  if (!(await readAdminSession(request))) {
+  let adminSession;
+  try {
+    adminSession = await readAdminSession(request, undefined, { throwOnStoreError: true });
+  } catch {
+    return applyNoStoreHeaders(
+      NextResponse.json({ error: "Admin session store unavailable" }, { status: 503 }),
+      { varyCookie: true },
+    );
+  }
+  if (!adminSession) {
     return applyNoStoreHeaders(
       NextResponse.json({ error: "Admin auth required" }, { status: 401 }),
       { varyCookie: true },

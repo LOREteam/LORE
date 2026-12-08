@@ -15,7 +15,6 @@ import {
   getLeaderboardReadModel,
   getMetaJson,
   getPublicReadModelRevision,
-  setMetaJson,
 } from "../../../server/storage";
 import { logRouteError } from "../_lib/routeError";
 import { createRouteCache } from "../_lib/routeCache";
@@ -146,14 +145,6 @@ function isFreshLeaderboardsSnapshotSavedAt(savedAt: unknown, now = Date.now()) 
   return isFreshPublicReadModelSnapshot(savedAt, LEADERBOARDS_SNAPSHOT_MAX_AGE_MS, now);
 }
 
-function saveLeaderboardsSnapshot(payload: LeaderboardsPayload, watermark: string | null) {
-  setMetaJson(LEADERBOARDS_SNAPSHOT_META_KEY, {
-    payload,
-    savedAt: Date.now(),
-    watermark,
-  });
-}
-
 function isLeaderboardsRevisionCurrent(watermark: string | null) {
   return watermark !== null && getLeaderboardsDataWatermark() === watermark;
 }
@@ -163,19 +154,16 @@ function commitLeaderboardsPayload(
   payload: LeaderboardsPayload,
   watermark: string | null,
   ttlMs: number,
-  persistSnapshot = true,
 ) {
   if (!isLeaderboardsRevisionCurrent(watermark)) return false;
   leaderboardsRouteCache.set(cacheKey, payload, ttlMs);
-  if (!isLeaderboardsRevisionCurrent(watermark)) return false;
-  if (persistSnapshot) saveLeaderboardsSnapshot(payload, watermark);
-  return true;
+  return isLeaderboardsRevisionCurrent(watermark);
 }
 
 function hydrateLeaderboardsSnapshot(cacheKey: string, watermark: string | null) {
   const snapshot = loadLeaderboardsSnapshot(watermark);
   if (!snapshot) return null;
-  return commitLeaderboardsPayload(cacheKey, snapshot, watermark, LEADERBOARDS_ROUTE_CACHE_MS, false)
+  return commitLeaderboardsPayload(cacheKey, snapshot, watermark, LEADERBOARDS_ROUTE_CACHE_MS)
     ? snapshot
     : null;
 }

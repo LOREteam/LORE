@@ -13,8 +13,9 @@ logs and screenshots.
 
 ## Current Scope
 
-The current supported review target is the repository's Linea Sepolia V11.1
-deployment / Mainnet release candidate (`contracts/LineaOreV11.sol`), including
+The current supported review target is the repository's `LineaOreV11` release
+candidate (`contracts/LineaOreV11.sol`, V11.6 local hardening / V11.5 deployed
+on Linea Sepolia at `0xb5a2ef4521b47654f2c7939465af0514a7a8916f`), including
 its Solidity contract, transaction orchestration, indexer/API accounting,
 wallet recovery behavior, and production runtime configuration. Historical
 Sepolia deployments remain excluded in manifests, and findings should identify
@@ -37,12 +38,12 @@ contract audit.
 - Coordinate public disclosure so a validated issue can be fixed and users can
   be protected first.
 
-The V10 threat model, token assumptions, known residual risks, reproducible
-compiler settings, and verification commands are maintained in
-[`docs/v10-contract-design.md`](docs/v10-contract-design.md).
+Current contract state, compiler settings, and verification commands are
+documented in [`docs/current_state.md`](docs/current_state.md) (historical V10
+design notes are archived under [`docs/archive/v10-contract-design.md`](docs/archive/v10-contract-design.md)).
 
 ## Dependency Overrides
 
-`package.json` intentionally pins `@typescript-eslint/typescript-estree` -> `minimatch` -> `brace-expansion` to `5.0.6`.
+`package.json` intentionally pins `@typescript-eslint/typescript-estree` -> `minimatch` -> `brace-expansion` (and `glob` -> `minimatch` -> `brace-expansion`) to `5.1.0`.
 
 This override keeps the transitive `brace-expansion` dependency on a version that includes the fix for CVE-2026-45149 / GHSA-jxxr-4gwj-5jf2 and is also inside the fixed range for CVE-2026-33750 / GHSA-f886-m6hf-6m8v.

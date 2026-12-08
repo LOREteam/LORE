@@ -207,35 +207,77 @@ function buildTileAriaLabel({
   tileId,
   users,
   compactAmount,
+  multiplierLabel,
+  betPerTile,
   isSelected,
   hasMyBet,
   isWinner,
   isMyWin,
+  isNearMiss,
   liveStateReady,
 }: {
   tileId: number;
   users: number;
   compactAmount: string;
+  multiplierLabel?: string | null;
+  betPerTile?: number;
   isSelected: boolean;
   hasMyBet: boolean;
   isWinner: boolean;
   isMyWin: boolean;
+  isNearMiss?: boolean;
   liveStateReady: boolean;
 }) {
   const fragments = [`Tile ${tileId}`];
 
   if (liveStateReady) {
     fragments.push(`${users} players`, `${compactAmount} LINEA pooled`);
+    if (multiplierLabel) {
+      fragments.push(`${multiplierLabel} est. payout`);
+    }
   } else {
     fragments.push("live state syncing");
   }
 
   if (isMyWin) fragments.push("your winning tile");
   else if (isWinner) fragments.push("winning tile");
-  else if (hasMyBet) fragments.push("your bet is here");
+  else if (isNearMiss) {
+    fragments.push(hasMyBet ? "near-miss adjacent tile with your bet" : "near-miss adjacent tile");
+  } else if (hasMyBet) {
+    fragments.push("your bet is here");
+  }
 
-  if (isSelected && !isWinner) fragments.push("selected");
+  if (isSelected && !isWinner) {
+    fragments.push(
+      typeof betPerTile === "number" && Number.isFinite(betPerTile) && betPerTile > 0
+        ? `selected (${betPerTile} LINEA stake)`
+        : "selected",
+    );
+  }
   return fragments.join(", ");
+}
+
+export function computeNextMiningGridTileId(tileId: number, key: string): number | null {
+  const clamped = clampMiningGridTileId(tileId);
+  const zeroIdx = clamped - 1;
+  const row = Math.floor(zeroIdx / 5);
+  const col = zeroIdx % 5;
+  switch (key) {
+    case "ArrowRight":
+      return col < 4 ? clamped + 1 : clamped;
+    case "ArrowLeft":
+      return col > 0 ? clamped - 1 : clamped;
+    case "ArrowDown":
+      return row < 4 ? clamped + 5 : clamped;
+    case "ArrowUp":
+      return row > 0 ? clamped - 5 : clamped;
+    case "Home":
+      return 1;
+    case "End":
+      return GRID_SIZE;
+    default:
+      return null;
+  }
 }
 
 interface MiningGridProps {
@@ -328,7 +370,9 @@ function MiningGridView({
   );
   const gridRef = useRef<HTMLDivElement | null>(null);
   const tileButtonRefs = useRef<Map<number, HTMLButtonElement>>(new Map());
+  const gridHadFocusRef = useRef(false);
   const roundTransitionActive = isRevealing || isAnalyzing;
+  const isGridSelectable = isMiningGridTileSelectable({ liveStateReady, isRevealing, isAnalyzing });
 
   const [focusedTileId, setFocusedTileId] = useState<number>(() =>
     selectedTiles.length > 0 ? clampMiningGridTileId(selectedTiles[0]) : 1,
@@ -352,43 +396,55 @@ function MiningGridView({
     const button = tileButtonRefs.current.get(clamped);
     if (button && !button.disabled) {
       button.focus();
+    } else {
+      gridRef.current?.focus({ preventScroll: true });
     }
   }, []);
 
   const handleTileFocus = useCallback((tileId: number) => {
+    gridHadFocusRef.current = true;
     setFocusedTileId(clampMiningGridTileId(tileId));
   }, []);
 
   const handleTileKeyDown = useCallback(
     (tileId: number, event: React.KeyboardEvent<HTMLButtonElement>) => {
-      let nextTileId: number | null = null;
-      switch (event.key) {
-        case "ArrowRight":
-          nextTileId = clampMiningGridTileId(tileId + 1);
-          break;
-        case "ArrowLeft":
-          nextTileId = clampMiningGridTileId(tileId - 1);
-          break;
-        case "ArrowDown":
-          nextTileId = clampMiningGridTileId(tileId + 5);
-          break;
-        case "ArrowUp":
-          nextTileId = clampMiningGridTileId(tileId - 5);
-          break;
-        case "Home":
-          nextTileId = 1;
-          break;
-        case "End":
-          nextTileId = GRID_SIZE;
-          break;
-        default:
-          return;
-      }
+      const nextTileId = computeNextMiningGridTileId(tileId, event.key);
+      if (nextTileId === null) return;
       event.preventDefault();
+      event.stopPropagation();
       focusTileById(nextTileId);
     },
     [focusTileById],
   );
+
+  const handleGridGroupKeyDown = useCallback(
+    (event: React.KeyboardEvent<HTMLDivElement>) => {
+      if (event.target !== gridRef.current) return;
+      const nextTileId = computeNextMiningGridTileId(activeFocusedTileId, event.key);
+      if (nextTileId === null) return;
+      event.preventDefault();
+      focusTileById(nextTileId);
+    },
+    [activeFocusedTileId, focusTileById],
+  );
+
+  React.useLayoutEffect(() => {
+    if (typeof document === "undefined") return;
+    const gridEl = gridRef.current;
+    if (!gridEl) return;
+    if (!isGridSelectable) {
+      if (gridHadFocusRef.current && document.activeElement !== gridEl) {
+        gridEl.focus({ preventScroll: true });
+      }
+      return;
+    }
+    if (gridHadFocusRef.current && document.activeElement === gridEl) {
+      const targetBtn = tileButtonRefs.current.get(activeFocusedTileId);
+      if (targetBtn && !targetBtn.disabled) {
+        targetBtn.focus({ preventScroll: true });
+      }
+    }
+  }, [activeFocusedTileId, isGridSelectable]);
   const { totalFreshPool, maxTilePool, minTilePool, tilePools } = useMemo(() => {
     const pools = TILE_INDICES.map((i) => safeParseFloat(tileViewData[i]?.poolDisplay ?? "0"));
     let total = 0;
@@ -486,7 +542,7 @@ function MiningGridView({
         {heatmapEnabled && (
           <div
             aria-label="Heatmap scale from low pool to high pool"
-            className="relative z-10 hidden sm:inline-flex shrink-0 items-center gap-1.5 rounded-full border border-amber-200/20 bg-[#1a110b]/80 px-2.5 py-0.5 text-[10px] font-bold tracking-[0.03em] text-[#e6d5b8]"
+            className="relative z-10 hidden sm:inline-flex shrink-0 items-center gap-1.5 rounded-full border border-amber-200/20 bg-[#1a110b]/80 px-2.5 py-0.5 text-[11px] font-bold tracking-[0.03em] text-[#e6d5b8]"
           >
             <span className="text-cyan-300">Cold</span>
             <span
@@ -502,7 +558,7 @@ function MiningGridView({
           data-testid="mining-grid-heatmap-toggle"
           aria-pressed={heatmapEnabled}
           onClick={() => setHeatmapEnabled((current) => !current)}
-          className={`lore-display lore-pressable group relative z-10 inline-flex shrink-0 items-center gap-2 max-[899px]:gap-1.5 rounded-full border px-2.5 py-0.5 max-[899px]:min-h-11 max-[899px]:px-2.5 text-[10.5px] font-bold uppercase tracking-[0.05em] transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300/80 ${
+          className={`lore-display lore-pressable group relative z-10 inline-flex shrink-0 items-center gap-2 max-[899px]:gap-1.5 rounded-full border px-2.5 py-0.5 max-[899px]:min-h-11 max-[899px]:px-2.5 text-[11px] font-bold uppercase tracking-[0.05em] transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300/80 ${
             heatmapEnabled
               ? "border-cyan-300/70 bg-cyan-950/80 text-cyan-100"
               : "border-amber-200/30 bg-[#2b1a10]/85 text-[#f3e6d0] hover:border-amber-200/55 hover:bg-[#3a2416]"
@@ -529,8 +585,22 @@ function MiningGridView({
       </div>
       <div
         ref={gridRef}
+        role="group"
+        aria-label="5 by 5 mining tile grid"
+        tabIndex={-1}
+        onFocusCapture={() => {
+          gridHadFocusRef.current = true;
+        }}
+        onBlurCapture={(event) => {
+          if (!isGridSelectable) return;
+          const nextTarget = event.relatedTarget as Node | null;
+          if (!nextTarget || !event.currentTarget.contains(nextTarget)) {
+            gridHadFocusRef.current = false;
+          }
+        }}
+        onKeyDown={handleGridGroupKeyDown}
         data-round-transition={roundTransitionActive ? "true" : undefined}
-        className="ore-grid relative z-10 grid min-h-0 flex-1 grid-cols-5 grid-rows-5 gap-2 sm:gap-2.5"
+        className="ore-grid relative z-10 grid min-h-0 flex-1 grid-cols-5 grid-rows-5 gap-2 sm:gap-2.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300/75 rounded-xl"
       >
         {TILE_INDICES.map((i) => {
           const tile = tileViewData[i] ?? { tileId: i + 1, users: 0, poolDisplay: "0.00", hasMyBet: false };
@@ -573,6 +643,7 @@ function MiningGridView({
               displayAmount={liveStateReady || coldBootDefaults ? tile.poolDisplay : "..."}
               liveStateReady={liveStateReady}
               multiplierLabel={multiplierLabel}
+              betPerTile={betPerTile}
               heatTier={heatTier}
               heatIntensity={heatIntensity}
               isWinner={winningTileId === tileId}
@@ -640,6 +711,7 @@ const Tile = React.memo(function Tile({
   displayAmount,
   liveStateReady,
   multiplierLabel,
+  betPerTile,
   heatTier,
   heatIntensity,
   isWinner,
@@ -661,6 +733,7 @@ const Tile = React.memo(function Tile({
   displayAmount: string;
   liveStateReady: boolean;
   multiplierLabel: string | null;
+  betPerTile?: number;
   heatTier: TileHeatTier;
   heatIntensity: number;
   isWinner: boolean;
@@ -707,10 +780,13 @@ const Tile = React.memo(function Tile({
     tileId,
     users: displayedUsers,
     compactAmount,
+    multiplierLabel,
+    betPerTile,
     isSelected,
     hasMyBet,
     isWinner,
     isMyWin,
+    isNearMiss,
     liveStateReady,
   });
 
@@ -801,6 +877,7 @@ const Tile = React.memo(function Tile({
       data-vein-variant={visualVariant === "veins" ? veinIdx + 1 : undefined}
       data-heat-tier={showHeatmapOverlay ? heatTier : undefined}
       disabled={!isSelectable}
+      aria-disabled={!isSelectable || undefined}
       tabIndex={isSelectable ? (isTabStop ? 0 : -1) : undefined}
       onFocus={handleFocus}
       onKeyDown={handleKeyDown}

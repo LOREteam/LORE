@@ -90,6 +90,12 @@ function playWebAudioChord(
     gainNode.gain.linearRampToValueAtTime(def.gain, t + 0.012);
     gainNode.gain.exponentialRampToValueAtTime(0.0008, t + durSec);
     osc.connect(gainNode).connect(ctx.destination);
+    osc.onended = () => {
+      try {
+        osc.disconnect();
+        gainNode.disconnect();
+      } catch {}
+    };
     osc.start(t);
     osc.stop(t + durSec + 0.01);
 
@@ -102,6 +108,12 @@ function playWebAudioChord(
       shimmerGain.gain.linearRampToValueAtTime(def.gain * 0.28, t + 0.01);
       shimmerGain.gain.exponentialRampToValueAtTime(0.0005, t + durSec);
       shimmer.connect(shimmerGain).connect(ctx.destination);
+      shimmer.onended = () => {
+        try {
+          shimmer.disconnect();
+          shimmerGain.disconnect();
+        } catch {}
+      };
       shimmer.start(t);
       shimmer.stop(t + durSec + 0.01);
     }

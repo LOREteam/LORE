@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import dynamic from "next/dynamic";
 import { m } from "motion/react";
 import type { ChatProfile } from "../../hooks/useChatProfile";
+import { useDialogFocusTrap } from "../../hooks/useDialogFocusTrap";
 import { useReducedMotion } from "../../hooks/useReducedMotion";
 import type { ChatMessage } from "../../lib/chatMessages";
 import { CHAT_RATE_LIMIT_MS } from "../../lib/chatRateLimit";
@@ -158,8 +159,18 @@ export const ChatWindow = React.memo(function ChatWindow({
     }
   }, [messages, scrollToBottom]);
 
+  const isMobileModalDialog = variant === "floating" && !isDesktopViewport && !showProfile;
+  const dialogTrapRef = useDialogFocusTrap<HTMLDivElement>(isMobileModalDialog, handleClosePanel);
+  const setChatRootNode = useCallback(
+    (node: HTMLDivElement | null) => {
+      rootRef.current = node;
+      dialogTrapRef.current = node;
+    },
+    [dialogTrapRef],
+  );
+
   useEffect(() => {
-    if (variant !== "floating" || showProfile) return;
+    if (variant !== "floating" || !isDesktopViewport || showProfile) return;
     const handleEscape = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented) return;
       event.preventDefault();
@@ -169,7 +180,7 @@ export const ChatWindow = React.memo(function ChatWindow({
     return () => {
       window.removeEventListener("keydown", handleEscape);
     };
-  }, [handleClosePanel, showProfile, variant]);
+  }, [handleClosePanel, isDesktopViewport, showProfile, variant]);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -586,10 +597,11 @@ export const ChatWindow = React.memo(function ChatWindow({
   return (
     <m.div
       id={CHAT_PANEL_ID}
-      ref={rootRef}
-      role="dialog"
-      aria-modal={variant === "floating" ? "false" : undefined}
+      ref={setChatRootNode}
+      role={variant === "floating" ? "dialog" : "region"}
+      aria-modal={variant === "floating" ? (!isDesktopViewport ? "true" : "false") : undefined}
       aria-label="Miner Chat"
+      tabIndex={variant === "floating" ? -1 : undefined}
       initial={variant === "floating" && !reducedMotion ? { opacity: 0, y: 12, scale: 0.97 } : false}
       animate={{ opacity: 1, y: 0, scale: 1 }}
       transition={reducedMotion ? { duration: 0 } : { duration: 0.18, ease: [0.23, 1, 0.32, 1] }}

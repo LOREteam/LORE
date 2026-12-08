@@ -1,15 +1,17 @@
 import { spawnSync } from "node:child_process";
-import { fileURLToPath } from "node:url";
-import { resolve } from "node:path";
 import { redactProofText } from "./redact-proof-output.mjs";
 import { parseSummaryTimeoutEnv } from "./summary-timeout.mjs";
+import {
+  countAssertionFailures,
+  extractJsonObject,
+  isDirectRun,
+  nonNegativeInteger,
+} from "./lib/summary-runner.mjs";
 import {
   resolveTrustedNpmCli,
   trustedNpmCommand,
   trustedNpmEnvironment,
 } from "./trusted-npm-cli.mjs";
-
-const MAX_ASSERTION_FAILURE_COUNT = 9999;
 
 export const INDEXER_STORAGE_REQUIRED_PROOF_FIELDS = Object.freeze([
   ["legacyRead", "legacyRead"],
@@ -47,33 +49,6 @@ export const INDEXER_STORAGE_REQUIRED_PROOF_FIELDS = Object.freeze([
   ["limitedEventReads", "limitedEventReads"],
   ["sameBlockEventOrdering", "sameBlockEventOrdering"],
 ]);
-
-function extractJsonObject(text) {
-  const start = text.indexOf("{");
-  const end = text.lastIndexOf("}");
-  if (start < 0 || end <= start) return null;
-  try {
-    return JSON.parse(text.slice(start, end + 1));
-  } catch {
-    return null;
-  }
-}
-
-function nonNegativeInteger(value) {
-  return Number.isSafeInteger(value) && value >= 0 ? value : 0;
-}
-
-function countAssertionFailures(text) {
-  const pattern = /\bAssertionError\b/g;
-  let count = 0;
-  let match = pattern.exec(text);
-  while (match !== null) {
-    count += 1;
-    if (count >= MAX_ASSERTION_FAILURE_COUNT) return MAX_ASSERTION_FAILURE_COUNT;
-    match = pattern.exec(text);
-  }
-  return count;
-}
 
 export function summarizeIndexerStorageResult(result) {
   const output = redactProofText(`${result?.stdout ?? ""}\n${result?.stderr ?? ""}`);
@@ -164,11 +139,7 @@ export function runIndexerStorageSummary({
   return { summary, exitCode: summary.status === "pass" ? 0 : 1 };
 }
 
-function isDirectRun() {
-  return Boolean(process.argv[1]) && resolve(process.argv[1]) === fileURLToPath(import.meta.url);
-}
-
-if (isDirectRun()) {
+if (isDirectRun(import.meta.url)) {
   try {
     const { exitCode } = runIndexerStorageSummary();
     process.exitCode = exitCode;

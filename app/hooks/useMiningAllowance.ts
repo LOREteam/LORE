@@ -14,7 +14,6 @@ import { log } from "../lib/logger";
 import { assertNormalFeeBudget } from "../lib/lineaFees";
 import {
   clearVerifiedPendingMiningApprovalState,
-  createPendingMiningAgreementClients,
   executeReservedMiningApprovalWalletSink,
   readAgreedPendingMiningAllowance,
   readAgreedPendingMiningApprovalNonce,
@@ -23,6 +22,7 @@ import {
   withPendingMiningApprovalLock,
   writePendingMiningApprovalState,
 } from "../lib/miningTxPath";
+import { getSharedPendingMiningAgreementClients } from "../lib/sharedAgreementClients";
 import type { GasOverrides, SilentSendFn } from "./useMining.types";
 import type { PendingApproveState, ReceiptState } from "./useMining.stateTypes";
 import { withMiningRpcTimeout } from "./useMining.shared";
@@ -138,7 +138,7 @@ export function useMiningAllowance({
   ensurePreferredWallet,
   onApprovalStageChange,
 }: UseMiningAllowanceOptions) {
-  const approvalAgreementClients = useMemo(() => createPendingMiningAgreementClients(), []);
+  const approvalAgreementClients = useMemo(() => getSharedPendingMiningAgreementClients(), []);
   const readAllowance = useCallback(
     async (actorAddress: `0x${string}`) => {
       const pc = readPublicClient();
@@ -255,6 +255,7 @@ export function useMiningAllowance({
         if (pendingApprovalState) {
           pendingApproveRef.current = {
             ...(pendingApprovalState.hash ? { hash: pendingApprovalState.hash } : {}),
+            ...(pendingApprovalState.approvedAmount ? { approvedAmount: pendingApprovalState.approvedAmount } : {}),
             submittedAt: pendingApprovalState.ts,
             nonce: pendingApprovalState.nonce,
           };
@@ -265,6 +266,7 @@ export function useMiningAllowance({
             spender: CONTRACT_ADDRESS,
             actor,
             nonce: pendingApproveRef.current.nonce,
+            approvedAmount: pendingApproveRef.current.approvedAmount ?? amountToApprove.toString(),
             ...(pendingApproveRef.current.hash ? { hash: pendingApproveRef.current.hash } : {}),
           });
           if (!migrated) {
@@ -330,11 +332,16 @@ export function useMiningAllowance({
             spender: CONTRACT_ADDRESS,
             actor,
             nonce: approvalNonce,
+            approvedAmount: amountToApprove.toString(),
           });
           if (!reservation) {
             throw new Error("Approval intent could not be persisted and verified; wallet approval is blocked.");
           }
-          pendingApproveRef.current = { submittedAt: reservation.ts, nonce: approvalNonce };
+          pendingApproveRef.current = {
+            submittedAt: reservation.ts,
+            nonce: approvalNonce,
+            approvedAmount: amountToApprove.toString(),
+          };
           const silentSend = readSilentSend();
           let approveHash: `0x${string}` | undefined;
           try {
@@ -374,7 +381,12 @@ export function useMiningAllowance({
           if (!submitted) {
             throw new Error("Submitted approval could not be persisted; manual reconciliation is required.");
           }
-          pendingApproveRef.current = { hash: approveHash, submittedAt: submitted.ts, nonce: approvalNonce };
+          pendingApproveRef.current = {
+            hash: approveHash,
+            submittedAt: submitted.ts,
+            nonce: approvalNonce,
+            approvedAmount: amountToApprove.toString(),
+          };
           onApprovalStageChange?.("approving", approveHash ?? null);
           await waitReceipt(approveHash);
           const submittedState = readPendingMiningApprovalState(
@@ -383,7 +395,7 @@ export function useMiningAllowance({
             CONTRACT_ADDRESS,
             actor,
           );
-          if (!submittedState?.hash || submittedState.hash !== approveHash) {
+          if (!submittedState?.hash || submittedState.hash !== approveHash.toLowerCase()) {
             throw new Error("Submitted approval state is unavailable; manual reconciliation is required.");
           }
           const recovery = await recoverPendingMiningApproval(approvalAgreementClients, submittedState);

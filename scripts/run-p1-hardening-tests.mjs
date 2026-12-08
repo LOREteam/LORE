@@ -65,6 +65,12 @@ const CORE_STEPS = [
   { id: "privy-login-accessibility", file: "scripts/test-privy-login-accessibility.ts", timeoutMs: 30_000 },
   { id: "motion-dialog-accessibility", file: "scripts/test-motion-dialog-accessibility.ts", timeoutMs: 30_000 },
   { id: "soak-pid-identity", file: "scripts/test-soak-supervisor-process-identity.mjs", timeoutMs: 45_000 },
+  { id: "new-features-v11", file: "scripts/test-new-features-v11.mjs", timeoutMs: 30_000 },
+  { id: "season-xp-prune", file: "scripts/test-season-xp-prune.ts", timeoutMs: 30_000 },
+  { id: "season-xp-incremental-cache", file: "scripts/test-season-xp-incremental-cache.ts", timeoutMs: 30_000 },
+  { id: "jackpot-event-storage", file: "scripts/test-jackpot-event-storage.ts", timeoutMs: 30_000 },
+  { id: "unified-activity-ledger", file: "scripts/test-unified-activity-ledger.mjs", timeoutMs: 30_000 },
+  { id: "load-http-bounded-stats", file: "scripts/test-load-http-bounded-stats.mjs", timeoutMs: 30_000, directNode: true },
   {
     id: "performance-evidence-verifier",
     file: "scripts/verify-p1-performance-evidence.mjs",

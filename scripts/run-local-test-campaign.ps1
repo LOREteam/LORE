@@ -14,7 +14,9 @@ if ($PSVersionTable.PSVersion.Major -ge 7) {
   $PSNativeCommandUseErrorActionPreference = $false
 }
 $repoRoot = Split-Path -Parent $PSScriptRoot
-$runtime = Join-Path $repoRoot '.tmp-npm-runtime-115\node.exe'
+$privateRuntime = Join-Path $repoRoot '.tmp-npm-runtime-115\node.exe'
+$systemNode = Get-Command node.exe -ErrorAction SilentlyContinue
+$runtime = if (Test-Path -LiteralPath $privateRuntime -PathType Leaf) { $privateRuntime } elseif ($null -ne $systemNode) { $systemNode.Source } else { $privateRuntime }
 $campaignRoot = Join-Path $repoRoot 'artifacts\test-campaign-2026-08-20'
 $campaignDirectory = Join-Path $campaignRoot $CampaignId
 $summaryPath = Join-Path $campaignDirectory 'local-test-campaign.jsonl'
@@ -105,7 +107,7 @@ function Get-CampaignRegularFileSnapshot([string]$Path) {
 
 function Get-CampaignProtectedDatabaseSnapshot {
   $records = [Collections.Generic.List[string]]::new()
-  foreach ($relativePath in @('data\lore-v10.sqlite', 'data\lore-v10.sqlite-wal', 'data\lore-v10.sqlite-shm')) {
+  foreach ($relativePath in @('data\lore.sqlite', 'data\lore.sqlite-wal', 'data\lore.sqlite-shm')) {
     $fullPath = Join-Path $repoRoot $relativePath
     if (-not (Test-Path -LiteralPath $fullPath)) { [void]$records.Add("$relativePath`0absent"); continue }
     $snapshot = Get-CampaignRegularFileSnapshot $fullPath

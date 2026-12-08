@@ -1,5 +1,6 @@
 import { getAddress } from "viem";
 import {
+  SUPPORTED_MINING_TRANSACTION_TYPES,
   createPendingMiningAgreementClients,
   waitForPendingMiningReceiptAgreement,
   type PendingMiningTxClients,
@@ -7,7 +8,6 @@ import {
 
 const HEX_RE = /^0x(?:[0-9a-fA-F]{2})*$/;
 const HASH_RE = /^0x[0-9a-fA-F]{64}$/;
-const SUPPORTED_TRANSACTION_TYPES = new Set(["legacy", "eip2930", "eip1559"]);
 
 export class ClaimTransactionIntentError extends Error {
   constructor() {
@@ -77,7 +77,7 @@ export function assertClaimTransactionMatchesIntent(
     normalizedAddress(transaction.to) !== normalizedAddress(intent.contract) ||
     transaction.value !== 0n ||
     normalizedInput !== expectedInput ||
-    !SUPPORTED_TRANSACTION_TYPES.has(transactionType)
+    !SUPPORTED_MINING_TRANSACTION_TYPES.has(transactionType)
   ) {
     throw new ClaimTransactionIntentError();
   }

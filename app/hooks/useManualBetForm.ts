@@ -4,7 +4,11 @@ import { useEffect, useMemo, useState } from "react";
 import { APP_CHAIN_ID, CONTRACT_ADDRESS, MIN_BET_PER_TILE_LINEA } from "../lib/constants";
 import { formatDecimalTextFixed } from "../lib/balanceFormatting";
 import { normalizeDecimalInput, safeParseFloat, validateBetAmount } from "../lib/utils";
-import { parseLineaAmountWei } from "../lib/tokenAmountMath";
+import {
+  formatLineaAmountFixed,
+  formatLineaWeiDisplayNumber,
+  parseLineaAmountWei,
+} from "../lib/tokenAmountMath";
 
 const LEGACY_MANUAL_BET_AMOUNT_KEY = "lineaore:manual-bet-amount:v1";
 const MANUAL_BET_AMOUNT_KEY = `lineaore:manual-bet-amount:v2:${APP_CHAIN_ID}:${CONTRACT_ADDRESS.toLowerCase()}`;
@@ -100,8 +104,13 @@ export function persistManualBetAmountAfterRestore(
 }
 
 function formatManualNumberDisplay(value: number | null | undefined, fractionDigits = 2) {
-  if (typeof value !== "number" || !Number.isFinite(value)) return fractionDigits > 0 ? `0.${"0".repeat(fractionDigits)}` : "0";
-  return formatDecimalTextFixed(String(value), fractionDigits) ?? (fractionDigits > 0 ? `0.${"0".repeat(fractionDigits)}` : "0");
+  const safeDigits = Math.max(0, Math.min(18, Math.trunc(fractionDigits)));
+  const zeroFallback = safeDigits > 0 ? `0.${"0".repeat(safeDigits)}` : "0";
+  if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) return zeroFallback;
+  const plainText = Math.abs(value) < 1e20
+    ? value.toFixed(Math.min(20, Math.max(safeDigits + 4, 8)))
+    : BigInt(Math.trunc(value)).toString();
+  return formatDecimalTextFixed(plainText, safeDigits) ?? zeroFallback;
 }
 
 interface UseManualBetFormOptions {
@@ -169,10 +178,24 @@ export function useManualBetForm({
   const manualInsufficient = exactTotalWei !== null && typeof balanceWei === "bigint"
     ? exactTotalWei > balanceWei
     : balance !== null && totalBet > 0 && totalBet > balance;
-  const lineaDeficit = manualInsufficient && balance !== null ? totalBet - balance : 0;
-  const totalBetDisplay = formatManualNumberDisplay(totalBet, 2);
-  const balanceDisplay = formatManualNumberDisplay(balance, 2);
-  const lineaDeficitDisplay = formatManualNumberDisplay(lineaDeficit, 2);
+  const lineaDeficitWei =
+    manualInsufficient && exactTotalWei !== null && typeof balanceWei === "bigint" && exactTotalWei > balanceWei
+      ? exactTotalWei - balanceWei
+      : null;
+  const lineaDeficit = lineaDeficitWei !== null
+    ? formatLineaWeiDisplayNumber(lineaDeficitWei)
+    : manualInsufficient && balance !== null
+      ? Math.max(0, totalBet - balance)
+      : 0;
+  const totalBetDisplay = exactTotalWei !== null
+    ? formatLineaAmountFixed(exactTotalWei, 2)
+    : formatManualNumberDisplay(totalBet, 2);
+  const balanceDisplay = typeof balanceWei === "bigint"
+    ? formatLineaAmountFixed(balanceWei, 2)
+    : formatManualNumberDisplay(balance, 2);
+  const lineaDeficitDisplay = lineaDeficitWei !== null
+    ? formatLineaAmountFixed(lineaDeficitWei, 2)
+    : formatManualNumberDisplay(lineaDeficit, 2);
   const disabledReason =
     readOnlyReason
       ? readOnlyReason

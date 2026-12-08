@@ -22,8 +22,19 @@ type CachedInitialLiveState = {
   expiresAt: number;
 };
 
+type CachedInitialRecentWins = {
+  wins: RecentWin[];
+  expiresAt: number;
+};
+
+type RecentWin = Awaited<ReturnType<typeof getRecentWinsPayloadForRender>>["wins"][number];
+
+const PAGE_RECENT_WINS_CACHE_MS = 4_000;
+
 let initialLiveStateCache: CachedInitialLiveState | null = null;
 let initialLiveStateInflight: Promise<LiveStatePayload | null> | null = null;
+let initialRecentWinsCache: CachedInitialRecentWins | null = null;
+let initialRecentWinsInflight: Promise<RecentWin[]> | null = null;
 
 function sanitizeInitialLiveState(payload: LiveStatePayload | null): LiveStatePayload | null {
   if (!payload) return null;
@@ -105,28 +116,58 @@ async function getInitialLiveState() {
   return payload;
 }
 
-async function getInitialRecentWins() {
-  const snapshot = loadRecentWinsSnapshot();
-  if (snapshot) {
-    void getRecentWinsPayloadForRender()
+function startInitialRecentWinsRefresh() {
+  if (!initialRecentWinsInflight) {
+    initialRecentWinsInflight = getRecentWinsPayloadForRender()
       .then((payload) => {
         saveRecentWinsSnapshot(payload);
-        return payload;
+        initialRecentWinsCache = {
+          wins: payload.wins,
+          expiresAt: Date.now() + PAGE_RECENT_WINS_CACHE_MS,
+        };
+        return payload.wins;
       })
-      .catch(() => undefined);
+      .catch(() => {
+        const previousWins = initialRecentWinsCache?.wins ?? [];
+        initialRecentWinsCache = {
+          wins: previousWins,
+          expiresAt: Date.now() + (previousWins.length > 0 ? PAGE_RECENT_WINS_CACHE_MS : 1_000),
+        };
+        return previousWins;
+      })
+      .finally(() => {
+        initialRecentWinsInflight = null;
+      });
+  }
+  return initialRecentWinsInflight;
+}
+
+async function getInitialRecentWins() {
+  const now = Date.now();
+  if (initialRecentWinsCache && initialRecentWinsCache.expiresAt > now) {
+    return initialRecentWinsCache.wins;
+  }
+
+  const snapshot = loadRecentWinsSnapshot();
+  if (snapshot) {
+    initialRecentWinsCache = {
+      wins: snapshot.wins,
+      expiresAt: now + PAGE_RECENT_WINS_CACHE_MS,
+    };
+    void startInitialRecentWinsRefresh();
     return snapshot.wins;
   }
 
-  const payload = await withTimeout(
-    getRecentWinsPayloadForRender().catch(() => null),
-    PAGE_RECENT_WINS_RENDER_WAIT_MS,
-  );
-  if (payload) {
-    saveRecentWinsSnapshot(payload);
-    return payload.wins;
+  if (initialRecentWinsCache) {
+    void startInitialRecentWinsRefresh();
+    return initialRecentWinsCache.wins;
   }
 
-  return [];
+  const wins = await withTimeout(
+    startInitialRecentWinsRefresh(),
+    PAGE_RECENT_WINS_RENDER_WAIT_MS,
+  );
+  return wins ?? [];
 }
 
 export async function LorePage({ initialTab = "hub" }: { initialTab?: TabId } = {}) {

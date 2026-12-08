@@ -931,11 +931,14 @@ export async function buildLiveStatePayload(): Promise<LiveStatePayload> {
     fetchedAt: Date.now(),
   };
 
+  return payload;
+}
+
+export function persistIndexedLiveStateSnapshot() {
   const indexedSnapshot = buildStoredLiveStateBootstrap();
   if (indexedSnapshot) {
     saveLiveStateSnapshot(indexedSnapshot, "indexed");
   }
-  return payload;
 }
 
 export async function getLiveStatePayloadWithSnapshotFallback(): Promise<LiveStatePayload> {

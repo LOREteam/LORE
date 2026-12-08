@@ -66,6 +66,8 @@ interface UseMiningOrchestrationOptions {
     progress?: string | null;
   }) => void;
   setAutoMinePhase: (phase: AutoMinePhase) => void;
+  readOnlyReason?: string | null;
+  wrongNetwork?: boolean;
 }
 
 const NETWORK_RETRY_MAX = 120;
@@ -116,6 +118,8 @@ export function useMiningOrchestration({
   activateAutoMineUi,
   deactivateAutoMineUi,
   setAutoMinePhase,
+  readOnlyReason = null,
+  wrongNetwork = false,
 }: UseMiningOrchestrationOptions) {
   const autoMineController = useMemo(
     () =>
@@ -371,6 +375,8 @@ export function useMiningOrchestration({
     hasPreferredActor,
     isAutoMining,
     publicClientReady: Boolean(publicClient),
+    readOnlyReason,
+    wrongNetwork,
     restoreAttemptedRef,
     runAutoMining,
     sessionExpiredErrorRef,

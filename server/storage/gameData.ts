@@ -9,6 +9,7 @@ import {
   type JackpotStorageRow,
   type JsonMap,
   MAX_INDEXER_EVENT_ID_LENGTH,
+  PRUNED_THROUGH_EPOCH_META_KEY,
   type RewardClaimStorageRow,
   SCOPED_BETS_TABLE,
   SCOPED_EPOCHS_TABLE,
@@ -16,6 +17,7 @@ import {
   SCOPED_JACKPOTS_TABLE,
   SCOPED_PROTOCOL_FEE_FLUSHES_TABLE,
   SCOPED_REWARD_CLAIMS_TABLE,
+  SCOPED_STANDING_ORDERS_TABLE,
   SCOPED_USER_ACTIVITY_TABLE,
   USER_ACTIVITY_TYPES,
   type UserActivityPage,
@@ -25,6 +27,7 @@ import {
   bumpPublicReadModelRevision,
   bumpSeasonXpDataRevision,
   didStatementChangeRow,
+  getMetaNumber,
   intToBool,
   isSafePositiveInteger,
   normalizeIndexerBlockHash,
@@ -296,6 +299,72 @@ export function getUserEarliestBetWon(user: string): boolean {
   return tileIds.includes(winningTile);
 }
 
+function collectStandingOrderParticipatingEpochs(
+  normalizedUser: string,
+  options: { beforeEpoch?: number | null; maxCollect?: number } = {},
+): number[] {
+  const orders = prepareCached(`
+    SELECT start_epoch, end_epoch, cancelled_from_epoch
+    FROM ${SCOPED_STANDING_ORDERS_TABLE}
+    WHERE scope = ? AND user = ?
+    ORDER BY end_epoch DESC, start_epoch DESC
+  `).all(CURRENT_STORAGE_SCOPE, normalizedUser) as Array<{
+    start_epoch?: unknown;
+    end_epoch?: unknown;
+    cancelled_from_epoch?: unknown;
+  }>;
+  if (orders.length === 0) return [];
+
+  const currentEpochMeta = getMetaNumber("currentEpoch") ?? 0;
+  const maxResolvedRow = prepareCached(`
+    SELECT MAX(epoch) AS max_epoch
+    FROM ${SCOPED_EPOCHS_TABLE}
+    WHERE scope = ?
+  `).get(CURRENT_STORAGE_SCOPE) as { max_epoch?: unknown } | undefined;
+  const maxResolvedEpoch =
+    typeof maxResolvedRow?.max_epoch === "number" && isSafePositiveInteger(maxResolvedRow.max_epoch)
+      ? maxResolvedRow.max_epoch
+      : 0;
+  const activeUpperEpoch = Math.max(
+    Number.isSafeInteger(currentEpochMeta) && currentEpochMeta > 0 ? currentEpochMeta : 0,
+    maxResolvedEpoch,
+  );
+  if (activeUpperEpoch <= 0) return [];
+
+  const beforeEpoch = options.beforeEpoch;
+  const maxCollect = options.maxCollect;
+  const result = new Set<number>();
+
+  for (const order of orders) {
+    const startEpoch = Number(order.start_epoch ?? 0);
+    const endEpoch = Number(order.end_epoch ?? 0);
+    const cancelledFrom =
+      order.cancelled_from_epoch == null ? null : Number(order.cancelled_from_epoch);
+    if (!isSafePositiveInteger(startEpoch) || !isSafePositiveInteger(endEpoch) || endEpoch < startEpoch) {
+      continue;
+    }
+    const effectiveEnd =
+      cancelledFrom !== null && isSafePositiveInteger(cancelledFrom)
+        ? Math.min(endEpoch, cancelledFrom - 1)
+        : endEpoch;
+    let upper = Math.min(effectiveEnd, activeUpperEpoch);
+    if (beforeEpoch !== undefined && beforeEpoch !== null && isSafePositiveInteger(beforeEpoch)) {
+      upper = Math.min(upper, beforeEpoch - 1);
+    }
+    if (upper < startEpoch) continue;
+
+    const lower =
+      maxCollect !== undefined && maxCollect > 0
+        ? Math.max(startEpoch, upper - maxCollect + 1)
+        : startEpoch;
+    for (let ep = upper; ep >= lower; ep -= 1) {
+      result.add(ep);
+    }
+  }
+
+  return Array.from(result).sort((a, b) => b - a);
+}
+
 export function getUserParticipatingEpochs(user: string, limit?: number) {
   const normalized = normalizeWallet(user);
   const rows = (
@@ -315,9 +384,16 @@ export function getUserParticipatingEpochs(user: string, limit?: number) {
         `).all(CURRENT_STORAGE_SCOPE, normalized)
   ) as Array<Record<string, unknown>>;
 
-  return rows
+  const betEpochs = rows
     .map((row) => parseSafePositiveIntegerString(String(row.epoch ?? "")))
     .filter((epoch): epoch is number => epoch !== null);
+  const standingEpochs = collectStandingOrderParticipatingEpochs(normalized, {
+    maxCollect: limit,
+  });
+  if (standingEpochs.length === 0) return betEpochs;
+
+  const merged = Array.from(new Set([...betEpochs, ...standingEpochs])).sort((a, b) => b - a);
+  return limit ? merged.slice(0, limit) : merged;
 }
 
 export function getUserParticipatingEpochPage(
@@ -345,16 +421,36 @@ export function getUserParticipatingEpochPage(
         `).all(CURRENT_STORAGE_SCOPE, normalized, limit + 1)
   ) as Array<Record<string, unknown>>;
 
-  const epochs = rows
-    .slice(0, limit)
+  const betEpochs = rows
     .map((row) => parseSafePositiveIntegerString(String(row.epoch ?? "")))
     .filter((epoch): epoch is number => epoch !== null);
-  const hasMore = rows.length > limit;
+  const standingEpochs = collectStandingOrderParticipatingEpochs(normalized, {
+    beforeEpoch: isSafePositiveInteger(beforeEpoch ?? 0) ? beforeEpoch : null,
+    maxCollect: limit + 1,
+  });
+
+  const merged =
+    standingEpochs.length === 0
+      ? betEpochs
+      : Array.from(new Set([...betEpochs, ...standingEpochs])).sort((a, b) => b - a);
+
+  const epochs = merged.slice(0, limit);
+  const hasMore = merged.length > limit;
 
   return {
     epochs,
     hasMore,
     nextCursor: hasMore && epochs.length > 0 ? epochs[epochs.length - 1] : null,
+  };
+}
+
+export function getClaimCandidatesProvenance() {
+  const prunedThrough = getMetaNumber(PRUNED_THROUGH_EPOCH_META_KEY);
+  const indexedThroughBlock = getCanonicalLastIndexedBlock();
+  return {
+    prunedThroughEpoch:
+      prunedThrough !== null && isSafePositiveInteger(prunedThrough) ? prunedThrough : null,
+    indexedThroughBlock: indexedThroughBlock !== null ? indexedThroughBlock.toString() : null,
   };
 }
 

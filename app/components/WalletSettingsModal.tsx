@@ -24,6 +24,33 @@ const SECTIONS: Array<{ id: WalletSettingsSection; label: string }> = [
   { id: "scan" as const, label: "Scan" },
 ];
 
+const LOCAL_PENDING_STORAGE_PREFIXES = [
+  "lineaore:pending-mining-tx",
+  "lineaore:pending-mining-approval",
+] as const;
+
+export function hasStoredLocalPendingMiningOrApproval(): boolean {
+  if (typeof window === "undefined") return false;
+  try {
+    const storage = window.localStorage;
+    for (let i = 0; i < storage.length; i += 1) {
+      const key = storage.key(i);
+      if (
+        key &&
+        LOCAL_PENDING_STORAGE_PREFIXES.some((prefix) => key === prefix || key.startsWith(`${prefix}:`))
+      ) {
+        const raw = storage.getItem(key);
+        if (raw && raw.trim().length > 0 && raw.trim() !== "null" && raw.trim() !== "{}") {
+          return true;
+        }
+      }
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
 export const WalletSettingsModal = React.memo(function WalletSettingsModal({
   isOpen,
   onClose,
@@ -81,6 +108,7 @@ export const WalletSettingsModal = React.memo(function WalletSettingsModal({
   isRefreshingPendingTx,
   isCancellingPendingTx,
   isReconcilingPendingTx,
+  hasPendingMiningApproval = false,
   onRefreshPendingTx,
   onCancelPendingTx,
   onReconcilePendingTx,
@@ -103,14 +131,36 @@ export const WalletSettingsModal = React.memo(function WalletSettingsModal({
     hasAuthenticatedWallet ? "all" : "overview",
   );
   const [advancedOpen, setAdvancedOpen] = useState(false);
+  const [hasLocalPendingState, setHasLocalPendingState] = useState(false);
+  const refreshLocalPendingState = React.useCallback(() => {
+    setHasLocalPendingState(hasStoredLocalPendingMiningOrApproval());
+  }, []);
+
+  React.useEffect(() => {
+    if (!isOpen) return;
+    refreshLocalPendingState();
+  }, [hasPendingMiningApproval, isOpen, isReconcilingPendingTx, pendingTransactionStatus, refreshLocalPendingState]);
+
+  const handleReconcileWithLocalRefresh = React.useCallback(async () => {
+    if (!onReconcilePendingTx) return;
+    try {
+      await onReconcilePendingTx();
+    } finally {
+      refreshLocalPendingState();
+    }
+  }, [onReconcilePendingTx, refreshLocalPendingState]);
+
   const dialogRef = useDialogFocusTrap<HTMLDivElement>(isOpen, onClose);
 
   if (!isOpen) return null;
 
+  const effectiveHasLocalPendingState = hasLocalPendingState || hasPendingMiningApproval;
   const hasPendingBlockage =
     Boolean(pendingTransactionStatus && pendingTransactionStatus.nonceGap > 0) ||
+    effectiveHasLocalPendingState ||
     isRefreshingPendingTx ||
-    isCancellingPendingTx;
+    isCancellingPendingTx ||
+    Boolean(isReconcilingPendingTx);
   const showAdvancedDiagnostics = advancedOpen || hasPendingBlockage;
 
   const overviewPanelNode = (
@@ -179,12 +229,13 @@ export const WalletSettingsModal = React.memo(function WalletSettingsModal({
         >
           <WalletSettingsPendingTxPanel
             pendingTransactionStatus={pendingTransactionStatus}
+            hasLocalPendingState={effectiveHasLocalPendingState}
             isRefreshingPendingTx={isRefreshingPendingTx}
             isCancellingPendingTx={isCancellingPendingTx}
             isReconcilingPendingTx={isReconcilingPendingTx}
             onRefreshPendingTx={onRefreshPendingTx}
             onCancelPendingTx={onCancelPendingTx}
-            onReconcilePendingTx={onReconcilePendingTx}
+            onReconcilePendingTx={onReconcilePendingTx ? handleReconcileWithLocalRefresh : undefined}
           />
         </div>
       )}

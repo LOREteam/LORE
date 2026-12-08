@@ -376,8 +376,11 @@ export function deriveAutoMinerAction({
     return { disabled: true, label: "DEMO MANUAL ONLY", variant: "locked" };
   }
   const walletCta = deriveWalletCta({ walletConnected, walletAuthenticated, embeddedWalletSyncing, walletSetupCreating });
+  if (!isPending && !readOnlyReason && autoMinePhase === "session-expired") {
+    return { disabled: false, label: "RE-LOGIN WALLET", variant: "danger" };
+  }
   const disabled = (Boolean(readOnlyReason) && !isAutoMining) || walletCta === "creating" || walletCta === "syncing" || (walletCta === "ready" && (
-    isDisabled || autoMinePhase === "retry-wait" || autoMinePhase === "session-expired"
+    isDisabled || autoMinePhase === "retry-wait"
   ));
   const label = isPending
     ? "TX PENDING"
@@ -385,28 +388,24 @@ export function deriveAutoMinerAction({
       ? "BETTING PAUSED"
       : autoMinePhase === "retry-wait"
         ? "RESUME PENDING"
-        : autoMinePhase === "session-expired"
-          ? "SESSION EXPIRED"
-          : walletCta === "login"
-              ? "LOGIN TO START"
-              : walletCta === "create"
-                ? "CREATE WALLET"
-                : walletCta === "creating"
-                  ? "CREATING WALLET..."
-                  : walletCta === "syncing" || (!liveStateReady && !coldBootDefaults)
+        : walletCta === "login"
+            ? "LOGIN TO START"
+            : walletCta === "create"
+              ? "CREATE WALLET"
+              : walletCta === "creating"
+                ? "CREATING WALLET..."
+                : walletCta === "syncing" || (!liveStateReady && !coldBootDefaults)
                   ? "SYNCING..."
-              : lowEthForGas
-                ? "LOW ETH FOR GAS"
-                : "START BOT";
+                  : lowEthForGas
+                    ? "LOW ETH FOR GAS"
+                    : "START BOT";
   const variant: MiningActionVariant = walletCta === "login" || walletCta === "create"
     ? "primary"
-    : autoMinePhase === "session-expired"
-      ? "danger"
-      : isPending || walletCta === "creating" || walletCta === "syncing" || autoMinePhase === "retry-wait" || (!liveStateReady && !coldBootDefaults)
-        ? "pending"
-        : disabled
-          ? "locked"
-          : "primary";
+    : isPending || walletCta === "creating" || walletCta === "syncing" || autoMinePhase === "retry-wait" || (!liveStateReady && !coldBootDefaults)
+      ? "pending"
+      : disabled
+        ? "locked"
+        : "primary";
   return { disabled, label, variant };
 }
 
@@ -449,8 +448,8 @@ export function getAutoMinePhaseMeta(phase: AutoMinePhase) {
       return {
         label: "Session Expired",
         badgeClass: "text-red-200",
-        defaultProgress: "Log out, log in again, then reload this page to resume.",
-        detail: "The embedded wallet session expired and needs a fresh login.",
+        defaultProgress: "Wallet session expired — click Re-Login Wallet below to restore signing.",
+        detail: "Reconnect your Privy session in one click to resume automated rounds.",
       };
     case "idle":
     default:
