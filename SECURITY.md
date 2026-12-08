@@ -14,8 +14,8 @@ logs and screenshots.
 ## Current Scope
 
 The current supported review target is the repository's `LineaOreV11` release
-candidate (`contracts/LineaOreV11.sol`, V11.6 local hardening / V11.5 deployed
-on Linea Sepolia at `0xb5a2ef4521b47654f2c7939465af0514a7a8916f`), including
+candidate (`contracts/LineaOreV11.sol`, V11.6 deployed
+on Linea Sepolia at `0x753fcc552851e2de58151254101d16de26df13ce`), including
 its Solidity contract, transaction orchestration, indexer/API accounting,
 wallet recovery behavior, and production runtime configuration. Historical
 Sepolia deployments remain excluded in manifests, and findings should identify
