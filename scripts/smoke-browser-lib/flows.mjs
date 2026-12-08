@@ -407,13 +407,20 @@ export async function verifyMobileHubResponsiveGuards(page, timeoutMs) {
 
   const result = await page.evaluate(() => {
     const cards = [...document.querySelectorAll(".jackpot-vault-card")];
-    const jackpotCardsStacked = cards.length < 2 || cards.every((card, index) => {
-      if (index === 0) return true;
-      const previousCard = cards[index - 1];
-      if (!previousCard) return false;
-      const previous = previousCard.getBoundingClientRect();
-      const current = card.getBoundingClientRect();
-      return current.top >= previous.bottom && Math.abs(previous.left - current.left) < 2;
+    const rects = cards.map((card) => card.getBoundingClientRect());
+    const jackpotCardsFitCleanly = cards.length < 2 || rects.every((rect, index) => {
+      if (rect.width < 100 || rect.height < 32 || rect.left < -1 || rect.right > window.innerWidth + 1) {
+        return false;
+      }
+      for (let other = 0; other < index; other += 1) {
+        const prev = rects[other];
+        const overlapsHorizontally = rect.left < prev.right - 1 && prev.left < rect.right - 1;
+        const overlapsVertically = rect.top < prev.bottom - 1 && prev.top < rect.bottom - 1;
+        if (overlapsHorizontally && overlapsVertically) {
+          return false;
+        }
+      }
+      return true;
     });
     const targets = [
       document.querySelector('[aria-label="Open sidebar menu"]'),
@@ -428,13 +435,13 @@ export async function verifyMobileHubResponsiveGuards(page, timeoutMs) {
       .filter(({ width, height }) => width < 44 || height < 44);
     return {
       jackpotCardCount: cards.length,
-      jackpotCardsStacked,
+      jackpotCardsFitCleanly,
       horizontalOverflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
       undersized,
     };
   });
-  if (!result.jackpotCardsStacked) {
-    throw new Error(`430px jackpot cards must stack vertically when multiple cards render (count: ${result.jackpotCardCount})`);
+  if (!result.jackpotCardsFitCleanly) {
+    throw new Error(`430px jackpot cards must fit within viewport without overlapping (count: ${result.jackpotCardCount})`);
   }
   if (result.horizontalOverflow > 1) {
     throw new Error(`430px hub horizontal overflow: ${result.horizontalOverflow}px`);
