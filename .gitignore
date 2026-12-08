@@ -105,5 +105,5 @@ artifacts/solc/
 *.tsbuildinfo
 next-env.d.ts
 
-# local agent plugins
-.agents/plugins/agy-fast/
+# local agent rules and plugins
+/.agents/

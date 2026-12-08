@@ -10,7 +10,7 @@ Project-specific operating contract for `linea-miner`. Generic workflow, safety,
 - `config/` — ABI, env parsing, V11 Sepolia/Mainnet deployment manifests, runtime/public config.
 - `bot.ts`, `scripts/indexer.ts` — bot & chain indexer; `scripts/` — verification, proof, smoke, and deploy scripts.
 - `docs/current_state.md` — current repo truth (read summary, blockers, and next steps first). Use `docs/agent-progress.md` only for durable progress on multi-session or >5-file tasks.
-- `.agents/rules/gemini-drive-bridge.md` — Hybrid Gemini Web (`Neon xHigh` → `Carbon High` → Antigravity) offloading & quota-switching rule via Google Drive folder `Antigravity-Bridge-Miner` (`13ErC95FCuIMgvE3PImTsMueUf0j2ILkV`).
+- Local per-machine agent rules/plugins live under `.agents/` (gitignored).
 
 ## Project Safety & Boundaries
 
@@ -19,7 +19,7 @@ Project-specific operating contract for `linea-miner`. Generic workflow, safety,
 - Never open, checkpoint, restore, overwrite, delete, or mutate a configured persistent/external database (`LORE_DB_PATH`) for diagnostics; use an isolated clone or task-owned OS-temp `LORE_DB_PATH`.
 - Do not optimize away intentionally frequent user-visible refreshes: live game state and real-time UI freshness are product behavior.
 - Never claim real-world behavior from simulations alone; never revert unrelated worktree changes.
-- Keep secrets redacted (`.env*`, keys, mnemonics, Privy sessions, webhooks, Sentry DSNs, DB URLs, keyed RPC URLs). Exclude `.env*`, `.next/`, `.next-check/`, `.next-isolated/`, `.tmp/`, `artifacts/`, `cache/`, `coverage/`, `dist/`, `logs/`, `node_modules/`, `out/`, `playwright-report/`, `test-results/`, `typechain-types/`, and `*.tsbuildinfo` from recursive searches; keep `.codexignore` updated when new heavy generated paths appear.
+- Keep secrets redacted (`.env*`, keys, mnemonics, Privy sessions, webhooks, Sentry DSNs, DB URLs, keyed RPC URLs). Exclude `.env*`, `.next/`, `.next-check/`, `.next-isolated/`, `.tmp/`, `artifacts/`, `cache/`, `coverage/`, `dist/`, `logs/`, `node_modules/`, `out/`, `playwright-report/`, `test-results/`, `typechain-types/`, and `*.tsbuildinfo` from recursive searches.
 
 ## Web3 & Frontend Invariants
 

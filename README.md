@@ -1,121 +1,116 @@
-# LORE / Linea Miner
+# LORE — Linea On-Chain Mining Game
 
+**LORE** (`linea-miner`) is a real-time on-chain mining game built for the **Linea** EVM network. Players stake `LINEA` tokens across a **5×5 tile grid** in block-anchored epochs, competing for round pools, rollovers, Daily/Weekly jackpots, and Season XP rewards.
 
+## Highlights
 
-## Stack
+- **On-Chain Protocol (`LineaOreV11` / V11.6):**
+  - Block-anchored epochs with epoch-bound bitmap/packed wagering (`0xd2815478` / `betPacked`) and emergency commit-reveal fallback.
+  - **Vault & Standing Orders (Batch):** pre-fund once via EIP-2612 permit (`depositWithPermit`) or EIP-5792 atomic batch (`wallet_sendCalls`) and play up to 1,000 consecutive epochs with batched settlement.
+  - **Jackpots & Rollover:** automated 2h Daily and 72h Weekly jackpot pools plus empty-tile rollover carryover.
+  - **Reproducible Compilation:** `solc 0.8.36` with SHA-256 verified provenance (`contracts/LineaOreV11.compilation.json`) and `0` applicable compiler advisories.
+- **Web App & Wallet UX:**
+  - Embedded wallets via **Privy** (email & external EVM wallets via MetaMask, Coinbase Wallet, WalletConnect), silent transaction execution, Auto-Miner loop, and local/on-chain pending-tx reconciliation.
+  - Live game state via SSE (`/api/live-stream`), real-time Analytics, Leaderboards, Rewards & Season XP, Demo Mode, and wallet-authenticated Miner Chat.
+- **Hardened Single-Node Ops:**
+  - Dedicated Next.js web server, chain indexer (`scripts/indexer.ts`), keeper bot (`bot.ts`), and runtime monitor supervised independently via [ecosystem.config.cjs](ecosystem.config.cjs).
+  - SQLite persistence (`node:sqlite`) with contract-scoped isolation, scheduled backups, optional Upstash Redis for multi-replica shared rate limits/locks, CSP/security headers in [proxy.ts](proxy.ts), and Sentry sanitization.
 
-- Next.js 16 (App Router), React 19, TypeScript
-- wagmi + viem + Privy
-- local SQLite on the same server for chat + indexed game data
-- Optional Telegram alerts for keeper/supervisor
+## Tech Stack
+
+- **Frontend / API:** Next.js 16 (App Router), React 19, TypeScript, Tailwind CSS 4, Motion
+- **Web3:** Solidity `0.8.36` (`@openzeppelin/contracts`), `wagmi`, `viem`, `@privy-io/react-auth`, `@privy-io/wagmi`
+- **Persistence & Infra:** Node `24.x` (`node:sqlite`), optional Upstash Redis, PM2 (`ecosystem.config.cjs`), Sentry, Telegram/Resend alerting
+
+## Repository Structure
+
+```text
+├── app/                # Next.js App Router UI, dynamic tab/modal containers, hooks, API routes, /admin
+├── contracts/          # LineaOreV11.sol, compiler config, reproducible compilation manifest
+├── config/             # Generated ABI, publicConfig.ts, productionRuntime.ts, Sepolia/Mainnet manifests
+├── server/             # SQLite database layer, scoped storage modules, keeper signing safety
+├── scripts/            # Chain indexer, deployment scripts, test suites, proof/verification tooling
+├── public/             # Static assets, UI sprites, early-runtime.js
+├── docs/               # Current state, runbooks, checklists, design spec (docs/DESIGN.md), archive/
+├── .github/workflows/  # Linux & Windows CI + scheduled dependency security audits
+├── bot.ts              # Keeper bot (epoch resolution & jackpot maintenance)
+├── proxy.ts            # Next.js middleware (CSP & security headers)
+└── ecosystem.config.cjs# PM2 multi-process production topology
+```
 
 ## Requirements
 
-- Node.js `24.x` (pinned in `.nvmrc` and `package.json` `engines.node`)
-- npm `11.5.1` (pinned in `package.json` `packageManager` and verified by `scripts/trusted-npm-cli.mjs`)
+- **Node.js:** `24.x` (pinned in [.nvmrc](.nvmrc) and `package.json` `engines.node`)
+- **npm:** `11.5.1` (pinned in `package.json` `packageManager` and enforced by `scripts/trusted-npm-cli.mjs`)
 
-## Quick start
+## Quick Start
 
 ```bash
 npm install
 cp .env.example .env
 ```
 
-Then set at least:
+Configure at least:
+- `KEEPER_PRIVATE_KEY` — for keeper bot transactions (`bot.ts`)
+- `LORE_DB_PATH` — path to the SQLite database (keep outside the repo checkout in production; defaults to `data/lore.sqlite`)
 
-- `KEEPER_PRIVATE_KEY` for bot transactions
-- `LORE_DB_PATH` if you want the SQLite file outside the default `data/lore.sqlite`
+All optional and production variables are documented in [.env.example](.env.example) and [.env.local.example](.env.local.example).
 
-Useful optional vars are documented in `.env.example` and `.env.local.example`.
+> **Deployment source of truth:** Never copy a hardcoded contract address or deploy block from documentation into production without verifying the active deployment manifest ([config/lineaV11SepoliaDeploymentManifest.json](config/lineaV11SepoliaDeploymentManifest.json) or [config/lineaV11MainnetDeploymentManifest.json](config/lineaV11MainnetDeploymentManifest.json)) and [docs/current_state.md](docs/current_state.md).
 
-Important for future contract deployments:
+Key environment invariants for V11:
+- Mainnet uses `LINEA_NETWORK=mainnet`, `NEXT_PUBLIC_LINEA_NETWORK=mainnet`, `LINEA_CHAIN_ID=59144`, `NEXT_PUBLIC_LINEA_CHAIN_ID=59144`, and canonical `LINEA` ERC-20 `0x1789e0043623282D5DCc7F213d703C6D8BAfBB04`.
+- Keep `KEEPER_CONTRACT_ADDRESS`, `NEXT_PUBLIC_CONTRACT_ADDRESS`, `INDEXER_START_BLOCK`, and `NEXT_PUBLIC_CONTRACT_DEPLOY_BLOCK` matched to the same deployment.
+- Keep `NEXT_PUBLIC_CONTRACT_HAS_TOKEN_GETTER=1` and `NEXT_PUBLIC_CONTRACT_REQUIRES_EPOCH_BOUND_BETS=1` enabled so missing epoch-bound selectors fail before signing.
 
-- Do not copy a contract address or deploy block from this README. Treat the
-  active environment and `docs/current_state.md` as the deployment source of
-  truth, and keep every address/block pair internally consistent.
-- V11 (`contracts/LineaOreV11.sol`) must be compiled with
-  `contracts/LineaOreV11.compiler-config.json` and verified against
-  `contracts/LineaOreV11.compilation.json` via
-  `npm run proof:contract-compile:v11:summary` before deployment or cutover.
-- Set `LINEA_NETWORK` / `NEXT_PUBLIC_LINEA_NETWORK` to `mainnet` and
-  `LINEA_CHAIN_ID` / `NEXT_PUBLIC_LINEA_CHAIN_ID` to `59144` for production.
-- Set `KEEPER_CONTRACT_ADDRESS` for server routes and keeper bot.
-- Set `NEXT_PUBLIC_CONTRACT_ADDRESS` for the frontend.
-- Set `NEXT_PUBLIC_LINEA_TOKEN_ADDRESS` (`0x1789e0043623282D5DCc7F213d703C6D8BAfBB04` on Linea Mainnet).
-- Set `INDEXER_START_BLOCK` and `NEXT_PUBLIC_CONTRACT_DEPLOY_BLOCK` to the new deployment block.
-- Set `NEXT_PUBLIC_LINEA_RPCS` if you need to pin reliable production RPCs for wallet broadcast.
-- Keep `NEXT_PUBLIC_CONTRACT_HAS_TOKEN_GETTER=1` and
-  `NEXT_PUBLIC_CONTRACT_REQUIRES_EPOCH_BOUND_BETS=1` enabled for V11. This makes a
-  missing epoch-bound bitmap bet selector fail before signing instead of falling back.
+## Common Scripts
 
-## Scripts
+### Development & Runtime
+- `npm run dev` — run Next.js UI + bot/indexer supervisor together
+- `npm run dev:ui` — run Next.js frontend in dev mode
+- `npm run indexer` — run the chain indexer watcher filling SQLite from `INDEXER_START_BLOCK`
+- `npm run bot` — run keeper bot once (auto-loop inside `bot.ts`)
+- `npm run bot:supervisor` — supervise keeper bot + indexer with backoff
+- `npm run build` — hermetic production build (isolated `LORE_DB_PATH`)
+- `npm run build:sealed` — hermetic production build with sealed git/artifact provenance
+- `npm run start` — run production server on port `3001` (`npm run start:3000` uses port `3000`)
 
-- `npm run dev:ui` - run frontend in dev mode
-- `npm run indexer` - run the history/indexer watcher that fills SQLite from the deploy block
-- `npm run bot` - run keeper bot once (auto-loop inside bot)
-- `npm run bot:supervisor` - local/dev supervisor for bot + indexer with backoff
-- `npm run dev` - run UI + supervisor in parallel (`bot:supervisor` also starts the indexer)
-- `npm run build` - production build
-- `npm run start` - run production server on port `3001` (`npm run start:3000` serves default port `3000`)
-- `npm run health:prod` - fail-fast external health probe for runtime + data-sync
-- `npm run health:prod:summary` - compact health preflight; use full `health:prod`
-  for saved launch evidence
-- `npm run typecheck` - Next.js route type generation (`next typegen`) + TypeScript checks (`tsc --noEmit`)
-- `npm run lint` - ESLint checks
-- `npm run test:contract:v11:summary` - run local V11 EVM invariants
-- `npm run proof:contract-compile:v11:summary` - verify reproducible V11 Solidity compilation provenance
-- `npm run proof:contract-compiler-advisories:v11:summary` - verify compiler advisory coverage for `solc 0.8.36`
-- `npm run proof:contract-deployed:v11:mainnet-manifest:summary` - verify Linea Mainnet pre-deploy / deployed manifest parity
-- `npm run deploy:v11:mainnet` - dry-run (default) or confirmed Linea Mainnet V11 deployment
-- `npm run smoke:http` - smoke-check the local app/API on `http://localhost:3000` (pass `SMOKE_BASE_URL=http://127.0.0.1:3001` when running against `npm run start`)
-- `npm run smoke:browser` - click through the main UI in a real browser (Hub, Chat, Analytics, Leaderboards, White Paper, FAQ) using local Chrome/Edge
-- `npm run check` - run the normal local gate: lint, business logic tests,
-  fetch-timeout and stored-number parsing tests, P1 hardening suites, V11
-  contract invariants, indexer storage, SQLite operations, runtime monitoring
-  drill, build, typecheck, HTTP smoke, and browser smoke with Auto-Miner
-  failure/recovery scenarios enabled
+### Testing & Verification
+- `npm test` — run standalone `node --test` suite (milestone security, indexer, API, Web3 hook, and materialization suites)
+- `npm run typecheck` / `npm run typecheck:summary` — `next typegen` + `tsc --noEmit`
+- `npm run lint` / `npm run lint:summary` — ESLint across the workspace
+- `npm run test:logic:summary` — full isolated business-logic proof suite
+- `npm run test:p1-hardening:all:summary` — P1 security/runtime hardening suites + V11 EVM invariants
+- `npm run test:contract:v11:summary` — standalone LineaOreV11 EVM invariants & fuzz tests
+- `npm run baseline:bundle:summary` — verify production static JS/CSS bundle budgets
+- `npm run smoke:http` / `npm run smoke:browser` — HTTP and real-browser Playwright smoke tests
+- `npm run check:summary` — full local verification gate
 
-## Environment notes
+### Contract Provenance & Proofs
+- `npm run proof -- --list` — unified CLI dispatcher for all `proof:*` checks
+- `npm run proof:contract-compile:v11:summary` — verify reproducible `solc 0.8.36` compilation provenance
+- `npm run proof:contract-compiler-advisories:v11:summary` — verify `solc 0.8.36` compiler advisory coverage
+- `npm run proof:contract-deployed:v11:sepolia-manifest:summary` — verify active Linea Sepolia V11 manifest
+- `npm run proof:contract-deployed:v11:mainnet-manifest:summary` — verify Linea Mainnet V11 manifest readiness
+- `npm run deploy:v11:sepolia` / `npm run deploy:v11:mainnet` — dry-run by default; pass `-- --confirm` for live deployment
 
-- Never commit real secrets (`.env` is ignored by git).
-- Keep only templates in repo (`.env.example`, `.env.local.example`).
-- Any variable prefixed with `NEXT_PUBLIC_` is exposed to the client bundle.
-- Chat keeps only the latest 100 messages in SQLite; indexed game history is stored in full from the configured deploy/start block.
-- If you run only `npm run dev:ui`, gameplay works but indexed history/analytics storage will stay empty until `npm run indexer` (or `npm run dev`) is running against the same `LORE_DB_PATH`.
-- When the configured contract address changes, non-current contract-scoped indexer/storage data is retained by default. Set `LORE_ALLOW_CONTRACT_SCOPE_PURGE=1` only after taking a DB backup if you intentionally want startup to remove non-current scoped data and `data/lore-v*.sqlite*` artifacts.
+## Health, Monitoring & Production Topology
 
-## Health / Admin
+- **Health endpoints:** `/api/health/data-sync` (indexer lag, DB path, epoch coverage) and `/api/health/runtime` (cache/hot-API latency metrics), both gated behind diagnostics auth and surfaced in `/admin`.
+- **Health probes:** `npm run health:prod` / `npm run health:prod:summary` and `npm run monitor:runtime:summary`.
+- **Service isolation:** Run `lore-site`, `lore-bot`, `lore-indexer`, `lore-monitor`, and scheduled `lore-backup` / `lore-chain-audit` independently via [ecosystem.config.cjs](ecosystem.config.cjs) (do not rely on `npm run start:all` in production).
+- **Storage & RPC:** Keep `LORE_DB_PATH` on a persistent volume outside the repo checkout with scheduled backups (`npm run db:backup:summary`), configure a private `KEEPER_RPC_URL` for Mainnet writes, and configure Upstash Redis when running multiple web replicas.
+- **Contract ownership:** Use a Safe multisig (or timelock controlled by a Safe multisig) rather than a single EOA for live Mainnet ownership — see [docs/governance-migration.md](docs/governance-migration.md).
 
-- `/api/health/data-sync` shows whether indexed epochs/jackpots are actually being written to SQLite, plus the live `dbPath` and deploy block the server is using.
-- `/api/health/runtime` shows lightweight in-process hot-API metrics (cache hits, stale serves, background refreshes, latency).
-- `/admin` now surfaces both of those health views so you can quickly see whether the indexer/storage layer is healthy or the app is still relying on request-time fallbacks.
+## Documentation & Security
 
-## Security notes
+- [docs/current_state.md](docs/current_state.md) — current release-candidate state and deployment truth
+- [docs/production-runbook.md](docs/production-runbook.md) — host setup, backup/restore, and incident runbook
+- [docs/mainnet-readiness-checklist.md](docs/mainnet-readiness-checklist.md) & [docs/mainnet-status-board.md](docs/mainnet-status-board.md) — launch gates and rollout tracking
+- [docs/DESIGN.md](docs/DESIGN.md) — visual design system specification
+- [SECURITY.md](SECURITY.md) — vulnerability disclosure scope and security boundaries
+- [AGENTS.md](AGENTS.md) — repository operating contract and invariants
 
-- Private vulnerability reporting scope and research boundaries are documented in [SECURITY.md](SECURITY.md).
-- Frontend CSP/security headers are enforced in [proxy.ts](proxy.ts).
-- Mainnet startup now fails fast if critical runtime env is missing for web, indexer, bot, or DB-backed server paths.
-- Governance migration guidance for the next contract deployment is in `docs/governance-migration.md`.
-- Final pre-launch gate is documented in [docs/mainnet-readiness-checklist.md](docs/mainnet-readiness-checklist.md).
-- Current rollout status is tracked in [docs/mainnet-status-board.md](docs/mainnet-status-board.md).
+## License
 
-## Production topology
-
-- Treat the Next app, indexer, and keeper as separate long-running services. Do not rely on a single `npm run start:all` style process for production supervision.
-- The checked-in [ecosystem.config.cjs](ecosystem.config.cjs) reflects that split directly: `lore-site`, `lore-bot`, `lore-indexer`, `lore-monitor`, and scheduled `lore-backup` / `lore-chain-audit` jobs are supervised independently.
-- SQLite runs as a hardened single-node store with a persistent external volume (`LORE_DB_PATH` outside the repo checkout) and scheduled backups; optional Upstash Redis backs shared rate limiting, replay nonces, and keeper locks when configured.
-- Mainnet deploys should use an explicit private RPC via `KEEPER_RPC_URL`; do not rely on public fallback RPC ordering for production writes.
-- Keep `/api/health/runtime` and `/api/health/data-sync` behind secret-backed diagnostics access, and wire external alerts to stale indexer heartbeat / lag.
-- A concrete host-side runbook is in [docs/production-runbook.md](docs/production-runbook.md).
-
-## Deploy
-
-Recommended flow:
-
-1. `npm run lint`
-2. `npm run typecheck`
-3. `npm run build`
-4. `npm run smoke:http` against your local/prod-like server (`SMOKE_BASE_URL=http://127.0.0.1:3001` for `npm run start`)
-5. deploy with your preferred single-node host
-
-For contract deployments, do not keep a single EOA as live owner. Prefer a Safe multisig, or a timelock controlled by a Safe multisig.
+See [LICENSE](LICENSE).
