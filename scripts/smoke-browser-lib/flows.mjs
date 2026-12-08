@@ -647,7 +647,7 @@ export async function verifyAutoMinerFailureScenarios(page, options) {
           && !bodyText.includes("Recovery queued")
           && !bodyText.includes("Session Expired")
           && !bodyText.includes("RESUME PENDING")
-          && !bodyText.includes("SESSION EXPIRED");
+          && !bodyText.includes("RE-LOGIN WALLET");
       }, undefined, { timeout: scenarioTimeoutMs });
       console.log("PASS auto-miner failure-state override cleared");
     } catch {
@@ -675,7 +675,7 @@ export async function verifyAutoMinerFailureScenarios(page, options) {
     });
     await expectVisible(page.getByText("Session Expired", { exact: true }).first(), "auto-miner session-expired badge", scenarioTimeoutMs);
     await expectVisible(page.getByText("Session expired. Log out, log in again, then reload this page - the bot will auto-resume.", { exact: true }).first(), "auto-miner session-expired progress", scenarioTimeoutMs);
-    await expectVisible(page.getByText("SESSION EXPIRED", { exact: true }).first(), "auto-miner session-expired button", scenarioTimeoutMs);
+    await expectVisible(page.getByText("RE-LOGIN WALLET", { exact: true }).first(), "auto-miner session-expired button", scenarioTimeoutMs);
     console.log("PASS auto-miner session-expired scenario");
   } catch (error) {
     const diagnostics = await page.evaluate((storageKey) => {
