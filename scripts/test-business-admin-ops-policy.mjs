@@ -182,7 +182,11 @@ export function runAdminOpsPolicyTests() {
   assert.equal(miningHour.getMiningHourBannerPresentation(endedStatus), null);
 
   const miningHourRouteSource = readFileSync("app/api/mining-hour/route.ts", "utf8");
-  assert.match(miningHourRouteSource, /readAdminSession\(request\)/, "mining-hour mutations must require admin session");
+  assert.match(
+    miningHourRouteSource,
+    /readAdminSession\(request(?:,\s*undefined,\s*\{\s*throwOnStoreError:\s*true\s*\})?\)/,
+    "mining-hour mutations must require admin session",
+  );
   assert.match(miningHourRouteSource, /enforceSharedRateLimit/, "mining-hour route must enforce shared rate limits");
   assert.match(miningHourRouteSource, /readBoundedJsonBody/, "mining-hour POST must bound request body size");
 }

@@ -241,12 +241,11 @@ export function useLeaderboards(enabled: boolean) {
       }
 
       const nextData = normalizeLeaderboardsData(payload);
+      if (!mountedRef.current) return;
       const changed = !leaderboardsEqual(dataRef.current, nextData);
 
-      if (mountedRef.current) {
-        if (changed) {
-          setData(nextData);
-        }
+      if (changed) {
+        setData(nextData);
       }
       const now = Date.now();
       const shouldWriteCache =

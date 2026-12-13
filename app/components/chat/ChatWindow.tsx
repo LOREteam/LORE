@@ -264,8 +264,11 @@ export const ChatWindow = React.memo(function ChatWindow({
     };
 
     const scheduleMeasure = () => {
-      window.cancelAnimationFrame(frameId);
-      frameId = window.requestAnimationFrame(measureFloatingRect);
+      if (frameId !== 0) return;
+      frameId = window.requestAnimationFrame(() => {
+        frameId = 0;
+        measureFloatingRect();
+      });
     };
 
     const walletCard = document.getElementById("header-wallet-card");
@@ -293,19 +296,35 @@ export const ChatWindow = React.memo(function ChatWindow({
     return () => {
       window.clearTimeout(midTimer);
       window.clearTimeout(settleTimer);
-      window.cancelAnimationFrame(frameId);
+      if (frameId !== 0) window.cancelAnimationFrame(frameId);
       resizeObserver?.disconnect();
       window.removeEventListener("resize", scheduleMeasure);
       window.removeEventListener("scroll", scheduleMeasure);
     };
   }, [isDesktopViewport, variant]);
 
+  const scrollRafRef = useRef(0);
+  useEffect(() => {
+    return () => {
+      if (scrollRafRef.current !== 0) {
+        window.cancelAnimationFrame(scrollRafRef.current);
+        scrollRafRef.current = 0;
+      }
+    };
+  }, []);
+
   const handleScroll = useCallback(() => {
-    const el = listRef.current;
-    if (!el) return;
-    const isAtBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
-    stickToBottom.current = isAtBottom;
-    setShowJumpToLatest(!isAtBottom);
+    if (scrollRafRef.current !== 0) return;
+    scrollRafRef.current = window.requestAnimationFrame(() => {
+      scrollRafRef.current = 0;
+      const el = listRef.current;
+      if (!el) return;
+      const isAtBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
+      if (stickToBottom.current !== isAtBottom) {
+        stickToBottom.current = isAtBottom;
+        setShowJumpToLatest(!isAtBottom);
+      }
+    });
   }, []);
 
   const handleJumpToLatest = useCallback(() => {

@@ -99,7 +99,7 @@ function getTabMeta(tab: TabId) {
   };
 }
 
-export function MobileTabNav({ activeTab, onTabChange }: MobileTabNavProps) {
+export const MobileTabNav = React.memo(function MobileTabNav({ activeTab, onTabChange }: MobileTabNavProps) {
   return (
     <div className="lg:hidden">
       <div className="mobile-hud-nav fixed left-1.5 right-[3.85rem] z-[180] sm:left-4 sm:right-[4.5rem]">
@@ -144,4 +144,4 @@ export function MobileTabNav({ activeTab, onTabChange }: MobileTabNavProps) {
       </div>
     </div>
   );
-}
+});

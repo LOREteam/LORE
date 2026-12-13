@@ -140,10 +140,19 @@ export function useChat(walletAddress: string | null, options?: { open?: boolean
   const messagesRef = useRef(messages);
   const pollWarnAtRef = useRef(0);
   const sendWarnAtRef = useRef(0);
+  const mountedRef = useRef(false);
   const localAuth = useChatAuth(options?.auth ? null : walletAddress, "Verify wallet for chat");
   const { authReady, ensureChatAuth, refreshAuth, clearAuth } = options?.auth ?? localAuth;
 
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
   const commitMessages = useCallback((nextMessages: ChatMessage[]) => {
+    if (!mountedRef.current) return;
     const next = sortChatMessagesAsc(nextMessages).slice(-MESSAGES_LIMIT);
     messagesRef.current = next;
     setMessages(next);
@@ -203,7 +212,9 @@ export function useChat(walletAddress: string | null, options?: { open?: boolean
     const cooldown = createChatSendCooldown(durationMs, now);
     lastSentRef.current = cooldown.startedAt;
     sendCooldownUntilRef.current = cooldown.cooldownUntil;
-    setSendCooldownRemainingMs(cooldown.remainingMs);
+    if (mountedRef.current) {
+      setSendCooldownRemainingMs(cooldown.remainingMs);
+    }
   }, []);
 
   useEffect(() => {
@@ -222,16 +233,16 @@ export function useChat(walletAddress: string | null, options?: { open?: boolean
       pollRunning = true;
       try {
         const msgs = await fetchMessages(controller.signal);
-        if (controller.signal.aborted) return;
+        if (controller.signal.aborted || !mountedRef.current) return;
         const nextMessages = mergeLocalPendingMessages(msgs);
         if (!areMessagesEqual(messagesRef.current, nextMessages)) {
           commitMessages(nextMessages);
         }
-        setConnected(true);
+        if (mountedRef.current) setConnected(true);
         pollWarnAtRef.current = 0;
         failureCount = 0;
       } catch (err) {
-        if (controller.signal.aborted) return;
+        if (controller.signal.aborted || !mountedRef.current) return;
         setConnected(false);
         failureCount = Math.min(3, failureCount + 1);
         if (isNetworkFetchError(err)) {
@@ -315,9 +326,12 @@ export function useChat(walletAddress: string | null, options?: { open?: boolean
       try {
         const authOk = await ensureChatAuth();
         if (!authOk) {
-          setSendError("Wallet verification required to send messages.");
+          if (mountedRef.current) {
+            setSendError("Wallet verification required to send messages.");
+          }
           return false;
         }
+        if (!mountedRef.current) return false;
 
         addOptimisticMessage();
         let savedMessage: ChatMessage | null = null;
@@ -339,29 +353,39 @@ export function useChat(walletAddress: string | null, options?: { open?: boolean
 
         replaceOptimisticMessage(savedMessage);
         startSendCooldown(CHAT_RATE_LIMIT_MS);
-        setConnected(true);
-        setSendError(null);
+        if (mountedRef.current) {
+          setConnected(true);
+          setSendError(null);
+        }
         sendWarnAtRef.current = 0;
         return true;
       } catch (err) {
         commitMessages(reconcileChatSendAttempt(messagesRef.current, optimisticMessage, { ok: false, error: err }));
         if (isChatRateLimitError(err)) {
           startSendCooldown(err.retryAfterMs);
-          setSendError("Sending too fast. Please wait a moment and retry.");
+          if (mountedRef.current) {
+            setSendError("Sending too fast. Please wait a moment and retry.");
+          }
           warnChatNetworkOnce("[Chat] Send rate limited:", sendWarnAtRef, err);
         } else if (isNetworkFetchError(err)) {
-          setConnected(false);
-          setSendError("Network unavailable. Check your connection and retry.");
+          if (mountedRef.current) {
+            setConnected(false);
+            setSendError("Network unavailable. Check your connection and retry.");
+          }
           warnChatNetworkOnce("[Chat] Send network unavailable:", sendWarnAtRef, err);
         } else {
-          setConnected(false);
-          setSendError("Message could not be sent. Please try again.");
+          if (mountedRef.current) {
+            setConnected(false);
+            setSendError("Message could not be sent. Please try again.");
+          }
           warnChatNetworkOnce("[Chat] Send failed:", sendWarnAtRef, err);
         }
         return false;
       } finally {
         sendingRef.current = false;
-        setIsSending(false);
+        if (mountedRef.current) {
+          setIsSending(false);
+        }
       }
     },
     [walletAddress, clearAuth, commitMessages, ensureChatAuth, refreshAuth, startSendCooldown],

@@ -5,12 +5,9 @@
  * (100K+, 1M+) from overflowing carved stone tiles or readout bars.
  */
 
-const DECIMAL_TEXT_RE = /^(\d+)(?:\.(\d+))?$/;
+import { groupWholeDigits } from "./compactNumber";
 
-function addThousandsSeparators(wholeDigits: string): string {
-  const normalized = wholeDigits.replace(/^0+(?=\d)/, "") || "0";
-  return normalized.replace(/\B(?=(\d{3})+(?!\d))/g, ",");
-}
+const DECIMAL_TEXT_RE = /^(\d+)(?:\.(\d+))?$/;
 
 function trimTrailingZeros(decimalText: string): string {
   if (!decimalText.includes(".")) return decimalText;
@@ -55,7 +52,7 @@ export function formatHubCompactAmount(rawDecimalText: string, unit = "LINEA"): 
 
   const wholeRaw = match[1]!.replace(/^0+(?=\d)/, "") || "0";
   const fracRaw = match[2] ?? "";
-  const exactFormatted = `${addThousandsSeparators(wholeRaw)}${fracRaw ? `.${fracRaw}` : ""}`;
+  const exactFormatted = `${groupWholeDigits(wholeRaw)}${fracRaw ? `.${fracRaw}` : ""}`;
   const exactWithUnit = `${exactFormatted} ${unit}`;
 
   // Below 100,000: keep identical to the caller's canonical string.

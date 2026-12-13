@@ -1,4 +1,5 @@
 import { formatScaledUnitsFixed } from "./balanceFormatting";
+import { formatLineaAmountFixed } from "./tokenAmountMath";
 
 export const COMPACT_NUMBER_THRESHOLD = 100_000;
 
@@ -44,8 +45,9 @@ const COMPACT_TIERS: readonly CompactTier[] = [
   { minWhole: 100_000n, divisor: 1_000n, fractionDigits: 1, suffix: "K" },
 ];
 
-function groupWholeDigits(whole: string): string {
-  return whole.replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+export function groupWholeDigits(whole: string): string {
+  const normalized = whole.replace(/^0+(?=\d)/, "") || "0";
+  return normalized.replace(/\B(?=(\d{3})+(?!\d))/g, ",");
 }
 
 function roundDecimalPartsFixed(
@@ -207,4 +209,16 @@ export function formatCompactTokenDisplay(
     preserveBelowThreshold: false,
     groupBelowThreshold,
   });
+}
+
+const ONE_TOKEN_WEI = 10n ** 18n;
+
+export function formatCompactWeiAmount(wei: bigint, decimals = 2): string {
+  if (wei >= 1_000_000n * ONE_TOKEN_WEI) {
+    return `${formatLineaAmountFixed(wei / 1_000_000n, decimals)}M`;
+  }
+  if (wei >= 1_000n * ONE_TOKEN_WEI) {
+    return `${formatLineaAmountFixed(wei / 1_000n, decimals)}K`;
+  }
+  return formatLineaAmountFixed(wei, decimals);
 }

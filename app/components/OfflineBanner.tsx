@@ -1,8 +1,8 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import React, { useState, useEffect } from "react";
 
-export function OfflineBanner() {
+export const OfflineBanner = React.memo(function OfflineBanner() {
   // Start as null so server and client first paint match (no navigator on server).
   // After mount, set from navigator.onLine to avoid hydration mismatch.
   const [isOnline, setIsOnline] = useState<boolean | null>(null);
@@ -30,4 +30,4 @@ export function OfflineBanner() {
       No internet connection. Data may be outdated.
     </div>
   );
-}
+});

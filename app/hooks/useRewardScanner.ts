@@ -1657,6 +1657,7 @@ export function useRewardScanner(
     onRewardClaimed,
     prepareBatchClaimTx,
     prepareClaimTx,
+    publicClient,
     scanRewards,
     unclaimedWins,
     silentSend,

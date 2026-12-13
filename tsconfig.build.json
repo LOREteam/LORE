@@ -13,6 +13,8 @@
     "bot.ts",
     "instrumentation.ts",
     "instrumentation-client.ts",
+    "sentry.server.config.ts",
+    "sentry.edge.config.ts",
     ".next-isolated/types/**/*.ts"
   ],
   "exclude": [

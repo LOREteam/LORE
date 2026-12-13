@@ -353,9 +353,15 @@ function validateLiveState(result: Record<string, unknown>) {
   assert.equal(result.samePromise, true, "identical tile-user recovery must share the underlying promise");
   assert.deepEqual(result.deadlineResults, [null, null]);
   assert.ok(Number(result.deadlineCallCount) <= 2, "cooperative deadline must stop new RPC chunks");
-  assert.equal(result.boundedResult, null);
+  assert.deepEqual(
+    result.boundedResult,
+    Array.from({ length: 25 }, () => 0),
+    "clamped tail window must return bounded 25-tile counts within RPC budget",
+  );
   const ranges = result.boundedRanges as RpcRange[];
   assert.equal(ranges.length, 8, "tile-user recovery RPC call budget");
+  assert.equal(parseBlock(ranges[0]!.fromBlock), 920_001n, "tail window must clamp to the latest 80,000 blocks");
+  assert.equal(parseBlock(ranges[ranges.length - 1]!.toBlock), 1_000_000n, "tail window must terminate at toBlock");
   const queriedBlockWindows = ranges.reduce(
     (total, range) => total + parseBlock(range.toBlock) - parseBlock(range.fromBlock) + 1n,
     0n,

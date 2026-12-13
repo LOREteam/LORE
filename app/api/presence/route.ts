@@ -18,22 +18,24 @@ export const dynamic = "force-dynamic";
 const TELEMETRY_CACHE_TTL_MS = 45_000;
 const LIVE_STATE_SNAPSHOT_META_KEY = "snapshot:live-state:v1";
 
-interface CachedSidebarTelemetry {
-  revision: string;
+interface CachedSidebarEpochStats {
   builtAt: number;
-  activeMiners: number;
-  totalSeasonXp: number;
-  userSummaryByWallet: CachedSeasonXpBoard["userSummaryByWallet"];
   recentTiles: Array<{ epoch: string; tileId: number }>;
   coldestTile: { tileId: number; roundsAgo: number } | null;
   biggestWin: string | null;
   avgPool: number | null;
   maxPool: number | null;
+}
+
+interface SidebarTelemetrySnapshot extends CachedSidebarEpochStats {
+  activeMiners: number;
+  totalSeasonXp: number;
+  userSummaryByWallet: CachedSeasonXpBoard["userSummaryByWallet"];
   surgeActiveRounds: number | null;
 }
 
-let cachedTelemetry: CachedSidebarTelemetry | null = null;
-let telemetryInflight: Promise<CachedSidebarTelemetry | null> | null = null;
+let cachedEpochStats: CachedSidebarEpochStats | null = null;
+let epochStatsInflight: Promise<CachedSidebarEpochStats | null> | null = null;
 
 function parsePoolNumber(raw: string | undefined): number {
   if (!raw) return 0;
@@ -64,22 +66,12 @@ function readSurgeActiveRounds(): number | null {
   }
 }
 
-async function getSidebarTelemetry(): Promise<CachedSidebarTelemetry> {
-  const now = Date.now();
-  const xpRevision = getSeasonXpDataRevision();
-  const revision = `${xpRevision}:${readSurgeActiveRounds() ?? "na"}`;
-  if (
-    cachedTelemetry &&
-    cachedTelemetry.revision === revision &&
-    now - cachedTelemetry.builtAt < TELEMETRY_CACHE_TTL_MS
-  ) {
-    return cachedTelemetry;
+async function getSidebarEpochStats(now: number): Promise<CachedSidebarEpochStats> {
+  if (cachedEpochStats && now - cachedEpochStats.builtAt < TELEMETRY_CACHE_TTL_MS) {
+    return cachedEpochStats;
   }
 
-  const [epochs, xpBoard] = await Promise.all([
-    Promise.resolve().then(() => getRecentEpochs(200)),
-    getSharedSeasonXpBoard(xpRevision, now),
-  ]);
+  const epochs = await Promise.resolve().then(() => getRecentEpochs(200));
   const sortedEpochs = Object.entries(epochs)
     .map(([epoch, row]) => ({
       epoch,
@@ -147,21 +139,38 @@ async function getSidebarTelemetry(): Promise<CachedSidebarTelemetry> {
     biggestWin = null;
   }
 
-  // Season XP summary from shared non-blocking cache
-  cachedTelemetry = {
-    revision,
+  cachedEpochStats = {
     builtAt: now,
-    activeMiners: xpBoard.activeMiners,
-    totalSeasonXp: xpBoard.totalXp,
-    userSummaryByWallet: xpBoard.userSummaryByWallet,
     recentTiles,
     coldestTile,
     biggestWin,
     avgPool,
     maxPool: maxPool > 0 ? maxPool : null,
+  };
+  return cachedEpochStats;
+}
+
+async function getSidebarTelemetry(): Promise<SidebarTelemetrySnapshot> {
+  const now = Date.now();
+  const epochStatsPromise = epochStatsInflight ?? (epochStatsInflight = getSidebarEpochStats(now)
+    .catch(() => cachedEpochStats)
+    .finally(() => {
+      epochStatsInflight = null;
+    }));
+  const xpBoardPromise = getSharedSeasonXpBoard(getSeasonXpDataRevision(), now).catch(() => null);
+  const [epochStats, xpBoard] = await Promise.all([epochStatsPromise, xpBoardPromise]);
+  return {
+    builtAt: epochStats?.builtAt ?? now,
+    recentTiles: epochStats?.recentTiles ?? [],
+    coldestTile: epochStats?.coldestTile ?? null,
+    biggestWin: epochStats?.biggestWin ?? null,
+    avgPool: epochStats?.avgPool ?? null,
+    maxPool: epochStats?.maxPool ?? null,
+    activeMiners: xpBoard?.activeMiners ?? 0,
+    totalSeasonXp: xpBoard?.totalXp ?? 0,
+    userSummaryByWallet: xpBoard?.userSummaryByWallet ?? new Map(),
     surgeActiveRounds: readSurgeActiveRounds(),
   };
-  return cachedTelemetry;
 }
 
 export async function GET(request: NextRequest) {
@@ -189,15 +198,9 @@ export async function GET(request: NextRequest) {
     }
   }
 
-  const telemetryPromise = telemetryInflight ?? (telemetryInflight = getSidebarTelemetry()
-    .catch(() => null)
-    .finally(() => {
-      telemetryInflight = null;
-    }));
-
   const [price, telemetry] = await Promise.all([
     getCachedLineaPrice(1_200),
-    telemetryPromise,
+    getSidebarTelemetry().catch(() => null),
   ]);
 
   const userXpInfo = normalizedWallet && telemetry ? telemetry.userSummaryByWallet.get(normalizedWallet) ?? null : null;

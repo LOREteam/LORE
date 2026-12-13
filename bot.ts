@@ -129,6 +129,7 @@ function extractFeeOverrideFields(fees: Record<string, unknown> | null | undefin
 const ABI = RESOLVE_ABI;
 
 type ResolveActionName = "resolveEpoch" | "commitResolve" | "revealResolve" | "recommitResolve";
+const DEFAULT_RESOLVE_ACTION: ResolveActionName = "resolveEpoch";
 const VALID_RESOLVE_ACTIONS = new Set<ResolveActionName>([
   "resolveEpoch",
   "commitResolve",
@@ -236,7 +237,7 @@ function savePendingResolve(value: PendingResolve | null): PendingResolve | null
   return value;
 }
 
-function expectedResolveData(epoch: bigint, action: ResolveActionName = "commitResolve") {
+function expectedResolveData(epoch: bigint, action: ResolveActionName = DEFAULT_RESOLVE_ACTION) {
   return encodeFunctionData({
     abi: ABI,
     functionName: action,
@@ -267,7 +268,7 @@ function assertPendingResolveIntegrity(
     chainId: APP_CHAIN.id,
     signer: expectedSigner,
     to: contractAddress,
-    data: expectedResolveData(pending.epoch, pending.action ?? "resolveEpoch"),
+    data: expectedResolveData(pending.epoch, pending.action ?? DEFAULT_RESOLVE_ACTION),
     maxCostWei: KEEPER_SINGLE_TX_MAX_COST_WEI,
   });
 }
@@ -592,6 +593,10 @@ function shouldSendAlert(key: string, cooldownMs = ALERT_COOLDOWN_MS) {
 
 function escapeTelegramMarkdown(text: string): string {
   return text.replace(/([_*[\]`])/g, "\\$1");
+}
+
+function formatTelegramCodeText(text: string): string {
+  return escapeTelegramMarkdown(text.replace(/`/g, "'"));
 }
 
 async function sendTelegramAlert(text: string, key: string, cooldownMs = ALERT_COOLDOWN_MS) {
@@ -954,7 +959,7 @@ async function tryFeeBumpPendingResolve(options: {
   if (keeperBalance < requiredMaxCost) return null;
 
   const nextBumpCount = currentBumpCount + 1;
-  const action = pending.action ?? "resolveEpoch";
+  const action = pending.action ?? DEFAULT_RESOLVE_ACTION;
   const signingIntentHash = keccak256(toHex([
     `resolveEpoch:${action}:bump:${nextBumpCount}:v1`,
     APP_CHAIN.id.toString(),
@@ -1205,6 +1210,8 @@ async function startKeeperBot() {
             }
             if (receipt.status === "success") {
               revertAttemptByEpoch.delete(pending.epoch.toString());
+              consecutiveErrors = 0;
+              consecutiveNetworkErrors = 0;
               pendingResolve = savePendingResolve(null);
               await delay(1500);
               continue;
@@ -1422,17 +1429,23 @@ async function startKeeperBot() {
           epoch,
         );
         if (resolveStep.step === "already_resolved") {
+          consecutiveErrors = 0;
+          consecutiveNetworkErrors = 0;
           process.stdout.write(`\rEpoch #${epoch.toString()} | already resolved   `);
           await delay(400);
           continue;
         }
         if (resolveStep.step === "solo_standing_paused") {
+          consecutiveErrors = 0;
+          consecutiveNetworkErrors = 0;
           nextLoopDelayMs = 5000;
           process.stdout.write(`\rEpoch #${epoch.toString()} | solo standing order paused (balance protected)   `);
           await delay(nextLoopDelayMs);
           continue;
         }
         if (resolveStep.step === "wait_reveal") {
+          consecutiveErrors = 0;
+          consecutiveNetworkErrors = 0;
           nextLoopDelayMs = 800;
           process.stdout.write(
             `\rEpoch #${epoch.toString()} | committed, awaiting reveal block #${(resolveStep.revealBlock + 1n).toString()} (head #${resolveStep.headBlock.toString()})   `,
@@ -1461,17 +1474,21 @@ async function startKeeperBot() {
           const errStr = errMessage.toLowerCase();
           const safeErr = describeKeeperError(errMessage);
           if (isSkippableResolveError(errStr)) {
+            consecutiveErrors = 0;
+            consecutiveNetworkErrors = 0;
             console.log(`Epoch ${epoch.toString()} skipped (${safeErr})`);
             await delay(1500);
           } else {
             await sendTelegramAlert(
-              `resolve tx error on epoch \`${epoch.toString()}\`\n\`${escapeTelegramMarkdown(safeErr)}\``,
+              `resolve tx error on epoch \`${epoch.toString()}\`\n\`${formatTelegramCodeText(safeErr)}\``,
               "resolve-tx-error",
             );
             throw txErr;
           }
         }
       } else {
+        consecutiveErrors = 0;
+        consecutiveNetworkErrors = 0;
         const display = isResolved
           ? "resolved"
           : secondsLeft <= 0
@@ -1493,7 +1510,7 @@ async function startKeeperBot() {
       } else {
         consecutiveNetworkErrors = 0;
       }
-      if (isSkippableResolveError(low) || low.includes("0x22daea9a")) {
+      if (isSkippableResolveError(low)) {
         console.log(`\n[skip] ${safeMessage}`);
       } else {
         console.log(`\nKeeper error: ${safeMessage}`);
@@ -1501,21 +1518,23 @@ async function startKeeperBot() {
 
       if (consecutiveNetworkErrors >= 3) {
         await sendTelegramAlert(
-          `network/rpc instability x${consecutiveNetworkErrors}\n\`${safeMessage}\``,
+          `network/rpc instability x${consecutiveNetworkErrors}\n\`${formatTelegramCodeText(safeMessage)}\``,
           "rpc-instability",
           10 * 60_000,
         );
       }
       if (consecutiveErrors >= 5) {
         await sendTelegramAlert(
-          `consecutive errors x${consecutiveErrors}\n\`${safeMessage}\``,
+          `consecutive errors x${consecutiveErrors}\n\`${formatTelegramCodeText(safeMessage)}\``,
           "consecutive-errors",
           10 * 60_000,
         );
       }
+      const errorBackoffMs = Math.min(30_000, 1500 * (2 ** Math.min(consecutiveErrors - 1, 5)));
+      nextLoopDelayMs = Math.max(nextLoopDelayMs, errorBackoffMs);
     }
 
-    const loopDelay = pendingResolve != null ? 1200 : nextLoopDelayMs;
+    const loopDelay = consecutiveErrors > 0 ? nextLoopDelayMs : pendingResolve != null ? 1200 : nextLoopDelayMs;
     await delay(loopDelay);
   }
 }

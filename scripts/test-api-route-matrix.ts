@@ -228,11 +228,18 @@ function validateOg(result: WorkerResult) {
 
   const fetchUrls = Array.isArray(result.fetchUrls) ? result.fetchUrls.map(String) : [];
   const assetFetchUrls = fetchUrls.filter((rawUrl) => new URL(rawUrl).pathname.endsWith(".png"));
-  assert.ok(assetFetchUrls.length > 0, "OG render must load its real local art through the fetch fixture");
-  for (const rawUrl of assetFetchUrls) {
+  assert.equal(
+    assetFetchUrls.length,
+    0,
+    "OG render must load local public PNG from disk instead of making HTTP self-loopback fetches",
+  );
+  assert.ok(
+    baseline.bodyBytes > 10_000,
+    "OG PNG must contain rendered painted local art from disk",
+  );
+  for (const rawUrl of fetchUrls) {
     const url = new URL(rawUrl);
-    assert.equal(url.origin, "https://playlore.xyz", "hostile request Host must not control OG asset fetches");
-    assert.match(url.pathname, /^\/jackpot-og-[a-z-]+\.png$/);
+    assert.notEqual(url.hostname, "attacker.invalid", "hostile request Host must not control OG fetches");
   }
   assertFrameworkMethodMatrix(asMethodMatrix(result.methods, "OG methods"), "OG");
   assertLogsRedacted(result, "OG", ["route-matrix-proxy-secret"]);
@@ -465,7 +472,7 @@ function validateHealthSuccess(result: WorkerResult, tempRoot: string) {
   const privateResponse = asSnapshot(result.privateResponse, "health private");
   for (const [label, snapshot] of Object.entries({ publicResponse, malformedSecret, privateResponse })) {
     assertJsonStatus(snapshot, 200, label);
-    assertNoStore(snapshot, label);
+    assertNoStore(snapshot, label, true);
     assertNoCors(snapshot, label);
   }
 
@@ -588,8 +595,8 @@ function validateHealthFailure(result: WorkerResult) {
   const privateResponse = asSnapshot(result.privateResponse, "health failure private");
   assertJsonStatus(publicResponse, 500, "health failure public");
   assertJsonStatus(privateResponse, 500, "health failure private");
-  assertNoStore(publicResponse, "health failure public");
-  assertNoStore(privateResponse, "health failure private");
+  assertNoStore(publicResponse, "health failure public", true);
+  assertNoStore(privateResponse, "health failure private", true);
   assertNoCors(publicResponse, "health failure public");
   assertNoCors(privateResponse, "health failure private");
   assert.deepEqual(publicResponse.json, { status: "error", error: "Internal error" });
@@ -607,7 +614,7 @@ function validateHealthFinality(result: WorkerResult) {
   const privateResponse = asSnapshot(result.privateResponse, "health finality private");
   for (const [label, snapshot] of Object.entries({ publicResponse, privateResponse })) {
     assertJsonStatus(snapshot, 200, label);
-    assertNoStore(snapshot, label);
+    assertNoStore(snapshot, label, true);
     assertNoCors(snapshot, label);
   }
 

@@ -8,12 +8,12 @@ const summaryOnly = process.argv.includes("--summary-only");
 const MAX_PACKAGE_JSON_BYTES = 512 * 1024;
 
 const expectedApps = new Map([
-  ["lore-site", { args: "run start", packageScript: "start" }],
-  ["lore-bot", { args: "run bot", packageScript: "bot" }],
-  ["lore-indexer", { args: "run indexer", packageScript: "indexer" }],
-  ["lore-monitor", { args: "run monitor:runtime", packageScript: "monitor:runtime" }],
-  ["lore-backup", { args: "run db:backup", packageScript: "db:backup", scheduled: true }],
-  ["lore-chain-audit", { args: "run audit:chain-indexer", packageScript: "audit:chain-indexer", scheduled: true }],
+  ["lore-site", { script: "node_modules/next/dist/bin/next", args: "start --port 3001", packageScript: "start" }],
+  ["lore-bot", { script: "node_modules/tsx/dist/cli.mjs", args: "bot.ts", packageScript: "bot" }],
+  ["lore-indexer", { script: "node_modules/tsx/dist/cli.mjs", args: "scripts/indexer.ts --watch", packageScript: "indexer" }],
+  ["lore-monitor", { script: "scripts/monitor-runtime-health.mjs", args: null, packageScript: "monitor:runtime" }],
+  ["lore-backup", { script: "scripts/backup-sqlite.mjs", args: null, packageScript: "db:backup", scheduled: true }],
+  ["lore-chain-audit", { script: "scripts/audit-chain-indexer-window.mjs", args: null, packageScript: "audit:chain-indexer", scheduled: true }],
 ]);
 
 function hasText(value) {
@@ -76,10 +76,17 @@ for (const [name, expected] of expectedApps) {
   if (!app) {
     rowIssues.push("missing");
   } else {
-    if (app.script !== "npm") rowIssues.push("script must be npm");
-    if (app.args !== expected.args) rowIssues.push(`args must be "${expected.args}"`);
+    if (app.script !== expected.script) rowIssues.push(`script must be "${expected.script}"`);
+    if (app.interpreter !== "node") rowIssues.push('interpreter must be "node"');
+    if (expected.args === null) {
+      if (app.args !== undefined && app.args !== "") rowIssues.push("args must be empty");
+    } else if (app.args !== expected.args) {
+      rowIssues.push(`args must be "${expected.args}"`);
+    }
     if (!hasText(app.cwd)) rowIssues.push("cwd is missing");
     if (app.env?.NODE_ENV !== "production") rowIssues.push("NODE_ENV must be production");
+    if (!hasText(app.max_memory_restart)) rowIssues.push("max_memory_restart is missing");
+    if (typeof app.kill_timeout !== "number" || app.kill_timeout < 5000) rowIssues.push("kill_timeout must be >= 5000");
     if (expected.scheduled) {
       if (app.autorestart !== false) rowIssues.push("scheduled job autorestart must be false");
       if (!hasText(app.cron_restart)) rowIssues.push("scheduled job cron_restart is missing");

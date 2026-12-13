@@ -66,6 +66,7 @@ export interface AutoMinerProps {
   walletBalanceWei?: bigint | null;
   onToggle: (betStr: string, blocks: number, rounds: number) => void;
   onWalletSetup?: () => void;
+  onSwitchToManual?: () => void;
 }
 
 export type DispatchAutoWalletCtaFn = (
@@ -98,6 +99,7 @@ export const AutoMinerPanelBody = React.memo(function AutoMinerPanelBody({
   hideHeaderTitle = false,
   onDispatchWalletCta,
   primaryCtaDockHiddenClass = false,
+  onSwitchToManual,
   recentWins = [],
   walletAddress = null,
   tileViewData,
@@ -394,7 +396,7 @@ export const AutoMinerPanelBody = React.memo(function AutoMinerPanelBody({
               </div>
             ) : null}
 
-            <div className="mb-1.5 grid w-full min-w-0 max-w-full grid-cols-3 gap-1.5">
+            <div className="mb-1 grid w-full min-w-0 max-w-full grid-cols-3 gap-1.5">
               <SmallInput
                 label="Bet Size"
                 value={displayBetSize}
@@ -421,13 +423,13 @@ export const AutoMinerPanelBody = React.memo(function AutoMinerPanelBody({
               />
             </div>
 
-            <div className="mb-1.5 flex w-full min-w-0 max-w-full box-border flex-col gap-2 rounded-lg border border-[#454a54]/45 bg-[#16181c]/92 px-2.5 py-2">
+            <div className="mb-1 flex w-full min-w-0 max-w-full box-border flex-col gap-1.5 rounded-lg border border-[#454a54]/45 bg-[#16181c]/92 px-2.5 py-1.5">
               <div className="min-w-0 w-full">
                 <div className="mb-0.5 flex items-center justify-between gap-2 text-xs font-semibold">
                   <span className="truncate text-[#cbbda9]">Tiles per round</span>
                   <span className="lore-nums shrink-0 font-bold text-cyan-200">{targetsClamped} / {GRID_SIZE}</span>
                 </div>
-                <div className="relative flex h-4.5 w-full items-center">
+                <div className="relative flex min-h-11 min-[900px]:min-h-6 w-full items-center">
                   <div className="pointer-events-none absolute inset-x-0 h-2 overflow-hidden rounded-full border border-[#454a54]/50 bg-[#101215] shadow-inner">
                     <div
                       className="h-full rounded-full shadow-[0_0_10px_rgba(56,232,255,0.65)]"
@@ -466,10 +468,10 @@ export const AutoMinerPanelBody = React.memo(function AutoMinerPanelBody({
                           : handleTargetsChange(String(preset))
                       }
                       className={cn(
-                        "lore-pressable lore-nums max-[899px]:min-h-11 min-[900px]:h-6 w-full min-w-0 rounded-md border px-1 text-xs font-bold leading-none transition-colors disabled:pointer-events-none disabled:opacity-45 touch-manipulation select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300/85 focus-visible:ring-offset-1 focus-visible:ring-offset-[#16181c]",
+                        "lore-pressable lore-nums max-[899px]:min-h-11 min-[900px]:h-6 w-full min-w-0 rounded-md border px-1 text-xs font-bold leading-none transition-[border-color,color,filter] disabled:pointer-events-none disabled:opacity-45 touch-manipulation select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300/85 focus-visible:ring-offset-1 focus-visible:ring-offset-[#16181c]",
                         targetsClamped === preset
-                          ? "border-cyan-300/65 bg-[#2a2e35] text-cyan-50 shadow-[inset_0_1px_0_rgba(165,243,252,0.22)]"
-                          : "border-[#454a54]/50 bg-[#1f2227] text-[#cbbda9] hover:border-[#68707e]/80 hover:bg-[#2a2e35] hover:text-[#f3ece1]",
+                          ? "border-cyan-300/70 bg-linear-to-b from-[#1e3a48] to-[#132530] text-cyan-50 shadow-[inset_0_1px_0_rgba(165,243,252,0.32),0_2px_4px_rgba(0,0,0,0.55)]"
+                          : "border-[#635a50]/55 bg-linear-to-b from-[#2b2d34] to-[#1a1c21] text-[#d5c8b5] shadow-[inset_0_1px_0_rgba(255,240,210,0.12),0_2px_4px_rgba(0,0,0,0.5)] hover:border-amber-300/50 hover:text-white hover:brightness-110",
                       )}
                     >
                       {preset}
@@ -485,7 +487,7 @@ export const AutoMinerPanelBody = React.memo(function AutoMinerPanelBody({
                     {cyclesSliderClamped.toLocaleString("en-US")} / {AUTO_MINER_SLIDER_MAX_ROUNDS.toLocaleString("en-US")}
                   </span>
                 </div>
-                <div className="relative flex h-4.5 w-full items-center">
+                <div className="relative flex min-h-11 min-[900px]:min-h-6 w-full items-center">
                   <div className="pointer-events-none absolute inset-x-0 h-2 overflow-hidden rounded-full border border-[#454a54]/50 bg-[#101215] shadow-inner">
                     <div
                       className="h-full rounded-full shadow-[0_0_10px_rgba(168,85,247,0.6)]"
@@ -528,10 +530,10 @@ export const AutoMinerPanelBody = React.memo(function AutoMinerPanelBody({
                           : handleCyclesChange(String(preset))
                       }
                       className={cn(
-                        "lore-pressable lore-nums max-[899px]:min-h-11 min-[900px]:h-6 w-full min-w-0 rounded-md border px-0.5 text-xs font-bold leading-none transition-colors disabled:pointer-events-none disabled:opacity-45 touch-manipulation select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300/85 focus-visible:ring-offset-1 focus-visible:ring-offset-[#16181c]",
+                        "lore-pressable lore-nums max-[899px]:min-h-11 min-[900px]:h-6 w-full min-w-0 rounded-md border px-0.5 text-xs font-bold leading-none transition-[border-color,color,filter] disabled:pointer-events-none disabled:opacity-45 touch-manipulation select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300/85 focus-visible:ring-offset-1 focus-visible:ring-offset-[#16181c]",
                         cyclesSliderClamped === preset
-                          ? "border-amber-300/65 bg-[#2a2e35] text-[#fff8ec] shadow-[inset_0_1px_0_rgba(255,243,209,0.24)]"
-                          : "border-[#454a54]/50 bg-[#1f2227] text-[#cbbda9] hover:border-[#68707e]/80 hover:bg-[#2a2e35] hover:text-[#f3ece1]",
+                          ? "border-amber-300/70 bg-linear-to-b from-[#443118] to-[#2b1e0e] text-[#fff8ec] shadow-[inset_0_1px_0_rgba(255,243,209,0.3),0_2px_4px_rgba(0,0,0,0.55)]"
+                          : "border-[#635a50]/55 bg-linear-to-b from-[#2b2d34] to-[#1a1c21] text-[#d5c8b5] shadow-[inset_0_1px_0_rgba(255,240,210,0.12),0_2px_4px_rgba(0,0,0,0.5)] hover:border-amber-300/50 hover:text-white hover:brightness-110",
                       )}
                     >
                       {preset === 1000 ? "1,000" : preset}
@@ -542,12 +544,12 @@ export const AutoMinerPanelBody = React.memo(function AutoMinerPanelBody({
             </div>
 
             {typeof form.setAutoReinvest === "function" && (
-              <div className="mb-1.5 flex items-center justify-between gap-2 rounded-lg border border-[#454a54]/45 bg-[#16181c]/92 px-2.5 py-1.5">
+              <div className="mb-1 flex items-center justify-between gap-2 rounded-lg border border-[#454a54]/45 bg-[#16181c]/92 px-2.5 py-1">
                 <div className="min-w-0">
                   <div className="text-xs font-semibold text-[#f3ece1]">Auto-reinvest rewards (Vault)</div>
                   <div className="truncate text-[11px] font-medium text-[#b4a390]">
                     {autoReinvestEnabled
-                      ? "Winnings compound via Vault · start from 1 round"
+                      ? "Compounds via Vault · from 1 round"
                       : "Requires full upfront budget across all rounds"}
                   </div>
                 </div>
@@ -559,22 +561,28 @@ export const AutoMinerPanelBody = React.memo(function AutoMinerPanelBody({
                   disabled={sliderDisabled}
                   onClick={() => form.setAutoReinvest?.(!autoReinvestEnabled)}
                   className={cn(
-                    "relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border transition-colors duration-150 disabled:opacity-45 touch-manipulation select-none max-[899px]:my-2.5",
+                    "relative inline-flex min-h-11 min-w-11 min-[900px]:min-h-6 shrink-0 items-center justify-center rounded-full disabled:opacity-45 touch-manipulation select-none",
                     uiTokens.focusRing,
-                    autoReinvestEnabled
-                      ? "border-emerald-400/60 bg-emerald-500/35"
-                      : "border-[#565c68]/70 bg-[#22262e]",
                   )}
                 >
                   <span
                     aria-hidden="true"
                     className={cn(
-                      "inline-block h-4 w-4 rounded-full transition-transform duration-150",
+                      "relative inline-flex h-6 w-11 items-center rounded-full border transition-colors duration-150",
                       autoReinvestEnabled
-                        ? "translate-x-5.5 bg-emerald-300 shadow-[0_0_8px_rgba(52,211,153,0.6)]"
-                        : "translate-x-1 bg-[#cbbda9]",
+                        ? "border-emerald-400/60 bg-emerald-500/35"
+                        : "border-[#565c68]/70 bg-[#22262e]",
                     )}
-                  />
+                  >
+                    <span
+                      className={cn(
+                        "inline-block h-4 w-4 rounded-full transition-transform duration-150",
+                        autoReinvestEnabled
+                          ? "translate-x-5.5 bg-emerald-300 shadow-[0_0_8px_rgba(52,211,153,0.6)]"
+                          : "translate-x-1 bg-[#cbbda9]",
+                      )}
+                    />
+                  </span>
                 </button>
               </div>
             )}
@@ -702,6 +710,21 @@ export const AutoMinerPanelBody = React.memo(function AutoMinerPanelBody({
           />
           <span className="lore-display lore-stone-text relative z-10">{autoAction.label}</span>
         </UiButton>
+
+        {demoMode && onSwitchToManual && (
+          <button
+            type="button"
+            data-testid="auto-demo-switch-manual"
+            onClick={onSwitchToManual}
+            className={cn(
+              "lore-display lore-pressable mt-1.5 flex w-full min-h-11 min-[900px]:min-h-7.5 items-center justify-center gap-1.5 rounded-lg border border-amber-300/45 bg-linear-to-b from-[#332413] to-[#21170c] px-3 py-1 text-[11px] font-bold uppercase tracking-[0.05em] text-amber-100 shadow-[inset_0_1px_0_rgba(254,240,138,0.24)] transition-[border-color,filter] hover:border-amber-300/75 hover:brightness-112",
+              uiTokens.focusRing,
+            )}
+          >
+            <span>Practice in Manual Bet</span>
+            <span aria-hidden="true">&rarr;</span>
+          </button>
+        )}
 
         {autoAction.disabled && disabledReason && !isAutoMining && !demoMode && (
           <p id="auto-miner-disabled-reason" className="mt-1 text-center text-xs font-medium leading-tight text-[#cbbda9]">

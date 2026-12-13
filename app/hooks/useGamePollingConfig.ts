@@ -47,19 +47,26 @@ export function getGamePollingIntervals({
   const epochEndInterval: PollingIntervalSetting = isPageVisible
     ? (pollPhase === "fast" ? 1800 : 6000)
     : 20_000;
+  // T-48: Pause Hub grid polling on non-Hub tabs when Auto-Miner is inactive (preserving SPA shell).
   const liveGridInterval: PollingIntervalSetting = liveGrid
     ? autoMineSessionActive
       ? 1000
       : 3000
-    : 30_000;
+    : autoMineSessionActive
+      ? 30_000
+      : false;
   const liveUserBetsInterval: PollingIntervalSetting = liveGrid
     ? autoMineSessionActive
       ? 1000
       : 3000
-    : 30_000;
-  const gridEpochInterval: PollingIntervalSetting = isPageVisible
-    ? (isRevealing ? 1500 : autoMineSessionActive ? 1000 : pollPhase === "fast" ? 1500 : 5000)
-    : 20_000;
+    : autoMineSessionActive
+      ? 30_000
+      : false;
+  const gridEpochInterval: PollingIntervalSetting = !liveGrid && !autoMineSessionActive
+    ? false
+    : isPageVisible
+      ? (isRevealing ? 1500 : autoMineSessionActive ? 1000 : pollPhase === "fast" ? 1500 : 5000)
+      : 20_000;
 
   return {
     epochInterval,

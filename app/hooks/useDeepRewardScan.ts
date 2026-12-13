@@ -889,6 +889,7 @@ export function useDeepRewardScan(
     onRewardClaimed,
     prepareBatchClaimTx,
     prepareClaimTx,
+    publicClient,
     wins,
     sendTransactionSilent,
     waitReceipt,

@@ -140,17 +140,30 @@ export const ManualBetPanelBody = React.memo(function ManualBetPanelBody({
   const [lastBet, setLastBet] = React.useState<{ tiles: number[]; amount: string } | null>(null);
 
   React.useEffect(() => {
-    preloadRasterAssets([
-      UI_ASSETS.betPanel.parchmentBet,
-      PARCHMENT_BET_MANUAL_SRC,
-      PARCHMENT_BET_AUTO_SRC,
-      PARCHMENT_BET_CHAT_SRC,
-      UI_ASSETS.betPanel.btnStone,
-      UI_ASSETS.betPanel.btnChip,
-      BTN_STONE_PRIMARY_SRC,
-      BTN_STONE_RED_SRC,
-      BTN_STONE_GOLD_SRC,
-    ]);
+    if (typeof window === "undefined") return;
+    const runPreload = () => {
+      preloadRasterAssets([
+        UI_ASSETS.betPanel.parchmentBet,
+        PARCHMENT_BET_MANUAL_SRC,
+        PARCHMENT_BET_AUTO_SRC,
+        PARCHMENT_BET_CHAT_SRC,
+        UI_ASSETS.betPanel.btnStone,
+        UI_ASSETS.betPanel.btnChip,
+        BTN_STONE_PRIMARY_SRC,
+        BTN_STONE_RED_SRC,
+        BTN_STONE_GOLD_SRC,
+      ]);
+    };
+    const idleApi = window as unknown as {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    if (typeof idleApi.requestIdleCallback === "function") {
+      const idleId = idleApi.requestIdleCallback(runPreload, { timeout: 2000 });
+      return () => idleApi.cancelIdleCallback?.(idleId);
+    }
+    const timerId = window.setTimeout(runPreload, 1500);
+    return () => window.clearTimeout(timerId);
   }, []);
 
   React.useEffect(() => {

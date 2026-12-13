@@ -70,7 +70,7 @@ const nextConfig = {
   },
   webpack(config, { dev }) {
     config.context = projectRoot;
-    if (!dev && process.env.NEXT_WEBPACK_CACHE !== "1") {
+    if (!dev && process.env.NEXT_WEBPACK_CACHE === "0") {
       config.cache = false;
     }
     const existingWatchOptions = config.watchOptions ?? {};

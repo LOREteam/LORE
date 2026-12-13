@@ -1059,13 +1059,13 @@ export default function AdminOpsClient() {
               <>
                 <AdminOpsExternalLink
                   href="/api/health/runtime"
-                  className="inline-flex items-center rounded-full border border-white/10 bg-white/4 px-3 py-1.5 text-xs font-semibold uppercase tracking-[0.18em] text-slate-300 hover:bg-white/8"
+                  className="inline-flex min-h-11 items-center rounded-full border border-white/10 bg-white/4 px-3 py-1.5 text-xs font-semibold uppercase tracking-[0.18em] text-slate-300 hover:bg-white/8"
                 >
                   Runtime JSON
                 </AdminOpsExternalLink>
                 <AdminOpsExternalLink
                   href="/api/health/data-sync"
-                  className="inline-flex items-center rounded-full border border-white/10 bg-white/4 px-3 py-1.5 text-xs font-semibold uppercase tracking-[0.18em] text-slate-300 hover:bg-white/8"
+                  className="inline-flex min-h-11 items-center rounded-full border border-white/10 bg-white/4 px-3 py-1.5 text-xs font-semibold uppercase tracking-[0.18em] text-slate-300 hover:bg-white/8"
                 >
                   Data Sync JSON
                 </AdminOpsExternalLink>
@@ -1078,7 +1078,7 @@ export default function AdminOpsClient() {
                 void fetchOps();
                 void fetchMiningHour();
               }}
-              className="inline-flex items-center rounded-full border border-violet-500/30 bg-violet-500/10 px-3 py-1.5 text-xs font-semibold uppercase tracking-[0.18em] text-violet-200 hover:bg-violet-500/20 disabled:opacity-50"
+              className="inline-flex min-h-11 items-center rounded-full border border-violet-500/30 bg-violet-500/10 px-3 py-1.5 text-xs font-semibold uppercase tracking-[0.18em] text-violet-200 hover:bg-violet-500/20 disabled:opacity-50"
             >
               {loading ? "Refreshing" : "Refresh"}
             </AdminOpsButton>
@@ -1102,14 +1102,14 @@ export default function AdminOpsClient() {
               <AdminOpsButton
                 disabled={adminAuthBusy}
                 onClick={() => void handleVerifyAdminWallet()}
-                className="inline-flex items-center rounded-full border border-sky-500/30 bg-sky-500/10 px-3 py-1.5 text-xs font-semibold uppercase tracking-[0.18em] text-sky-100 hover:bg-sky-500/20 disabled:opacity-50"
+                className="inline-flex min-h-11 items-center rounded-full border border-sky-500/30 bg-sky-500/10 px-3 py-1.5 text-xs font-semibold uppercase tracking-[0.18em] text-sky-100 hover:bg-sky-500/20 disabled:opacity-50"
               >
                 {adminAuthBusy ? "Verifying" : "Verify Admin Wallet"}
               </AdminOpsButton>
             ) : (
               <AdminOpsButton
                 onClick={() => void handleLogout()}
-                className="inline-flex items-center rounded-full border border-white/10 bg-white/4 px-3 py-1.5 text-xs font-semibold uppercase tracking-[0.18em] text-slate-300 hover:bg-white/8"
+                className="inline-flex min-h-11 items-center rounded-full border border-white/10 bg-white/4 px-3 py-1.5 text-xs font-semibold uppercase tracking-[0.18em] text-slate-300 hover:bg-white/8"
               >
                 Logout
               </AdminOpsButton>
@@ -1286,21 +1286,21 @@ export default function AdminOpsClient() {
               <AdminOpsButton
                 disabled={miningHourBusy}
                 onClick={() => void handleMiningHourAction("start_now")}
-                className="inline-flex items-center rounded-full border border-emerald-400/35 bg-emerald-500/15 px-3 py-1.5 text-xs font-semibold uppercase tracking-wider text-emerald-200 hover:bg-emerald-500/25 disabled:opacity-50"
+                className="inline-flex min-h-11 items-center rounded-full border border-emerald-400/35 bg-emerald-500/15 px-3 py-1.5 text-xs font-semibold uppercase tracking-wider text-emerald-200 hover:bg-emerald-500/25 disabled:opacity-50"
               >
                 Start Now ({miningHourConfig.durationMinutes}m)
               </AdminOpsButton>
               <AdminOpsButton
                 disabled={miningHourBusy}
                 onClick={() => void handleMiningHourAction("save")}
-                className="inline-flex items-center rounded-full border border-sky-400/35 bg-sky-500/15 px-3 py-1.5 text-xs font-semibold uppercase tracking-wider text-sky-200 hover:bg-sky-500/25 disabled:opacity-50"
+                className="inline-flex min-h-11 items-center rounded-full border border-sky-400/35 bg-sky-500/15 px-3 py-1.5 text-xs font-semibold uppercase tracking-wider text-sky-200 hover:bg-sky-500/25 disabled:opacity-50"
               >
                 Save Schedule
               </AdminOpsButton>
               <AdminOpsButton
                 disabled={miningHourBusy}
                 onClick={() => void handleMiningHourAction("disable")}
-                className="inline-flex items-center rounded-full border border-rose-400/35 bg-rose-500/15 px-3 py-1.5 text-xs font-semibold uppercase tracking-wider text-rose-200 hover:bg-rose-500/25 disabled:opacity-50"
+                className="inline-flex min-h-11 items-center rounded-full border border-rose-400/35 bg-rose-500/15 px-3 py-1.5 text-xs font-semibold uppercase tracking-wider text-rose-200 hover:bg-rose-500/25 disabled:opacity-50"
               >
                 Disable Session
               </AdminOpsButton>
@@ -1647,7 +1647,7 @@ export default function AdminOpsClient() {
                 <AdminOpsButton
                   disabled={processActionBusy !== null || Boolean(processState?.running)}
                   onClick={() => void handleStartProcess(processKey)}
-                  className="inline-flex items-center rounded-full border border-sky-500/30 bg-sky-500/10 px-3 py-1.5 text-[11px] font-semibold uppercase tracking-[0.18em] text-sky-100 hover:bg-sky-500/20 disabled:opacity-50"
+                  className="inline-flex min-h-11 items-center rounded-full border border-sky-500/30 bg-sky-500/10 px-3 py-1.5 text-[11px] font-semibold uppercase tracking-[0.18em] text-sky-100 hover:bg-sky-500/20 disabled:opacity-50"
                 >
                   {processActionBusy === processKey
                     ? "Starting"
@@ -1787,7 +1787,7 @@ export default function AdminOpsClient() {
             </div>
             <AdminOpsButton
               onClick={() => void handleCopySnapshot()}
-              className="inline-flex items-center rounded-full border border-sky-500/30 bg-sky-500/10 px-3 py-1.5 text-xs font-semibold uppercase tracking-[0.18em] text-sky-100 hover:bg-sky-500/20"
+              className="inline-flex min-h-11 items-center rounded-full border border-sky-500/30 bg-sky-500/10 px-3 py-1.5 text-xs font-semibold uppercase tracking-[0.18em] text-sky-100 hover:bg-sky-500/20"
             >
               {copyState === "copied" ? "Copied" : copyState === "failed" ? "Copy failed" : "Copy snapshot"}
             </AdminOpsButton>

@@ -3,7 +3,7 @@
 import React, { memo } from "react";
 import type { ChatMessage as ChatMessageType } from "../../hooks/useChat";
 import { ChatAvatar, type AvatarId } from "./chatAvatars";
-import { isSupportedChatAvatarDataUrl } from "../../lib/chatAvatar";
+import { isSupportedChatAvatarDataUrl, isSupportedChatAvatarUrl } from "../../lib/chatAvatar";
 import {
   dispatchCopyBet,
   isBotSender,
@@ -44,7 +44,7 @@ export const ChatMessageRow = memo(function ChatMessageRow({ message, isOwn }: P
   const displayText = copyTiles.length > 0 ? stripCopyBetTag(message.text) : message.text;
 
   const avatarStr = message.senderAvatar;
-  const customSrc = isSupportedChatAvatarDataUrl(avatarStr) ? avatarStr : null;
+  const customSrc = isSupportedChatAvatarDataUrl(avatarStr) || isSupportedChatAvatarUrl(avatarStr) ? avatarStr : null;
   const avatarId = customSrc ? null : (avatarStr as AvatarId | null);
 
   return (

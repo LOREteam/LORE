@@ -27,9 +27,9 @@ const MAX_HOST_ARTIFACT_TEXT_BYTES = 256 * 1024;
 const MAX_HOST_PROOF_MANIFEST_BYTES = 512 * 1024;
 const MAX_SAFE_INTEGER_BIGINT = BigInt(Number.MAX_SAFE_INTEGER);
 const expectedProcessCommands = new Map([
-  ["lore-site", /\brun start(?:\s|$)/],
-  ["lore-bot", /\brun bot(?:\s|$)/],
-  ["lore-indexer", /\brun indexer(?:\s|$)/],
+  ["lore-site", /(?:\brun start(?:\s|$)|next\/dist\/bin\/next\b[\s\S]*\bstart\b|\bnext\s+start\b)/],
+  ["lore-bot", /(?:\brun bot(?:\s|$)|tsx\/dist\/cli\.mjs\s+bot\.ts\b|\btsx\s+bot\.ts\b)/],
+  ["lore-indexer", /(?:\brun indexer(?:\s|$)|tsx\/dist\/cli\.mjs\s+scripts\/indexer\.ts\s+--watch\b|\btsx\s+scripts\/indexer\.ts\s+--watch\b)/],
 ]);
 const TEMPLATE_VALUE_RE = /REPLACE_|<REDACTED>|TODO|TBD/i;
 const secretKeyPattern = /(secret|private[_-]?key|mnemonic|webhook|dsn|api[_-]?key|api[_-]?token|auth[_-]?token|access[_-]?token|bearer|session|cookie|password)/i;

@@ -77,12 +77,17 @@ function compactEpochRows(rows: Record<string, EpochRow | null>): Record<string,
 
 function parseRequestedEpochs(request: Request): RequestedEpochsParseResult {
   const search = new URL(request.url).searchParams.get("epochs");
-  return parseRequestedEpochsParam(search, parsePositiveIntegerParam, MAX_REQUESTED_EPOCHS);
+  const parsed = parseRequestedEpochsParam(search, parsePositiveIntegerParam, MAX_REQUESTED_EPOCHS);
+  if (!parsed.ok) return parsed;
+  return {
+    ok: true,
+    epochs: parsed.epochs.toSorted((a, b) => a - b),
+  };
 }
 
 function getCacheKey(requestedEpochs: number[]) {
   if (requestedEpochs.length === 0) return "*";
-  return requestedEpochs.toSorted((a, b) => a - b).join(",");
+  return requestedEpochs.join(",");
 }
 
 async function resolveCachedCurrentEpoch(): Promise<number | null> {

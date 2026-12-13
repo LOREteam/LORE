@@ -921,15 +921,22 @@ export function useDepositHistory(userAddress?: string, enabled = true) {
     await fetchFromApi();
   }, [fetchFromApi]);
 
-  const visibleHistory = selectVisibleDepositHistory({
-    activeUser: normalizedRenderedUser,
-    enabled,
-    snapshot,
-  });
+  const visibleHistory = useMemo(
+    () =>
+      selectVisibleDepositHistory({
+        activeUser: normalizedRenderedUser,
+        enabled,
+        snapshot,
+      }),
+    [enabled, normalizedRenderedUser, snapshot],
+  );
   const totalDeposited = useMemo(
     () => (visibleHistory.data ?? []).reduce((sum, entry) => sum + entry.amountNum, 0),
     [visibleHistory.data],
   );
 
-  return { ...visibleHistory, totalDeposited, fetch: fetchFromApi, refresh };
+  return useMemo(
+    () => ({ ...visibleHistory, totalDeposited, fetch: fetchFromApi, refresh }),
+    [fetchFromApi, refresh, totalDeposited, visibleHistory],
+  );
 }

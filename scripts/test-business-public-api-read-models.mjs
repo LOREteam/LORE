@@ -146,12 +146,23 @@ async function runPublicReadModelStorageBehaviorChild() {
   }]), "accepted fee write must advance the revision exactly once");
   assert.equal(storage.getGlobalStatsAggregate().totalBurnWei, "25000000000000000000");
 
-  revision = assertRevisionAdvance(storage, revision, () => storage.upsertChatProfile(user, {
+  const chatProfileRevisionBefore = BigInt(storage.getChatProfileRevision());
+  storage.upsertChatProfile(user, {
     name: "Revision Test",
     avatar: "miner",
     customAvatar: null,
     updatedAt: 1,
-  }), "accepted profile write must advance the revision exactly once");
+  });
+  assert.equal(
+    storage.getChatProfileRevision(),
+    (chatProfileRevisionBefore + 1n).toString(),
+    "accepted profile write must advance the chat-profile revision exactly once",
+  );
+  assert.equal(
+    storage.getPublicReadModelRevision(),
+    revision.toString(),
+    "accepted profile write must keep the public game read-model revision isolated",
+  );
   assert.equal(storage.getChatProfile(user)?.name, "Revision Test");
 
   storage.upsertEpochMap({});
@@ -305,7 +316,7 @@ async function runPublicReadModelStorageBehaviorChild() {
   );
   assert.equal(
     revision,
-    9n,
+    8n,
     "accepted public mutations must each advance the revision exactly once",
   );
 }
