@@ -8,17 +8,17 @@ type UiPanelSurface = "stone" | "parchment";
 
 const toneClasses: Record<UiPanelTone, string> = {
   default:
-    "border-[#8c6b4d]/38 bg-[#18141d]/94 shadow-[inset_0_1px_0_rgba(255,232,198,0.08),0_10px_24px_rgba(4,2,6,0.45)]",
+    "border-[#8c6b4d]/40 bg-[#181a20]/95 shadow-[inset_0_1px_0_rgba(255,232,198,0.1),0_10px_24px_rgba(0,0,0,0.5)]",
   accent:
-    "border-amber-300/38 bg-[#211922]/94 shadow-[inset_0_1px_0_rgba(255,232,198,0.12),0_10px_24px_rgba(4,2,6,0.48)]",
+    "border-amber-300/42 bg-[#20222a]/95 shadow-[inset_0_1px_0_rgba(255,236,204,0.14),0_10px_24px_rgba(0,0,0,0.52)]",
   subtle:
-    "border-[#8c6b4d]/26 bg-[#141119]/90 shadow-[inset_0_1px_0_rgba(255,232,198,0.05)]",
+    "border-[#7a644e]/28 bg-[#14161c]/92 shadow-[inset_0_1px_0_rgba(255,232,198,0.06)]",
   warning:
-    "border-amber-400/45 bg-[#241a11]/94",
+    "border-amber-400/45 bg-[#241b12]/95 shadow-[inset_0_1px_0_rgba(254,240,138,0.12)]",
   danger:
-    "border-red-500/45 bg-[#251316]/94",
+    "border-red-500/45 bg-[#251417]/95 shadow-[inset_0_1px_0_rgba(254,202,202,0.1)]",
   success:
-    "border-emerald-400/45 bg-[#12221c]/94",
+    "border-emerald-400/45 bg-[#12221c]/95 shadow-[inset_0_1px_0_rgba(167,243,208,0.12)]",
 };
 
 const surfaceOverrideClasses: Record<UiPanelSurface, string> = {

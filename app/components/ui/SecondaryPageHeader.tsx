@@ -21,7 +21,7 @@ export function SecondaryPageHeader({
   return (
     <header
       className={cn(
-        "rounded-xl border border-[#8c6b4d]/40 bg-linear-to-b from-[#221b24]/96 to-[#17131c]/96 px-4 py-3.5 sm:px-5 shadow-[inset_0_1px_0_rgba(255,232,198,0.1),0_10px_24px_rgba(4,2,6,0.48)]",
+        "rounded-xl border border-[#8c6b4d]/45 bg-linear-to-b from-[#22242c]/96 to-[#171920]/96 px-4 py-3.5 sm:px-5 shadow-[inset_0_1px_0_rgba(255,234,202,0.14),0_12px_26px_rgba(0,0,0,0.52)]",
         className,
       )}
     >

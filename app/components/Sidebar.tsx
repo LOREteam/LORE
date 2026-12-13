@@ -18,6 +18,8 @@ import { useDialogFocusTrap } from "../hooks/useDialogFocusTrap";
 import { useReducedMotion } from "../hooks/useReducedMotion";
 import { requestWalletLogin } from "../lib/walletLoginRequest";
 import { UI_ASSETS } from "../../config/uiAssets";
+import { useSound } from "../hooks/useSound";
+import { KaelLivingCrest } from "./KaelLivingCrest";
 import { RasterIcon, RasterLayer } from "./ui/RasterAsset";
 import { prefetchTabPanel } from "./PageTabPanels";
 import { SidebarLatticePulse } from "./SidebarLatticePulse";
@@ -107,6 +109,9 @@ export const Sidebar = React.memo(function Sidebar({
   const hasAppRouter = useContext(AppRouterContext) !== null;
   const { stats, loading: statsLoading, status: statsStatus } = useGlobalStats(currentEpoch, isPageVisible);
   const { reducedMotion } = useReducedMotion();
+  const { playWaxTap } = useSound();
+  const [redSealPop, setRedSealPop] = React.useState(0);
+  const [goldSealPop, setGoldSealPop] = React.useState(0);
   const activeHotTiles = useMemo(
     () => (hotTiles ?? []).filter((tile) => tile.wins > 0).slice(0, 5),
     [hotTiles],
@@ -198,12 +203,12 @@ export const Sidebar = React.memo(function Sidebar({
     <>
       {hasAppRouter && <SidebarLegalRoutePrefetcher />}
 
-      {/* Mobile backdrop */}
+      {/* Mobile backdrop (zero full-viewport GPU blur) */}
       {mobileOpen && (
         <div
           tabIndex={-1}
           aria-hidden="true"
-          className="fixed inset-0 z-[270] bg-black/65 backdrop-blur-sm lg:hidden animate-fade-in"
+          className="fixed inset-0 z-[270] bg-black/74 lg:hidden animate-fade-in"
           onClick={onMobileClose}
         />
       )}
@@ -216,7 +221,7 @@ export const Sidebar = React.memo(function Sidebar({
         aria-label={mobileOpen ? undefined : "LORE navigation"}
         tabIndex={mobileOpen ? -1 : undefined}
         className={cn(
-          "fixed inset-y-0 left-0 z-[280] h-dvh w-[19.75rem] lg:w-[20.25rem] xl:w-[21.25rem] shrink-0 flex-col overflow-y-auto overflow-x-hidden no-scrollbar bg-[#141619] transition-transform duration-200 lg:relative lg:z-[30] lg:translate-x-0 lg:flex lg:bg-transparent lg:px-2 lg:py-1 animate-slide-in-left lg:animate-none",
+          "fixed inset-y-0 left-0 z-[280] h-dvh w-[19.75rem] lg:w-[20.25rem] xl:w-[21.25rem] shrink-0 flex-col overflow-y-auto overflow-x-hidden no-scrollbar bg-[#17100a] transition-transform duration-200 lg:relative lg:z-[30] lg:translate-x-0 lg:flex lg:bg-transparent lg:px-2 lg:py-1 animate-slide-in-left lg:animate-none",
           mobileOpen ? "flex translate-x-0" : "hidden lg:flex -translate-x-full lg:translate-x-0",
         )}
       >
@@ -230,27 +235,12 @@ export const Sidebar = React.memo(function Sidebar({
             <RasterLayer
               src={UI_ASSETS.sidebar.panelBg}
               fit="fill"
-              className="drop-shadow-[0_14px_22px_rgba(0,0,0,0.82)]"
             />
           </div>
 
-          {/* KAEL & LORE Hero Crest — crowning the carved stone sidebar frame */}
+          {/* KAEL & LORE Hero Crest — living interactive crest crowning the carved stone sidebar frame */}
           <div className="relative z-20 flex items-center justify-center px-3 pt-0.5 pb-1">
-            <div className="flex w-full items-center justify-center drop-shadow-[0_10px_16px_rgba(0,0,0,0.82)]">
-              <RasterIcon
-                src={UI_ASSETS.sidebar.kaelHeader}
-                alt="LORE"
-                fetchPriority="high"
-                className="h-auto max-h-[8.2rem] w-[13.5rem] xl:max-h-[8.6rem] xl:w-[14.25rem] object-contain -mt-1"
-                fallback={
-                  <div className="flex h-[6.5rem] w-full items-center justify-center rounded-xl border border-[#454a54]/50 bg-[#1b1d21]/90 px-4">
-                    <span className="lore-display lore-stone-text text-3xl font-bold tracking-[0.16em]">
-                      LORE
-                    </span>
-                  </div>
-                }
-              />
-            </div>
+            <KaelLivingCrest reducedMotion={reducedMotion} isPageVisible={isPageVisible} />
 
             {mobileOpen && (
               <button
@@ -359,7 +349,7 @@ export const Sidebar = React.memo(function Sidebar({
                     whileHover={reducedMotion ? undefined : { rotate: 0, y: -3, scale: 1.03 }}
                     transition={{ type: "spring", stiffness: 360, damping: 24 }}
                     className={cn(
-                      "ui-parchment-surface relative min-h-[9.5rem] px-3 pt-4 pb-5",
+                      "ui-parchment-surface relative min-h-[10.1rem] px-3 pt-4 pb-8",
                       reducedMotion && "[transform:rotate(-2.2deg)]",
                     )}
                   >
@@ -367,14 +357,32 @@ export const Sidebar = React.memo(function Sidebar({
                       src={UI_ASSETS.sidebar.noteClean}
                       fallbackSrc={UI_ASSETS.sidebar.parchmentNote}
                       fit="fill"
-                      className="drop-shadow-[0_10px_14px_rgba(0,0,0,0.72)]"
                     />
-                    <div className="pointer-events-none absolute -top-2.5 left-1/2 z-30 -translate-x-1/2 drop-shadow-[0_3px_4px_rgba(0,0,0,0.6)]">
+                    <div className="pointer-events-none absolute -top-2.5 left-1/2 z-30 -translate-x-1/2">
                       <RasterIcon src={UI_ASSETS.sidebar.pinAmethyst} alt="" className="h-6 w-5 object-contain" />
                     </div>
-                    <div className="pointer-events-none absolute -bottom-3 -right-1.5 z-30 drop-shadow-[0_5px_7px_rgba(0,0,0,0.68)]">
-                      <RasterIcon src={UI_ASSETS.sidebar.waxSealRed} alt="" className="h-10 w-9 object-contain" />
-                    </div>
+                    <m.button
+                      type="button"
+                      tabIndex={-1}
+                      aria-label="Press crimson wax seal"
+                      onClick={() => {
+                        playWaxTap();
+                        if (!reducedMotion) setRedSealPop((n) => n + 1);
+                      }}
+                      whileTap={reducedMotion ? undefined : { scale: 0.84, rotate: -6 }}
+                      whileHover={reducedMotion ? undefined : { scale: 1.07 }}
+                      transition={{ type: "spring", stiffness: 480, damping: 18 }}
+                      className="absolute -bottom-3 -right-1.5 z-30 cursor-pointer border-0 bg-transparent p-0 focus:outline-none"
+                    >
+                      {redSealPop > 0 && !reducedMotion && (
+                        <span
+                          key={redSealPop}
+                          aria-hidden="true"
+                          className="lore-wax-ring pointer-events-none absolute inset-1 rounded-full border-2 border-red-400/75"
+                        />
+                      )}
+                      <RasterIcon src={UI_ASSETS.sidebar.waxSealRed} alt="" className="h-10 w-9 object-contain pointer-events-none" />
+                    </m.button>
                     <div className="relative z-10 min-w-0 lore-parchment-text">
                       <p className="lore-display text-[12px] font-bold leading-tight text-[#1e1610]">
                         Protocol stats
@@ -449,9 +457,8 @@ export const Sidebar = React.memo(function Sidebar({
                       src={UI_ASSETS.sidebar.noteClean}
                       fallbackSrc={UI_ASSETS.sidebar.parchmentNote}
                       fit="fill"
-                      className="drop-shadow-[0_10px_14px_rgba(0,0,0,0.72)]"
                     />
-                    <div className="pointer-events-none absolute -top-2.5 left-1/2 z-30 -translate-x-1/2 drop-shadow-[0_3px_4px_rgba(0,0,0,0.6)]">
+                    <div className="pointer-events-none absolute -top-2.5 left-1/2 z-30 -translate-x-1/2">
                       <RasterIcon src={UI_ASSETS.sidebar.pinAmethyst} alt="" className="h-6 w-5 object-contain" />
                     </div>
                     <div className="relative z-10 min-w-0 lore-parchment-text">
@@ -543,20 +550,38 @@ export const Sidebar = React.memo(function Sidebar({
                     src={UI_ASSETS.sidebar.noteClean}
                     fallbackSrc={UI_ASSETS.sidebar.parchmentNote}
                     fit="fill"
-                    className="drop-shadow-[0_12px_16px_rgba(0,0,0,0.78)]"
                   />
-                  <div className="pointer-events-none absolute -top-2.5 left-1/2 z-30 -translate-x-1/2 drop-shadow-[0_3px_4px_rgba(0,0,0,0.6)]">
+                  <div className="pointer-events-none absolute -top-2.5 left-1/2 z-30 -translate-x-1/2">
                     <RasterIcon src={UI_ASSETS.sidebar.pinAmethyst} alt="" className="h-6 w-5 object-contain" />
                   </div>
-                  <div className="pointer-events-none absolute -bottom-3 -right-1.5 z-30 drop-shadow-[0_5px_7px_rgba(0,0,0,0.68)]">
-                    <RasterIcon src={UI_ASSETS.sidebar.waxSealGold} alt="" className="h-10 w-9 object-contain" />
-                  </div>
+                  <m.button
+                    type="button"
+                    tabIndex={-1}
+                    aria-label="Press antique gold wax seal"
+                    onClick={() => {
+                      playWaxTap();
+                      if (!reducedMotion) setGoldSealPop((n) => n + 1);
+                    }}
+                    whileTap={reducedMotion ? undefined : { scale: 0.84, rotate: 6 }}
+                    whileHover={reducedMotion ? undefined : { scale: 1.07 }}
+                    transition={{ type: "spring", stiffness: 480, damping: 18 }}
+                    className="absolute -bottom-3 -right-1.5 z-30 cursor-pointer border-0 bg-transparent p-0 focus:outline-none"
+                  >
+                    {goldSealPop > 0 && !reducedMotion && (
+                      <span
+                        key={goldSealPop}
+                        aria-hidden="true"
+                        className="lore-wax-ring pointer-events-none absolute inset-1 rounded-full border-2 border-amber-300/80"
+                      />
+                    )}
+                    <RasterIcon src={UI_ASSETS.sidebar.waxSealGold} alt="" className="h-10 w-9 object-contain pointer-events-none" />
+                  </m.button>
                   <div className="relative z-10 min-w-0 space-y-1.5 pr-5 lore-parchment-text">
                     <div className="flex items-baseline justify-between gap-1.5">
                       <button
                         type="button"
                         onClick={goRewards}
-                        className="lore-display text-left text-[12px] font-bold leading-tight text-[#1e1610] underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-600/70 rounded"
+                        className="lore-display inline-flex min-h-11 lg:min-h-0 items-center text-left text-[12px] font-bold leading-tight text-[#1e1610] underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-600/70 rounded"
                         title="Open Rewards & XP"
                       >
                         Rewards &rarr;
@@ -584,7 +609,7 @@ export const Sidebar = React.memo(function Sidebar({
                           onClick={onClaimAll}
                           disabled={isClaiming}
                           className={cn(
-                            "lore-pressable group relative flex w-full min-w-0 flex-col items-center overflow-hidden rounded-lg border bg-transparent px-2.5 py-1.5 text-center transition-[opacity,transform] hover:opacity-95 disabled:cursor-not-allowed disabled:opacity-65",
+                            "lore-pressable group relative flex min-h-11 lg:min-h-0 w-full min-w-0 flex-col items-center justify-center overflow-hidden rounded-lg border bg-transparent px-2.5 py-1.5 text-center transition-[opacity,transform] hover:opacity-95 disabled:cursor-not-allowed disabled:opacity-65",
                             isClaiming
                               ? "border-[#454a54]/45"
                               : "border-amber-300/55 shadow-[0_0_12px_rgba(245,158,11,0.28)]",
@@ -678,7 +703,7 @@ export const Sidebar = React.memo(function Sidebar({
                             onClick={() => void onClaimAndWithdrawVault()}
                             disabled={isVaultBusy || isClaiming}
                             className={cn(
-                              "lore-pressable relative flex w-full items-center justify-center overflow-hidden rounded-md border border-emerald-700/45 bg-[#1b2e26] px-2 py-1 text-[11px] font-bold text-emerald-100 transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-60",
+                              "lore-pressable relative flex min-h-11 lg:min-h-0 w-full items-center justify-center overflow-hidden rounded-md border border-emerald-700/45 bg-[#1b2e26] px-2 py-1 text-[11px] font-bold text-emerald-100 transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-60",
                               uiTokens.focusRing,
                             )}
                           >
@@ -756,7 +781,7 @@ const RewardWalletAccess = React.memo(function RewardWalletAccess({
           variant="secondary"
           size="xs"
           fullWidth
-          className="lore-display h-7 text-[11px]"
+          className="lore-display min-h-11 lg:min-h-0 lg:h-7 text-[11px]"
         >
           Log in
         </UiButton>
@@ -768,7 +793,7 @@ const RewardWalletAccess = React.memo(function RewardWalletAccess({
           variant="secondary"
           size="xs"
           fullWidth
-          className="lore-display h-7 text-[11px]"
+          className="lore-display min-h-11 lg:min-h-0 lg:h-7 text-[11px]"
         >
           Create wallet
         </UiButton>
@@ -834,7 +859,7 @@ const RewardScanStatus = React.memo(function RewardScanStatus({
           disabled={isScanning}
           variant="secondary"
           size="xs"
-          className="lore-display h-7 max-[899px]:h-auto max-[899px]:min-h-11 max-[899px]:px-3 shrink-0 px-2 text-[11px] touch-manipulation"
+          className="lore-display h-7 max-lg:h-auto max-lg:min-h-11 max-lg:px-3 shrink-0 px-2 text-[11px] touch-manipulation"
         >
           {isScanning ? "Scanning" : "Retry"}
         </UiButton>
@@ -888,7 +913,7 @@ const RewardClaimRow = React.memo(function RewardClaimRow({
         disabled={isClaiming}
         variant="secondary"
         size="xs"
-        className="lore-display h-7 max-[899px]:h-auto max-[899px]:min-h-11 max-[899px]:px-3 shrink-0 px-2.5 text-[11px] font-bold touch-manipulation"
+        className="lore-display h-7 max-lg:h-auto max-lg:min-h-11 max-lg:px-3 shrink-0 px-2.5 text-[11px] font-bold touch-manipulation"
       >
         {isClaiming ? "..." : "Claim"}
       </UiButton>
@@ -952,7 +977,7 @@ const NavItem = React.memo(function NavItem({
       whileTap={reducedMotion ? undefined : { scale: 0.98 }}
       transition={{ type: "spring", stiffness: 420, damping: 28 }}
       className={cn(
-        "group relative flex min-h-11 lg:min-h-0 lg:h-9.5 w-full items-center justify-center gap-2 overflow-hidden rounded-lg border-0 bg-transparent px-4 text-[13px] font-bold drop-shadow-[0_3px_5px_rgba(0,0,0,0.55)]",
+        "group relative flex h-11 lg:h-9.5 w-full shrink-0 items-center justify-center gap-2 overflow-hidden rounded-lg border-0 bg-transparent px-4 text-[13px] font-bold",
         uiTokens.focusRing,
         active ? "text-white" : "text-[#f2e8d7] hover:text-white",
       )}

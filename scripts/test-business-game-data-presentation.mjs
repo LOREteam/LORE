@@ -423,7 +423,11 @@ export function runGameDataPresentationTests() {
   assert.doesNotMatch(emptyTile, />7<\/span>/);
   const resolvingTile = firstMiningGridTileMarkup(renderMiningGrid({ isRevealing: true }));
   assert.match(resolvingTile, /disabled=""/);
-  assert.match(resolvingTile, /ore-tile-resolving-dim/);
+  const lockedLoserTile = firstMiningGridTileMarkup(
+    renderMiningGrid({ isRevealing: true, winningTileId: 5, reducedMotion: true }),
+  );
+  assert.match(lockedLoserTile, /disabled=""/);
+  assert.match(lockedLoserTile, /ore-tile-resolving-dim/);
   assert.match(
     renderMiningGrid(),
     /data-testid="mining-grid-heatmap-toggle"/,

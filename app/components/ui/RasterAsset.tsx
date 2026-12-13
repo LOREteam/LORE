@@ -7,7 +7,7 @@ type AssetAvailability = "ok" | "missing";
 
 const assetStatusCache = new Map<string, AssetAvailability>();
 const pendingAssetProbes = new Map<string, Promise<AssetAvailability>>();
-const MAX_DECODED_SPRITES = 48;
+const MAX_DECODED_SPRITES = 96;
 // Keep decoded sprite references alive (bounded LRU) so state transitions paint in <1ms without unbounded memory growth
 const decodedSpriteKeepAlive = new Map<string, HTMLImageElement>();
 
@@ -118,6 +118,7 @@ export const RasterLayer = React.memo(function RasterLayer({
   fallbackSrc,
   fit = "fill",
   className,
+  style,
   width,
   height,
   fetchPriority,
@@ -126,6 +127,7 @@ export const RasterLayer = React.memo(function RasterLayer({
   fallbackSrc?: string;
   fit?: "cover" | "contain" | "fill";
   className?: string;
+  style?: React.CSSProperties;
   width?: number;
   height?: number;
   fetchPriority?: "high" | "low" | "auto";
@@ -153,6 +155,7 @@ export const RasterLayer = React.memo(function RasterLayer({
       height={height}
       fetchPriority={fetchPriority}
       onError={onError}
+      style={style}
       className={cn(
         "pointer-events-none absolute inset-0 z-0 h-full w-full select-none",
         fitClass,

@@ -316,7 +316,7 @@ export function useDemoHubSimulation(options?: { passive?: boolean }) {
       isRevealingRef.current = false;
       timeLeftRef.current = DEMO_ROUND_DURATION_SEC;
       setTimeLeft(DEMO_ROUND_DURATION_SEC);
-    }, 3600);
+    }, 4600);
   }, [advanceIdleDemoRound, commitDemoState, demoState.enabled]);
 
   useEffect(() => {
@@ -341,6 +341,7 @@ export function useDemoHubSimulation(options?: { passive?: boolean }) {
     }
 
     const interval = window.setInterval(() => {
+      if (typeof document !== "undefined" && document.hidden) return;
       if (isRevealingRef.current) return;
       if (timeLeftRef.current <= 0) {
         triggerReveal();

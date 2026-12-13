@@ -5,6 +5,7 @@ import { UI_ASSETS } from "../../../config/uiAssets";
 import { useChartData } from "../../hooks/useChartData";
 import { formatCompactTokenDisplay } from "../../lib/compactNumber";
 import { RasterLayer } from "../ui/RasterAsset";
+import { OdometerNumber } from "../OdometerNumber";
 
 const EMPTY_POOL_LINE_PATH = "M 1,57 C 14,57 14,56 27,56 C 40,56 40,57 53,57 C 66,57 66,55 79,55 C 90,55 90,56 99,56";
 
@@ -112,7 +113,7 @@ export const HeaderPoolChart = React.memo(function HeaderPoolChart({
   }, [realTotalStaked]);
 
   return (
-    <div className={`pool-vault-panel min-[900px]:col-span-5 min-[900px]:min-h-[5.25rem] relative border-0 bg-transparent overflow-visible min-h-[4.4rem] sm:min-h-[4.8rem] drop-shadow-[0_8px_14px_rgba(0,0,0,0.68)]${className ? ` ${className}` : ""}`}>
+    <div className={`pool-vault-panel min-[900px]:col-span-5 min-[900px]:min-h-[5.25rem] relative border-0 bg-transparent overflow-visible min-h-[4.4rem] sm:min-h-[4.8rem]${className ? ` ${className}` : ""}`}>
       <RasterLayer src={UI_ASSETS.header.panelStone} fit="fill" />
       <div className="pointer-events-none relative z-20 flex h-full w-[8.85rem] min-w-0 flex-col justify-center gap-0.5 py-2 pl-5 pr-1 sm:w-[9.5rem] sm:py-2.5">
         <div className="min-w-0">
@@ -130,7 +131,11 @@ export const HeaderPoolChart = React.memo(function HeaderPoolChart({
             title={liveStateReady || coldBootDefaults ? `${totalPoolDisplay.full} LINEA` : undefined}
           >
             {liveStateReady || coldBootDefaults ? (
-              <>{totalPoolDisplay.compact}</>
+              <OdometerNumber
+                value={totalPoolDisplay.compact}
+                tone="gold"
+                reducedMotion={reducedMotion}
+              />
             ) : (
               <span className="inline-flex items-center">
                 <span className="inline-block h-4 w-20 rounded bg-white/10 animate-pulse" />
@@ -328,11 +333,6 @@ export const HeaderPoolChart = React.memo(function HeaderPoolChart({
                     height="18"
                     viewBox="0 0 24 24"
                     fill="none"
-                    className={
-                      hasPoolValue
-                        ? "drop-shadow-[0_0_6px_rgba(78,231,240,0.8)]"
-                        : "drop-shadow-[0_0_4px_rgba(214,180,120,0.45)]"
-                    }
                   >
                     {/* Sculpted antique-gold halo ring + 4 cardinal crown ticks */}
                     <circle

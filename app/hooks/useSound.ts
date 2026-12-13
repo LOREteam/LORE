@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 const STORAGE_KEY = "lore:sound-muted";
 const SOUND_SETTINGS_KEY = "lore:sound-settings";
@@ -122,6 +122,19 @@ function playWebAudioChord(
   }
 }
 
+const TILE_SCALE_FREQS = [
+  523.25, // C5
+  587.33, // D5
+  659.25, // E5
+  783.99, // G5
+  880.0,  // A5
+  1046.5, // C6
+  1174.66, // D6
+  1318.51, // E6
+  1567.98, // G6
+  1760.0, // A6
+] as const;
+
 let sharedAudioContext: AudioContext | null = null;
 
 function soundSettingsEqual(
@@ -233,6 +246,170 @@ export function useSound() {
     } catch {}
   }, [ensureAudioContext]);
 
+  const playTileNote = useCallback((stepIndex = 0, removing = false) => {
+    if (mutedRef.current || !soundSettingsRef.current.bet) return;
+    try {
+      const ctx = ensureAudioContext();
+      if (!ctx) return;
+      const idx = Math.max(0, Math.min(TILE_SCALE_FREQS.length - 1, Math.floor(stepIndex)));
+      const freq = removing ? TILE_SCALE_FREQS[Math.max(0, 4 - (idx % 5))] * 0.75 : TILE_SCALE_FREQS[idx];
+      playWebAudioChord(ctx, {
+        freq: [freq],
+        dur: [removing ? 55 : 80],
+        type: removing ? "sine" : "triangle",
+        overtone: removing ? undefined : "sine",
+        gain: removing ? 0.05 : 0.085,
+      });
+    } catch {}
+  }, [ensureAudioContext]);
+
+  const playCrystalChime = useCallback((combo = 0) => {
+    if (mutedRef.current) return;
+    try {
+      const ctx = ensureAudioContext();
+      if (!ctx) return;
+      const base = 1174.66 + (combo % 5) * 140;
+      playWebAudioChord(ctx, {
+        freq: [base, base * 1.25],
+        dur: [55, 115],
+        type: "sine",
+        overtone: "triangle",
+        gain: 0.065,
+      });
+    } catch {}
+  }, [ensureAudioContext]);
+
+  const playWaxTap = useCallback(() => {
+    if (mutedRef.current) return;
+    try {
+      const ctx = ensureAudioContext();
+      if (!ctx) return;
+      playWebAudioChord(ctx, {
+        freq: [196, 146.83],
+        dur: [38, 52],
+        type: "triangle",
+        gain: 0.075,
+      });
+    } catch {}
+  }, [ensureAudioContext]);
+
+  const playRunicSweepStep = useCallback((step: number, total: number) => {
+    if (mutedRef.current || !soundSettingsRef.current.reveal) return;
+    try {
+      const ctx = ensureAudioContext();
+      if (!ctx) return;
+      const ratio = total > 1 ? Math.min(1, Math.max(0, step / (total - 1))) : 0;
+      const freq = 340 + ratio * 520;
+      playWebAudioChord(ctx, {
+        freq: [freq],
+        dur: [42],
+        type: "sine",
+        gain: 0.032 + ratio * 0.02,
+      });
+    } catch {}
+  }, [ensureAudioContext]);
+
+  const playStoneCrackCharge = useCallback(() => {
+    if (mutedRef.current || !soundSettingsRef.current.reveal) return;
+    try {
+      const ctx = ensureAudioContext();
+      if (!ctx) return;
+      const now = ctx.currentTime;
+
+      // Filtered stone crackle & rising tension rumble during 560ms fracture buildup
+      const len = Math.floor(ctx.sampleRate * 0.56);
+      const buffer = ctx.createBuffer(1, len, ctx.sampleRate);
+      const ch = buffer.getChannelData(0);
+      for (let i = 0; i < len; i += 1) {
+        const ratio = i / len;
+        const env = Math.pow(ratio, 1.35);
+        const crackPop = Math.random() > 0.972 ? 2.1 : 0.42;
+        ch[i] = (Math.random() * 2 - 1) * env * crackPop;
+      }
+      const noise = ctx.createBufferSource();
+      noise.buffer = buffer;
+      const filter = ctx.createBiquadFilter();
+      filter.type = "bandpass";
+      filter.frequency.setValueAtTime(460, now);
+      filter.frequency.exponentialRampToValueAtTime(1750, now + 0.54);
+      filter.Q.value = 1.5;
+      const nGain = ctx.createGain();
+      nGain.gain.setValueAtTime(0.001, now);
+      nGain.gain.linearRampToValueAtTime(0.095, now + 0.48);
+      nGain.gain.exponentialRampToValueAtTime(0.001, now + 0.56);
+      noise.connect(filter);
+      filter.connect(nGain);
+      nGain.connect(ctx.destination);
+      noise.start(now);
+
+      const osc = ctx.createOscillator();
+      const oGain = ctx.createGain();
+      osc.type = "triangle";
+      osc.frequency.setValueAtTime(86, now);
+      osc.frequency.exponentialRampToValueAtTime(225, now + 0.54);
+      oGain.gain.setValueAtTime(0.001, now);
+      oGain.gain.linearRampToValueAtTime(0.065, now + 0.48);
+      oGain.gain.exponentialRampToValueAtTime(0.001, now + 0.56);
+      osc.connect(oGain);
+      oGain.connect(ctx.destination);
+      osc.start(now);
+      osc.stop(now + 0.57);
+    } catch {}
+  }, [ensureAudioContext]);
+
+  const playStoneShatter = useCallback((isMyWin: boolean) => {
+    if (mutedRef.current || !soundSettingsRef.current.reveal) return;
+    try {
+      const ctx = ensureAudioContext();
+      if (!ctx) return;
+      const now = ctx.currentTime;
+
+      // Crisp physical rock fracture burst + sub-bass impact thump
+      const noiseLen = Math.floor(ctx.sampleRate * 0.24);
+      const buffer = ctx.createBuffer(1, noiseLen, ctx.sampleRate);
+      const ch = buffer.getChannelData(0);
+      for (let i = 0; i < noiseLen; i += 1) {
+        const decay = Math.pow(1 - i / noiseLen, 2.2);
+        ch[i] = (Math.random() * 2 - 1) * decay;
+      }
+      const noise = ctx.createBufferSource();
+      noise.buffer = buffer;
+      const band = ctx.createBiquadFilter();
+      band.type = "bandpass";
+      band.frequency.setValueAtTime(isMyWin ? 1180 : 880, now);
+      band.Q.value = 0.85;
+      const nGain = ctx.createGain();
+      nGain.gain.setValueAtTime(isMyWin ? 0.14 : 0.11, now);
+      nGain.gain.exponentialRampToValueAtTime(0.001, now + 0.24);
+      noise.connect(band);
+      band.connect(nGain);
+      nGain.connect(ctx.destination);
+      noise.start(now);
+
+      // Deep physical thump
+      const sub = ctx.createOscillator();
+      const sGain = ctx.createGain();
+      sub.type = "sine";
+      sub.frequency.setValueAtTime(isMyWin ? 128 : 108, now);
+      sub.frequency.exponentialRampToValueAtTime(42, now + 0.18);
+      sGain.gain.setValueAtTime(isMyWin ? 0.16 : 0.12, now);
+      sGain.gain.exponentialRampToValueAtTime(0.001, now + 0.2);
+      sub.connect(sGain);
+      sGain.connect(ctx.destination);
+      sub.start(now);
+      sub.stop(now + 0.21);
+
+      // Resonant crystalline / molten chime
+      playWebAudioChord(ctx, {
+        freq: isMyWin ? [329.63, 523.25, 659.25, 1046.5, 1318.5] : [196, 293.66, 440],
+        dur: isMyWin ? [55, 65, 80, 120, 240] : [60, 80, 150],
+        type: "triangle",
+        overtone: "sine",
+        gain: isMyWin ? 0.115 : 0.08,
+      });
+    } catch {}
+  }, [ensureAudioContext]);
+
   const previewSound = useCallback((name: SoundName = "myWin") => {
     if (mutedRef.current) {
       mutedRef.current = false;
@@ -243,5 +420,34 @@ export function useSound() {
     play(name, { force: true });
   }, [play]);
 
-  return { play, previewSound, muted, toggleMute, soundSettings, setSoundEnabled };
+  return useMemo(
+    () => ({
+      play,
+      playTileNote,
+      playCrystalChime,
+      playWaxTap,
+      playRunicSweepStep,
+      playStoneCrackCharge,
+      playStoneShatter,
+      previewSound,
+      muted,
+      toggleMute,
+      soundSettings,
+      setSoundEnabled,
+    }),
+    [
+      play,
+      playTileNote,
+      playCrystalChime,
+      playWaxTap,
+      playRunicSweepStep,
+      playStoneCrackCharge,
+      playStoneShatter,
+      previewSound,
+      muted,
+      toggleMute,
+      soundSettings,
+      setSoundEnabled,
+    ],
+  );
 }

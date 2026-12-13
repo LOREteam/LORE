@@ -12,6 +12,7 @@ import { getJackpotVisualTheme, resolveJackpotVisualKind, type JackpotVisualKind
 import { readJsonResponse } from "../lib/readJsonResponse";
 import { fetchWithTimeout } from "../lib/fetchWithTimeout";
 import { useDialogFocusTrap } from "../hooks/useDialogFocusTrap";
+import { dispatchKaelReaction, dispatchOpenVictoryCard } from "../lib/kaelPreferences";
 import { UiButton } from "./ui/UiButton";
 
 interface JackpotApiPayload {
@@ -467,6 +468,7 @@ export const JackpotBanner = React.memo(function JackpotBanner({
 
   useEffect(() => {
     if (!isModalOpen) return;
+    dispatchKaelReaction({ kind: "jackpot" });
     const overlay = overlayRef.current;
     if (!overlay) return;
 
@@ -659,6 +661,27 @@ export const JackpotBanner = React.memo(function JackpotBanner({
                   <path d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z" />
                 </svg>
                 Share on X
+              </UiButton>
+
+              <UiButton
+                onClick={() => {
+                  dispatchOpenVictoryCard({
+                    kind: activeWin?.kind === "weekly" ? "grand" : "surge",
+                    amountText: amountText ?? "0",
+                    epoch: activeEpoch,
+                    tileId: activeTileId,
+                  });
+                }}
+                variant="ghost"
+                size="md"
+                className={cn(
+                  "min-h-[2.8rem] min-w-[10rem] rounded-[0.85rem] border px-5 py-3 text-[0.78rem] font-black uppercase tracking-[0.12em] transition hover:bg-white/10 sm:min-h-12 sm:text-[0.84rem]",
+                  palette.shareBorder,
+                  palette.shareBg,
+                  palette.shareText,
+                )}
+              >
+                3D Card
               </UiButton>
 
               <UiButton
