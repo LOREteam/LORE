@@ -99,10 +99,9 @@ export async function trySendEip5792AtomicBatch({
   const activeProvider = usingInjectedProvider ? getInjectedProvider() : provider;
   if (!activeProvider || calls.length < 2) return { supported: false };
 
-  if (usingInjectedProvider) {
-    const aligned = await isInjectedProviderAligned(activeProvider, from, chainId);
-    if (!aligned) return { supported: false };
-  }
+  // T-40: Always verify account & chain alignment for ANY EIP-1193 provider (explicit or injected).
+  const aligned = await isInjectedProviderAligned(activeProvider, from, chainId);
+  if (!aligned) return { supported: false };
 
   const chainIdHex = toHex(chainId);
 

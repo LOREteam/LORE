@@ -23,7 +23,7 @@ export async function GET(request: NextRequest) {
   if (rateLimited) return applyNoStoreHeaders(rateLimited, { varyCookie: true });
 
   const authorized = await isAuthorizedHealthDiagnosticsRequest(request);
-  const publicConfig = buildRuntimeHealthPublicConfig({
+  const fullPublicConfig = buildRuntimeHealthPublicConfig({
     env: process.env,
     chainId: APP_CHAIN_ID,
     chainName: APP_CHAIN_NAME,
@@ -31,6 +31,18 @@ export async function GET(request: NextRequest) {
     readOnlyMode: getConfiguredReadOnlyMode(),
     externalRateLimitConfigured: hasPublicExternalRateLimitStore(),
   });
+  // Gate internal operational topology flags behind diagnostics/admin auth (T-30).
+  const publicConfig = authorized
+    ? fullPublicConfig
+    : {
+        chainId: fullPublicConfig.chainId,
+        chainName: fullPublicConfig.chainName,
+        privyAppIdConfigured: fullPublicConfig.privyAppIdConfigured,
+        privyFallbackActive: fullPublicConfig.privyFallbackActive,
+        contractRequiresEpochBoundBets: fullPublicConfig.contractRequiresEpochBoundBets,
+        readOnlyMode: fullPublicConfig.readOnlyMode,
+        externalRateLimitConfigured: fullPublicConfig.externalRateLimitConfigured,
+      };
 
   return applyNoStoreHeaders(
     NextResponse.json({

@@ -12,9 +12,9 @@ interface UseGameGridReadsOptions {
   walletAddress?: `0x${string}`;
   resolvedCurrentEpoch?: bigint;
   gridDisplayEpochBigInt: bigint | null;
-  epochEndInterval: number;
-  liveGridInterval: number;
-  gridEpochInterval: number;
+  epochEndInterval: number | false;
+  liveGridInterval: number | false;
+  gridEpochInterval: number | false;
 }
 
 export function getGameGridReadQueryFlags({
@@ -85,7 +85,9 @@ export function useGameGridReads({
     chainId,
     query: {
       enabled: tileQueryEnabled,
-      refetchInterval: isPageVisible ? liveGridInterval : 30_000,
+      // T-41: When SSE is healthy (`!liveContractReadsEnabled`), avoid 500ms/3s RPC polling during reveal;
+      // when hidden with inactive Auto-Miner (`liveGridInterval === false`), stop background polling.
+      refetchInterval: !liveContractReadsEnabled ? false : liveGridInterval,
     },
   });
 
@@ -135,7 +137,8 @@ export function useGameGridReads({
     chainId,
     query: {
       enabled: gridEpochQueryEnabled,
-      refetchInterval: gridEpochInterval,
+      // T-41: Prevent 500ms reveal polling storm across all tabs when SSE stream is healthy.
+      refetchInterval: !liveContractReadsEnabled ? false : gridEpochInterval,
     },
   });
 
@@ -150,7 +153,7 @@ export function useGameGridReads({
     chainId,
     query: {
       enabled: separateCurrentEpochQueryEnabled,
-      refetchInterval: isPageVisible ? liveGridInterval : 20000,
+      refetchInterval: !liveContractReadsEnabled ? false : liveGridInterval,
     },
   });
 

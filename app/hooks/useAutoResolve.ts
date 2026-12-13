@@ -118,6 +118,8 @@ export function useAutoResolve({
   refetchUserBetsRef.current = refetchUserBets;
 
   useEffect(() => {
+    // T-41: Do not register a duplicate visibilitychange refetch storm when client bootstrap resolve is disabled.
+    if (!ENABLE_CLIENT_BOOTSTRAP_RESOLVE) return;
     const onVisible = () => {
       if (document.visibilityState !== "visible") return;
       void refetchEpoch();

@@ -5,7 +5,11 @@ import type { PublicClient } from "viem";
 import { log } from "../lib/logger";
 import type { GasOverrides, SilentSendFn } from "./useMining.types";
 import type { ReceiptState } from "./useMining.stateTypes";
-import { isAmbiguousPendingTxError, isDeterministicBetExecutionError } from "./useMining.shared";
+import {
+  isAmbiguousPendingTxError,
+  isDeterministicBetExecutionError,
+  shouldAbortSilentFallback,
+} from "./useMining.shared";
 import { useMiningStandardBetPath } from "./useMiningStandardBetPath";
 
 interface UseMiningBetExecutionOptions {
@@ -18,7 +22,7 @@ interface UseMiningBetExecutionOptions {
   ) => Promise<void>;
   ensureContractPreflight: () => Promise<void>;
   estimateGas: (
-    functionName: "betPacked" | "placeBatchBetsBitmapForEpoch",
+    functionName: "betPacked" | "placeBatchBetsBitmapForEpoch" | "reinvestBetsBitmapForEpoch",
     args: readonly unknown[],
     extraBuffer: bigint,
     isPiggyback?: boolean,
@@ -83,6 +87,9 @@ export function useMiningBetExecution({
             throw error;
           }
           if (isDeterministicBetExecutionError(error)) {
+            throw error;
+          }
+          if (shouldAbortSilentFallback(error)) {
             throw error;
           }
           log.warn("Mine", "silent send failed, fallback to wallet write", error);

@@ -130,6 +130,7 @@ export function isDbShuttingDown() {
 function configureConnection() {
   db.exec(`
     PRAGMA busy_timeout = 15000;
+    PRAGMA auto_vacuum = INCREMENTAL;
     PRAGMA synchronous = NORMAL;
     PRAGMA temp_store = MEMORY;
     PRAGMA cache_size = -64000;
@@ -266,8 +267,13 @@ function bootstrapSchema() {
       resolved_block INTEGER,
       PRIMARY KEY(scope, epoch)
     );
-    CREATE INDEX IF NOT EXISTS idx_scoped_epochs_scope_epoch ON scoped_epochs(scope, epoch DESC);
     CREATE INDEX IF NOT EXISTS idx_scoped_epochs_scope_resolved_block ON scoped_epochs(scope, resolved_block DESC, epoch DESC);
+    CREATE INDEX IF NOT EXISTS idx_scoped_epochs_scope_daily_jackpot
+      ON scoped_epochs(scope, epoch DESC)
+      WHERE is_daily_jackpot = 1;
+    CREATE INDEX IF NOT EXISTS idx_scoped_epochs_scope_weekly_jackpot
+      ON scoped_epochs(scope, epoch DESC)
+      WHERE is_weekly_jackpot = 1;
 
     CREATE TABLE IF NOT EXISTS scoped_bets (
       scope TEXT NOT NULL,
@@ -282,8 +288,6 @@ function bootstrapSchema() {
       block_number INTEGER NOT NULL,
       PRIMARY KEY(scope, id)
     );
-    CREATE INDEX IF NOT EXISTS idx_scoped_bets_scope_user_epoch ON scoped_bets(scope, user, epoch DESC, block_number DESC);
-    CREATE INDEX IF NOT EXISTS idx_scoped_bets_scope_epoch ON scoped_bets(scope, epoch DESC);
     CREATE INDEX IF NOT EXISTS idx_scoped_bets_scope_epoch_block ON scoped_bets(scope, epoch DESC, block_number ASC, id ASC);
     CREATE INDEX IF NOT EXISTS idx_scoped_bets_scope_block ON scoped_bets(scope, block_number DESC, id DESC);
 
@@ -751,8 +755,6 @@ function bootstrapSchema() {
       block_hash TEXT NOT NULL,
       PRIMARY KEY(scope, block_number)
     );
-    CREATE INDEX IF NOT EXISTS idx_scoped_indexer_block_checkpoints_scope_block
-      ON scoped_indexer_block_checkpoints(scope, block_number DESC);
 
     CREATE TABLE IF NOT EXISTS scoped_indexer_leases (
       scope TEXT PRIMARY KEY,
@@ -830,10 +832,36 @@ function ensureScopedEpochColumn(column: "near_miss_pool" | "near_miss_total_sta
   db.exec(`ALTER TABLE scoped_epochs ADD COLUMN ${column} ${definition}`);
 }
 
+const REDUNDANT_SCOPED_INDEXES = [
+  "idx_scoped_epochs_scope_epoch",
+  "idx_scoped_bets_scope_user_epoch",
+  "idx_scoped_bets_scope_epoch",
+  "idx_scoped_indexer_block_checkpoints_scope_block",
+] as const;
+
+function dropRedundantScopedIndexes() {
+  const existing = db.prepare(`
+    SELECT name FROM sqlite_master
+    WHERE type = 'index'
+      AND name IN (
+        'idx_scoped_epochs_scope_epoch',
+        'idx_scoped_bets_scope_user_epoch',
+        'idx_scoped_bets_scope_epoch',
+        'idx_scoped_indexer_block_checkpoints_scope_block'
+      )
+  `).all() as Array<{ name?: unknown }>;
+  const existingNames = new Set(existing.map((row) => String(row.name ?? "")));
+  for (const indexName of REDUNDANT_SCOPED_INDEXES) {
+    if (existingNames.has(indexName)) {
+      db.exec(`DROP INDEX IF EXISTS ${indexName}`);
+    }
+  }
+}
+
 configureConnection();
 db.exec("PRAGMA journal_mode = WAL;");
 bootstrapSchema();
-db.exec("BEGIN");
+db.exec("BEGIN IMMEDIATE;");
 try {
   // Existing databases predate immutable jackpot-log identities and V11.3 near-miss metadata.
   ensureScopedJackpotColumn("log_index", "INTEGER");
@@ -843,6 +871,7 @@ try {
   ensureScopedRewardClaimColumn("near_miss_amount", "TEXT");
   ensureScopedEpochColumn("near_miss_pool", "TEXT");
   ensureScopedEpochColumn("near_miss_total_stake", "TEXT");
+  dropRedundantScopedIndexes();
   db.exec("COMMIT");
 } catch (err) {
   try { db.exec("ROLLBACK"); } catch { /* best effort */ }

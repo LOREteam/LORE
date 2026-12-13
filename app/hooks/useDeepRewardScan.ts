@@ -180,8 +180,10 @@ export function useDeepRewardScan(
   const estimateBatchClaimGas = useCallback(
     async (epochIds: string[]) => {
       if (epochIds.length === 0) return CLAIM_GAS_FALLBACK;
+      // T-37: Scale fallback gas linearly (~120k base + 15k/epoch) instead of 200k * N (25.6M for 128 epochs).
+      const batchFallbackGas = 120_000n + BigInt(epochIds.length) * 15_000n;
       if (!publicClient || !address) {
-        return CLAIM_GAS_FALLBACK * BigInt(epochIds.length);
+        return batchFallbackGas;
       }
       const data = encodeFunctionData({
         abi: GAME_ABI,
@@ -196,7 +198,7 @@ export function useDeepRewardScan(
         });
         return (estimatedGas * CLAIM_GAS_HEADROOM_BPS) / BPS_DENOMINATOR + CLAIM_GAS_BUFFER;
       } catch {
-        return CLAIM_GAS_FALLBACK * BigInt(epochIds.length);
+        return batchFallbackGas;
       }
     },
     [address, publicClient],
@@ -760,6 +762,40 @@ export function useDeepRewardScan(
             pendingClaimTx = true;
             break;
           }
+          // T-37: Re-check remaining V11 claimables before submitting additional batches.
+          if (
+            queue.length > 0 &&
+            publicClient &&
+            typeof publicClient.readContract === "function"
+          ) {
+            const remaining = await publicClient
+              .readContract({
+                address: CONTRACT_ADDRESS,
+                abi: GAME_ABI,
+                functionName: "getTotalClaimable",
+                args: [claimActor as `0x${string}`],
+              })
+              .catch(() => null);
+            if (
+              Array.isArray(remaining) &&
+              remaining.length >= 6 &&
+              typeof remaining[1] === "bigint" &&
+              typeof remaining[2] === "bigint" &&
+              typeof remaining[3] === "bigint" &&
+              typeof remaining[4] === "bigint"
+            ) {
+              const remainingRewards =
+                BigInt(remaining[1]) + BigInt(remaining[2]) + BigInt(remaining[3]) + BigInt(remaining[4]);
+              const remainingUnsettled = Number(remaining[5] ?? 0);
+              if (remainingRewards === 0n && remainingUnsettled === 0) {
+                for (const remainingBatch of queue) {
+                  for (const epochId of remainingBatch) claimedEpochs.add(epochId);
+                }
+                queue.length = 0;
+                break;
+              }
+            }
+          }
         } catch (err) {
           if (activeClaimAddressRef.current !== claimActor) {
             claimActorChanged = true;
@@ -778,6 +814,11 @@ export function useDeepRewardScan(
           if (isUserRejection(err)) {
             claimRejected = true;
             break;
+          }
+          const lowerMsg = (err instanceof Error ? err.message : String(err)).toLowerCase();
+          if (claimedEpochs.size > 0 && lowerMsg.includes("nothingtoclaim")) {
+            for (const epochId of batch) claimedEpochs.add(epochId);
+            continue;
           }
           if (batch.length === 1) {
             skippedEpochs += 1;

@@ -2044,8 +2044,8 @@ export function runReleaseOperationsTests() {
   );
   assert.match(
     chainIndexerAuditSource,
-    /decoded\.eventName === "ResolverRewardAccrued" && inEpochWindow[\s\S]*decoded\.eventName === "ResolverRewardClaimed"/,
-    "chain/indexer audit must keep epoch-scoped resolver accruals inside the selected epoch window",
+    /decoded\.eventName === "ResolverRewardAccrued" && inEpochWindow[\s\S]*isChainAuditStandingOrderEvent\(decoded\.eventName\)/,
+    "chain/indexer audit must keep epoch-scoped resolver accruals inside the selected epoch window and audit V11 standing-order events",
   );
   assert.match(
     analyzeCanarySource,

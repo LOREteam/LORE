@@ -5,6 +5,7 @@ import { CONTRACT_ADDRESS, isSafePositiveInteger, publicClient } from "./dataBri
 import { parseLineaAmountWei } from "../../lib/tokenAmountMath";
 import {
   getBetRowsByEpochs,
+  getBetRowsByUserAndEpochs,
   getEpochMapByIds,
   getMetaBigInt,
   getPublicReadModelRevision,
@@ -27,10 +28,20 @@ const IMMUTABLE_EPOCH_CACHE_MAX_KEYS = 1_024;
 const IMMUTABLE_EPOCH_CACHE_TTL_MS = 5 * 60_000;
 type ImmutableEpochCacheEntry = {
   row: RewardEpochRuntimeRow;
-  revision: string;
   cachedAt: number;
 };
 const immutableResolvedEpochCache = new Map<string, ImmutableEpochCacheEntry>();
+let highestObservedIndexedBlock = -1n;
+
+function syncImmutableEpochCacheWithIndexedBlock() {
+  const lastBlock = typeof getMetaBigInt === "function" ? getMetaBigInt("lastIndexedBlock") : null;
+  if (lastBlock === null) return;
+  if (highestObservedIndexedBlock >= 0n && lastBlock < highestObservedIndexedBlock) {
+    // Indexer rolled back after a reorg; clear cached resolved epochs.
+    immutableResolvedEpochCache.clear();
+  }
+  highestObservedIndexedBlock = lastBlock;
+}
 
 function readSafeRewardRevision(): string {
   try {
@@ -47,7 +58,7 @@ function readSafeRewardRevision(): string {
 function setImmutableResolvedEpoch(
   epoch: number,
   row: RewardEpochRuntimeRow,
-  revision: string,
+  _revision: string,
   now = Date.now(),
 ): void {
   const key = `${CONTRACT_ADDRESS.toLowerCase()}:${epoch}`;
@@ -59,18 +70,19 @@ function setImmutableResolvedEpoch(
       immutableResolvedEpochCache.delete(oldestKey);
     }
   }
-  immutableResolvedEpochCache.set(key, { row, revision, cachedAt: now });
+  immutableResolvedEpochCache.set(key, { row, cachedAt: now });
 }
 
 function getImmutableResolvedEpoch(
   epoch: number,
-  revision: string,
+  _revision: string,
   now = Date.now(),
 ): RewardEpochRuntimeRow | undefined {
+  syncImmutableEpochCacheWithIndexedBlock();
   const key = `${CONTRACT_ADDRESS.toLowerCase()}:${epoch}`;
   const hit = immutableResolvedEpochCache.get(key);
   if (!hit) return undefined;
-  if (hit.revision !== revision || now - hit.cachedAt > IMMUTABLE_EPOCH_CACHE_TTL_MS) {
+  if (now - hit.cachedAt > IMMUTABLE_EPOCH_CACHE_TTL_MS) {
     immutableResolvedEpochCache.delete(key);
     return undefined;
   }
@@ -317,7 +329,12 @@ export async function loadRewardMapsForUserEpochs(
     }
 
     const indexedUserStakesByEpoch = new Map<number, bigint[]>();
-    const indexedBets = typeof getBetRowsByEpochs === "function" ? getBetRowsByEpochs(winningEpochs.map((entry) => entry.epoch)) : [];
+    const epochIds = winningEpochs.map((entry) => entry.epoch);
+    const indexedBets = typeof getBetRowsByUserAndEpochs === "function"
+      ? getBetRowsByUserAndEpochs(normalizedUser, epochIds)
+      : typeof getBetRowsByEpochs === "function"
+        ? getBetRowsByEpochs(epochIds)
+        : [];
     for (const bet of indexedBets) {
       if (bet.user.trim().toLowerCase() !== normalizedUser) continue;
       const parsedEpoch = parseReadModelEpochNumber(bet.epoch);
@@ -353,6 +370,7 @@ export async function loadRewardMapsForUserEpochs(
       return indexedThroughBlock !== null && indexedThroughBlock >= sourceEpoch.resolvedBlock;
     };
 
+    let hadSubcallFailure = false;
     for (let offset = 0; offset < winningEpochs.length; offset += MULTICALL_CHUNK) {
       const chunk = winningEpochs.slice(offset, offset + MULTICALL_CHUNK);
       const chainFallbackEntries = chunk.filter((entry) => !hasCompleteIndexedBetsForEpoch(entry.epoch));
@@ -405,7 +423,13 @@ export async function loadRewardMapsForUserEpochs(
 
       const fallbackBetsByEpoch = new Map<number, readonly bigint[] | null>();
       chainFallbackEntries.forEach((entry, idx) => {
-        const userBetsRaw = userBetsSlice[idx]?.result;
+        const subcall = userBetsSlice[idx];
+        if (!subcall || subcall.status !== "success") {
+          hadSubcallFailure = true;
+          fallbackBetsByEpoch.set(entry.epoch, null);
+          return;
+        }
+        const userBetsRaw = subcall.result;
         fallbackBetsByEpoch.set(
           entry.epoch,
           Array.isArray(userBetsRaw) ? (userBetsRaw as readonly bigint[]) : null,
@@ -415,7 +439,12 @@ export async function loadRewardMapsForUserEpochs(
       epochTupleEntries.forEach((entry, idx) => {
         const sourceEpoch = epochMap[String(entry.epoch)];
         if (!sourceEpoch) return;
-        const { nearMissPoolWei, nearMissTotalStakeWei } = extractNearMissTupleFields(epochTupleSlice[idx]?.result);
+        const subcall = epochTupleSlice[idx];
+        if (!subcall || subcall.status !== "success") {
+          hadSubcallFailure = true;
+          return;
+        }
+        const { nearMissPoolWei, nearMissTotalStakeWei } = extractNearMissTupleFields(subcall.result);
         sourceEpoch.nearMissPoolWei = nearMissPoolWei;
         sourceEpoch.nearMissTotalStakeWei = nearMissTotalStakeWei;
         sourceEpoch.hasNearMissMetadata = true;
@@ -424,6 +453,11 @@ export async function loadRewardMapsForUserEpochs(
       chunk.forEach((entry, index) => {
         const sourceEpoch = epochMap[String(entry.epoch)];
         if (!sourceEpoch) return;
+        const tilePoolSubcall = tilePoolSlice[index];
+        if (!tilePoolSubcall || tilePoolSubcall.status !== "success") {
+          hadSubcallFailure = true;
+          return;
+        }
         const userBetsArr =
           fallbackBetsByEpoch.get(entry.epoch) ??
           indexedUserStakesByEpoch.get(entry.epoch) ??
@@ -433,7 +467,7 @@ export async function loadRewardMapsForUserEpochs(
           userBetsArr && winTileIdx >= 0 && winTileIdx < userBetsArr.length
             ? (typeof userBetsArr[winTileIdx] === "bigint" ? userBetsArr[winTileIdx] : 0n)
             : 0n;
-        const winningTilePool = (tilePoolSlice[index]?.result as bigint | undefined) ?? 0n;
+        const winningTilePool = (tilePoolSubcall.result as bigint | undefined) ?? 0n;
 
         let winRewardWei = 0n;
         if (userWinningAmount > 0n && winningTilePool > 0n && sourceEpoch.rewardPoolWei > 0n) {
@@ -471,11 +505,12 @@ export async function loadRewardMapsForUserEpochs(
       });
     }
 
-    return { epochs: serializedEpochs, rewards };
+    const payload = { epochs: serializedEpochs, rewards };
+    if (!hadSubcallFailure) {
+      rewardSummaryCache.set(cacheKey, payload, REWARD_SUMMARY_CACHE_TTL_MS);
+    }
+    return payload;
   })()
-    .then((payload) => {
-      return rewardSummaryCache.set(cacheKey, payload, REWARD_SUMMARY_CACHE_TTL_MS);
-    })
     .finally(() => {
       rewardSummaryCache.clearInflight(cacheKey, task);
     });

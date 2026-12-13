@@ -475,6 +475,42 @@ export function getAllBetRows() {
 }
 
 
+export function getBetRowsByUserAndEpochs(user: string, epochIds: number[]) {
+  const normalizedUser = normalizeWallet(user);
+  const normalizedIds = [...new Set(
+    epochIds.filter(isSafePositiveInteger),
+  )];
+  if (!normalizedUser || normalizedIds.length === 0) return [] satisfies BetStorageRow[];
+
+  const result: BetStorageRow[] = [];
+  const chunkSize = 400;
+  for (let offset = 0; offset < normalizedIds.length; offset += chunkSize) {
+    const slice = normalizedIds.slice(offset, offset + chunkSize);
+    const rows = prepareCached(`
+      SELECT user, epoch, tile_ids_json, amounts_json, total_amount, total_amount_num, tx_hash, block_number
+      FROM ${SCOPED_BETS_TABLE}
+      WHERE scope = ? AND user = ? AND epoch IN (SELECT value FROM json_each(?))
+      ORDER BY epoch DESC, block_number DESC, id DESC
+    `).all(CURRENT_STORAGE_SCOPE, normalizedUser, JSON.stringify(slice)) as Array<Record<string, unknown>>;
+
+    for (const row of rows) {
+      result.push({
+        user: String(row.user ?? ""),
+        epoch: String(row.epoch ?? "0"),
+        tileIds: parseJsonArray<number>(row.tile_ids_json),
+        amounts: parseJsonArray<string>(row.amounts_json),
+        totalAmount: String(row.total_amount ?? "0"),
+        totalAmountNum: Number(row.total_amount_num ?? 0),
+        txHash: String(row.tx_hash ?? ""),
+        blockNumber: String(row.block_number ?? "0"),
+      });
+    }
+  }
+  return result.sort(
+    (a, b) => Number(b.epoch) - Number(a.epoch) || Number(b.blockNumber) - Number(a.blockNumber),
+  );
+}
+
 export function getBetRowsByEpochs(epochIds: number[]) {
   const normalizedIds = [...new Set(
     epochIds.filter(isSafePositiveInteger),

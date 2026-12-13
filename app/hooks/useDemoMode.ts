@@ -316,7 +316,7 @@ export function useDemoHubSimulation(options?: { passive?: boolean }) {
       isRevealingRef.current = false;
       timeLeftRef.current = DEMO_ROUND_DURATION_SEC;
       setTimeLeft(DEMO_ROUND_DURATION_SEC);
-    }, 1500);
+    }, 3600);
   }, [advanceIdleDemoRound, commitDemoState, demoState.enabled]);
 
   useEffect(() => {

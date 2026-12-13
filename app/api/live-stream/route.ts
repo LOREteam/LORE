@@ -24,12 +24,15 @@ const MAX_CONCURRENT_SSE_STREAMS_GLOBAL = 250;
 const MAX_CONCURRENT_SSE_STREAMS_PER_CLIENT = 6;
 
 type SerializedLiveFrame = {
-  signature: string;
+  stateSignature: string;
+  headBlock: string | null;
   frameBytes: Uint8Array;
+  headFrameBytes: Uint8Array | null;
 };
 
 type StreamSubscriber = {
-  lastSignature: string;
+  lastStateSignature: string;
+  lastHeadBlock: string | null;
   expiresAt: number;
   presenceKey: string;
   enqueue: (bytes: Uint8Array) => boolean;
@@ -46,14 +49,20 @@ let sharedHeartbeatTimer: ReturnType<typeof setInterval> | null = null;
 let sharedBroadcastInFlight = false;
 
 function serializeLiveStateFrame(payload: LiveStatePayload): SerializedLiveFrame {
-  const { fetchedAt: _fetchedAt, ...stableFields } = payload;
+  const { fetchedAt: _fetchedAt, currentBlock, ...stableStateFields } = payload;
   void _fetchedAt;
-  const signature = createHash("sha256")
-    .update(JSON.stringify(stableFields))
+  const stateSignature = createHash("sha256")
+    .update(JSON.stringify(stableStateFields))
     .digest("base64url");
+  const headBlock = currentBlock ?? null;
   const fullJson = JSON.stringify(payload);
   const frameBytes = sharedEncoder.encode(`event: live-state\ndata: ${fullJson}\n\n`);
-  return { signature, frameBytes };
+  const headFrameBytes = headBlock !== null
+    ? sharedEncoder.encode(
+        `event: head\ndata: ${JSON.stringify({ currentBlock: headBlock, fetchedAt: payload.fetchedAt })}\n\n`,
+      )
+    : null;
+  return { stateSignature, headBlock, frameBytes, headFrameBytes };
 }
 
 async function readSharedLiveFrame(): Promise<SerializedLiveFrame> {
@@ -97,9 +106,15 @@ async function broadcastSharedSnapshot() {
         subscriber.close();
         continue;
       }
-      if (subscriber.lastSignature === frame.signature) continue;
-      if (subscriber.enqueue(frame.frameBytes)) {
-        subscriber.lastSignature = frame.signature;
+      if (subscriber.lastStateSignature !== frame.stateSignature) {
+        if (subscriber.enqueue(frame.frameBytes)) {
+          subscriber.lastStateSignature = frame.stateSignature;
+          subscriber.lastHeadBlock = frame.headBlock;
+        }
+      } else if (frame.headFrameBytes && subscriber.lastHeadBlock !== frame.headBlock) {
+        if (subscriber.enqueue(frame.headFrameBytes)) {
+          subscriber.lastHeadBlock = frame.headBlock;
+        }
       }
     }
   } catch (err) {
@@ -232,7 +247,8 @@ export async function GET(request: NextRequest) {
       }
       request.signal.addEventListener("abort", closeStream, { once: true });
 
-      let initialSignature = "";
+      let initialStateSignature = "";
+      let initialHeadBlock: string | null = null;
       try {
         const initialFrame = await readSharedLiveFrame();
         if (closed || request.signal.aborted) {
@@ -242,7 +258,8 @@ export async function GET(request: NextRequest) {
         if (!safeEnqueue(initialFrame.frameBytes)) {
           return;
         }
-        initialSignature = initialFrame.signature;
+        initialStateSignature = initialFrame.stateSignature;
+        initialHeadBlock = initialFrame.headBlock;
       } catch (err) {
         logRouteError("api/live-stream", err, { phase: "initial-snapshot" });
       }
@@ -253,7 +270,8 @@ export async function GET(request: NextRequest) {
       }
 
       subscriber = {
-        lastSignature: initialSignature,
+        lastStateSignature: initialStateSignature,
+        lastHeadBlock: initialHeadBlock,
         expiresAt: Date.now() + STREAM_MAX_LIFETIME_MS,
         presenceKey: baseKey,
         enqueue: safeEnqueue,

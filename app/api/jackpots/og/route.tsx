@@ -21,7 +21,7 @@ const SIZE = { width: 1200, height: 630 };
 const CANONICAL_SITE_ORIGIN = "https://playlore.xyz";
 const OG_RENDER_BUDGET_KEY = "api-jackpots-og-render";
 const MAX_CONCURRENT_OG_RENDERS = 2;
-const OG_IMAGE_CACHE_CONTROL = "public, max-age=0, must-revalidate";
+const OG_IMAGE_CACHE_CONTROL = "public, max-age=31536000, immutable";
 const MAX_OG_ART_CACHE_ENTRIES = 16;
 const MAX_OG_ART_FETCH_BYTES = 5 * 1024 * 1024;
 const OG_ART_FETCH_TIMEOUT_MS = 5_000;
@@ -56,11 +56,17 @@ function readLocalOgArtDataUrl(ogArtPath: string): string | null {
 }
 
 async function resolveOgArtSrc(artUrl: string, ogArtPath: string): Promise<string> {
-  const cached = ogArtDataUrlCache.get(artUrl);
+  const cached = ogArtDataUrlCache.get(ogArtPath) ?? ogArtDataUrlCache.get(artUrl);
   if (cached) {
-    ogArtDataUrlCache.delete(artUrl);
-    ogArtDataUrlCache.set(artUrl, cached);
+    ogArtDataUrlCache.delete(ogArtPath);
+    ogArtDataUrlCache.set(ogArtPath, cached);
     return cached;
+  }
+  // Read local public PNG from disk FIRST to avoid HTTP self-loopback latency (T-29).
+  const localDataUrl = readLocalOgArtDataUrl(ogArtPath);
+  if (localDataUrl) {
+    setBoundedOgArtCache(ogArtPath, localDataUrl);
+    return localDataUrl;
   }
   try {
     const response = await fetch(artUrl, { signal: AbortSignal.timeout(OG_ART_FETCH_TIMEOUT_MS) });
@@ -80,12 +86,7 @@ async function resolveOgArtSrc(artUrl: string, ogArtPath: string): Promise<strin
       }
     }
   } catch {
-    // Fall back to local public asset when loopback fetch is unavailable or exceeds bounds.
-  }
-  const localDataUrl = readLocalOgArtDataUrl(ogArtPath);
-  if (localDataUrl) {
-    setBoundedOgArtCache(artUrl, localDataUrl);
-    return localDataUrl;
+    // Fall back to raw URL if both disk and network fail.
   }
   return artUrl;
 }

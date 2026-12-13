@@ -53,7 +53,7 @@ type BoundedRateLimitStatePlan =
 
 const localFallbackBuckets = new Map<string, Map<string, RateLimitState>>();
 const MAX_LOCAL_FALLBACK_BUCKETS = 128;
-const MAX_LOCAL_FALLBACK_ENTRIES_PER_BUCKET = 512;
+const MAX_LOCAL_FALLBACK_ENTRIES_PER_BUCKET = 4_096;
 const weakBucketFallbackMap = new Map<string, RateLimitState>();
 const MAX_WEAK_BUCKET_FALLBACK_ENTRIES = 256;
 const sharedLimiterMisconfigBuckets = new Set<string>();
@@ -132,8 +132,11 @@ function planBoundedRateLimitState({
     for (const [storedKey, state] of stateMap.entries()) {
       if (state.resetAt <= now) stateMap.delete(storedKey);
     }
-    if (stateMap.size >= maxEntries) {
-      return { allowed: false, retryAfterSeconds: (resetAt - now) / 1000 };
+    // Evict least-recently-used entries instead of hard-failing all new IPs (self-DoS fix, T-22).
+    while (stateMap.size >= maxEntries) {
+      const oldestKey = stateMap.keys().next().value;
+      if (oldestKey === undefined) break;
+      stateMap.delete(oldestKey);
     }
   }
   const normalized =

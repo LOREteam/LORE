@@ -246,7 +246,9 @@ export function useMiningRuntimeHelpers({
       const actorAddress = getActorAddress();
       if (!pc || !actorAddress) return minGas;
 
+      let lineaEstimateAttempted = false;
       if (typeof (pc as unknown as { request?: unknown }).request === "function") {
+        lineaEstimateAttempted = true;
         const lineaEst = await withMiningRpcTimeout(
           estimateLineaGasAndFees({
             publicClient: pc,
@@ -264,7 +266,7 @@ export function useMiningRuntimeHelpers({
               expiresAt: Date.now() + FEE_ESTIMATE_CACHE_TTL_MS,
               promise: null,
               value: {
-                maxFeePerGas: lineaEst.baseFeePerGas * 2n + lineaEst.priorityFeePerGas,
+                maxFeePerGas: lineaEst.baseFeePerGas + lineaEst.priorityFeePerGas,
                 maxPriorityFeePerGas: lineaEst.priorityFeePerGas,
               } as FeeEstimate,
             };
@@ -284,16 +286,19 @@ export function useMiningRuntimeHelpers({
           functionName,
           args,
         }), `estimateContractGas:${functionName}`);
-        recordEstimateGasShadow({
-          publicClient: pc,
-          account: actorAddress as `0x${string}`,
-          to: CONTRACT_ADDRESS,
-          abi: GAME_ABI,
-          functionName,
-          args,
-          baselineGas: est,
-          tag: "wallet-mining",
-        });
+        // T-39: skip redundant recordEstimateGasShadow when linea_estimateGas was already attempted and failed.
+        if (!lineaEstimateAttempted) {
+          recordEstimateGasShadow({
+            publicClient: pc,
+            account: actorAddress as `0x${string}`,
+            to: CONTRACT_ADDRESS,
+            abi: GAME_ABI,
+            functionName,
+            args,
+            baselineGas: est,
+            tag: "wallet-mining",
+          });
+        }
         return getBufferedMiningGasLimit(est, minGas, bufferExtra);
       } catch (err) {
         if (isNetworkError(err) || isEstimateGasOutOfGasError(err)) return minGas;
@@ -303,15 +308,19 @@ export function useMiningRuntimeHelpers({
     [getActorAddress, minGasPlaceBatch, minGasPlaceBet, publicClientRef, recordEstimateGasShadow],
   );
 
+  const preflightVerifiedContractRef = useRef<string | null>(null);
   const ensureContractPreflight = useCallback(async () => {
     const pc = publicClientRef.current;
     if (!pc) return;
+    const normalizedContract = CONTRACT_ADDRESS.toLowerCase();
+    if (preflightVerifiedContractRef.current === normalizedContract) return;
     await assertContractTokenMatches();
     await withMiningRpcTimeout(pc.readContract({
       address: CONTRACT_ADDRESS,
       abi: GAME_ABI,
       functionName: "currentEpoch",
     }), "contract.currentEpoch()");
+    preflightVerifiedContractRef.current = normalizedContract;
   }, [assertContractTokenMatches, publicClientRef]);
 
   return useMemo(

@@ -63,8 +63,10 @@ export interface RewardsXpPanelProps {
   onClaimAll?: () => void;
   vaultBalanceWei?: bigint;
   standingClaimableWei?: bigint;
+  unsettledStandingEpochs?: number;
   isVaultBusy?: boolean;
   onClaimAndWithdrawVault?: () => Promise<boolean | void> | void;
+  onSettleStandingToVault?: () => Promise<boolean | void> | void;
 }
 
 const CLAIM_DISPLAY_DECIMALS = 4;
@@ -109,8 +111,10 @@ export const RewardsXpPanel = React.memo(function RewardsXpPanel({
   onClaimAll,
   vaultBalanceWei = 0n,
   standingClaimableWei = 0n,
+  unsettledStandingEpochs = 0,
   isVaultBusy = false,
   onClaimAndWithdrawVault,
+  onSettleStandingToVault,
 }: RewardsXpPanelProps) {
   const [data, setData] = useState<SeasonXpApiResponse | null>(null);
   const [loading, setLoading] = useState(true);
@@ -602,19 +606,34 @@ export const RewardsXpPanel = React.memo(function RewardsXpPanel({
                         {formatLineaWeiAmountDisplay(totalVaultAndStandingWei, 4)} LINEA
                       </div>
                     </div>
-                    {onClaimAndWithdrawVault && (
-                      <UiButton
-                        type="button"
-                        onClick={() => void onClaimAndWithdrawVault()}
-                        disabled={isVaultBusy || isClaiming}
-                        loading={isVaultBusy}
-                        variant="success"
-                        size="sm"
-                        className="min-h-11 min-w-11 px-4 sm:min-h-9"
-                      >
-                        {isVaultBusy ? "Processing..." : "Claim & Withdraw Vault"}
-                      </UiButton>
-                    )}
+                    <div className="flex flex-wrap items-center gap-2">
+                      {unsettledStandingEpochs > 0 && onSettleStandingToVault && (
+                        <UiButton
+                          type="button"
+                          onClick={() => void onSettleStandingToVault()}
+                          disabled={isVaultBusy || isClaiming}
+                          loading={isVaultBusy}
+                          variant="secondary"
+                          size="sm"
+                          className="min-h-11 min-w-11 px-4 sm:min-h-9"
+                        >
+                          {isVaultBusy ? "Settling..." : "Compound to Vault"}
+                        </UiButton>
+                      )}
+                      {onClaimAndWithdrawVault && (
+                        <UiButton
+                          type="button"
+                          onClick={() => void onClaimAndWithdrawVault()}
+                          disabled={isVaultBusy || isClaiming}
+                          loading={isVaultBusy}
+                          variant="success"
+                          size="sm"
+                          className="min-h-11 min-w-11 px-4 sm:min-h-9"
+                        >
+                          {isVaultBusy ? "Processing..." : "Claim & Withdraw Vault"}
+                        </UiButton>
+                      )}
+                    </div>
                   </div>
                 )}
               </div>

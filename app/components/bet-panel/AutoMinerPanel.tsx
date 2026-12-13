@@ -141,15 +141,31 @@ export const AutoMinerPanelBody = React.memo(function AutoMinerPanelBody({
   const compactProgressCurrent = compactProgressMatch ? Number(compactProgressMatch[1]) : null;
   const compactProgressTotal = compactProgressMatch ? Number(compactProgressMatch[2]) : null;
   const compactProgressDetail = compactProgressMatch ? compactProgressMatch[3] : phaseProgressText;
-  const lineaDeficit = insufficientBalance && balance !== null ? Math.max(0, totalCost - balance) : 0;
+  const autoReinvestEnabled = Boolean(form.autoReinvest);
+  const effectiveRequiredCost =
+    autoReinvestEnabled && typeof form.requiredStartCost === "number"
+      ? form.requiredStartCost
+      : totalCost;
+  const effectiveAvailBalance = React.useMemo(() => {
+    if (autoReinvestEnabled && typeof form.effectiveBalanceWei === "bigint") {
+      const parsed = Number.parseFloat(formatUnits(form.effectiveBalanceWei, 18));
+      if (Number.isFinite(parsed)) return parsed;
+    }
+    return balance;
+  }, [autoReinvestEnabled, balance, form.effectiveBalanceWei]);
+  const lineaDeficit =
+    insufficientBalance && effectiveAvailBalance !== null
+      ? Math.max(0, effectiveRequiredCost - effectiveAvailBalance)
+      : 0;
   const displayCycleCount = Math.max(1, Number(displayCycles) || 1);
   const totalCostDisplay = formatPanelNumber(totalCost, 2, "0.00");
+  const requiredCostDisplay = formatPanelNumber(effectiveRequiredCost, 2, "0.00");
   const totalCostWholeDisplay = formatPanelNumber(totalCost, 0, "0");
   const costPerRoundDisplay = formatPanelNumber(totalCost / displayCycleCount, 2, "0.00");
   const totalCostCompact = formatHubCompactAmount(totalCostDisplay);
   const totalCostWholeCompact = formatHubCompactAmount(totalCostWholeDisplay);
   const costPerRoundCompact = formatHubCompactAmount(costPerRoundDisplay);
-  const balanceDisplay = formatPanelNumber(balance, 2, "0.00");
+  const balanceDisplay = formatPanelNumber(effectiveAvailBalance, 2, "0.00");
   const lineaDeficitDisplay = formatPanelNumber(lineaDeficit, 2, "0.00");
   const autoAction = deriveAutoMinerAction({
     autoMinePhase,
@@ -525,6 +541,44 @@ export const AutoMinerPanelBody = React.memo(function AutoMinerPanelBody({
               </div>
             </div>
 
+            {typeof form.setAutoReinvest === "function" && (
+              <div className="mb-1.5 flex items-center justify-between gap-2 rounded-lg border border-[#454a54]/45 bg-[#16181c]/92 px-2.5 py-1.5">
+                <div className="min-w-0">
+                  <div className="text-xs font-semibold text-[#f3ece1]">Auto-reinvest rewards (Vault)</div>
+                  <div className="truncate text-[11px] font-medium text-[#b4a390]">
+                    {autoReinvestEnabled
+                      ? "Winnings compound via Vault · start from 1 round"
+                      : "Requires full upfront budget across all rounds"}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={autoReinvestEnabled}
+                  aria-label="Auto-reinvest rewards via Vault"
+                  disabled={sliderDisabled}
+                  onClick={() => form.setAutoReinvest?.(!autoReinvestEnabled)}
+                  className={cn(
+                    "relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border transition-colors duration-150 disabled:opacity-45 touch-manipulation select-none max-[899px]:my-2.5",
+                    uiTokens.focusRing,
+                    autoReinvestEnabled
+                      ? "border-emerald-400/60 bg-emerald-500/35"
+                      : "border-[#565c68]/70 bg-[#22262e]",
+                  )}
+                >
+                  <span
+                    aria-hidden="true"
+                    className={cn(
+                      "inline-block h-4 w-4 rounded-full transition-transform duration-150",
+                      autoReinvestEnabled
+                        ? "translate-x-5.5 bg-emerald-300 shadow-[0_0_8px_rgba(52,211,153,0.6)]"
+                        : "translate-x-1 bg-[#cbbda9]",
+                    )}
+                  />
+                </button>
+              </div>
+            )}
+
             {insufficientBalance && (
               <div className="mb-1.5 flex w-full min-w-0 items-start gap-2 rounded-lg border border-red-400/35 bg-red-500/12 px-2.5 py-1.5">
                 <svg aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0 text-red-300" viewBox="0 0 20 20" fill="currentColor">
@@ -535,7 +589,7 @@ export const AutoMinerPanelBody = React.memo(function AutoMinerPanelBody({
                   />
                 </svg>
                 <span className="lore-nums min-w-0 text-xs font-semibold leading-snug text-red-200">
-                  Need {totalCostDisplay}, have {balanceDisplay}; top up {lineaDeficitDisplay} LINEA
+                  Need {requiredCostDisplay}, have {balanceDisplay}; top up {lineaDeficitDisplay} LINEA
                 </span>
               </div>
             )}

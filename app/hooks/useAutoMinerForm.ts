@@ -13,6 +13,7 @@ const DEFAULT_AUTO_MINER_INPUTS = {
   betSize: "1.0",
   targets: 3,
   cycles: 5,
+  autoReinvest: true,
 };
 
 type AutoMinerInputsStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">;
@@ -21,6 +22,7 @@ interface AutoMinerInputs {
   betSize: string;
   targets: number;
   cycles: number;
+  autoReinvest?: boolean;
 }
 
 interface RunningParams {
@@ -40,6 +42,7 @@ interface UseAutoMinerFormOptions {
   formattedBalance?: string | null;
   balanceWei?: bigint | null;
   vaultBalanceWei?: bigint | null;
+  claimableRewardsWei?: bigint | null;
   walletConnected?: boolean;
   runningParams?: RunningParams | null;
   lowEthForGas?: boolean;
@@ -52,6 +55,8 @@ export function computeAutoMinerCostAndBalance({
   formattedBalance,
   balanceWei,
   vaultBalanceWei,
+  claimableRewardsWei,
+  autoReinvest = false,
 }: {
   displayBetSize: string;
   resolvedTargets: number;
@@ -59,13 +64,18 @@ export function computeAutoMinerCostAndBalance({
   formattedBalance?: string | null;
   balanceWei?: bigint | null;
   vaultBalanceWei?: bigint | null;
+  claimableRewardsWei?: bigint | null;
+  autoReinvest?: boolean;
 }) {
   const safeTargets = Number.isFinite(resolvedTargets) ? Math.max(1, Math.floor(resolvedTargets)) : 1;
   const safeCycles = Number.isFinite(resolvedCycles) ? Math.max(1, Math.floor(resolvedCycles)) : 1;
-  const totalCost = safeParseFloat(displayBetSize) * safeTargets * safeCycles;
+  const singleBetNum = safeParseFloat(displayBetSize);
+  const roundCost = singleBetNum * safeTargets;
+  const totalCost = roundCost * safeCycles;
   const balance = formattedBalance ? safeParseFloat(formattedBalance) : null;
   const singleBetWei = parsePositiveLineaAmountWei(displayBetSize);
-  const totalCostWei = singleBetWei !== null ? singleBetWei * BigInt(safeTargets) * BigInt(safeCycles) : null;
+  const roundCostWei = singleBetWei !== null ? singleBetWei * BigInt(safeTargets) : null;
+  const totalCostWei = roundCostWei !== null ? roundCostWei * BigInt(safeCycles) : null;
   const cleanedFormatted = formattedBalance ? formattedBalance.replace(/,/g, "").trim() : "";
   const parsedFormattedWei =
     cleanedFormatted.length > 0
@@ -73,17 +83,30 @@ export function computeAutoMinerCostAndBalance({
       : null;
   const parsedWalletWei = balanceWei !== undefined ? balanceWei : parsedFormattedWei;
   const safeVaultWei = typeof vaultBalanceWei === "bigint" && vaultBalanceWei > 0n ? vaultBalanceWei : 0n;
+  const safeClaimableWei =
+    autoReinvest && typeof claimableRewardsWei === "bigint" && claimableRewardsWei > 0n
+      ? claimableRewardsWei
+      : 0n;
   const effectiveBalanceWei =
     parsedWalletWei !== null
-      ? (parsedWalletWei > 0n ? parsedWalletWei : 0n) + safeVaultWei
-      : (typeof vaultBalanceWei === "bigint" && vaultBalanceWei > 0n ? vaultBalanceWei : null);
+      ? (parsedWalletWei > 0n ? parsedWalletWei : 0n) + safeVaultWei + safeClaimableWei
+      : safeVaultWei + safeClaimableWei > 0n
+        ? safeVaultWei + safeClaimableWei
+        : null;
+  // T-34: When auto-reinvest is ON, require liquidity >= 1 round (not 100% * rounds upfront)
+  // while keeping the full `totalCost` safety budget cap enforced in autoMineRuntimeController.
+  const requiredStartCostWei = autoReinvest ? roundCostWei : totalCostWei;
+  const requiredStartCost = autoReinvest ? roundCost : totalCost;
   const insufficientBalance =
-    totalCostWei !== null && effectiveBalanceWei !== null
-      ? totalCostWei > effectiveBalanceWei
-      : balance !== null && totalCost > balance;
+    requiredStartCostWei !== null && effectiveBalanceWei !== null
+      ? requiredStartCostWei > effectiveBalanceWei
+      : balance !== null && requiredStartCost > balance;
   return {
+    roundCost,
+    roundCostWei,
     totalCost,
     totalCostWei,
+    requiredStartCost,
     balance,
     effectiveBalanceWei,
     insufficientBalance,
@@ -107,16 +130,20 @@ export function commitAutoMinerIntegerDraft(raw: string, min: number, max: numbe
   return Math.min(max, Math.max(min, next));
 }
 
-export function sanitizeAutoMinerInputs(value: unknown) {
+export function sanitizeAutoMinerInputs(value: unknown): AutoMinerInputs {
   const raw = value && typeof value === "object" ? value as Record<string, unknown> : {};
   const betSize = typeof raw.betSize === "string" && validateBetAmount(raw.betSize, MIN_BET_PER_TILE_LINEA) === null
     ? raw.betSize
     : DEFAULT_AUTO_MINER_INPUTS.betSize;
-  return {
+  const sanitized: AutoMinerInputs = {
     betSize,
     targets: sanitizePositiveInteger(raw.targets, DEFAULT_AUTO_MINER_INPUTS.targets, 1, GRID_SIZE),
     cycles: sanitizePositiveInteger(raw.cycles, DEFAULT_AUTO_MINER_INPUTS.cycles, 1, MAX_AUTO_MINER_CYCLES),
   };
+  if (typeof raw.autoReinvest === "boolean") {
+    sanitized.autoReinvest = raw.autoReinvest;
+  }
+  return sanitized;
 }
 
 export function restoreAutoMinerInputs(storage: Pick<AutoMinerInputsStorage, "getItem" | "removeItem">) {
@@ -183,6 +210,7 @@ export function useAutoMinerForm({
   formattedBalance,
   balanceWei,
   vaultBalanceWei,
+  claimableRewardsWei,
   walletConnected = true,
   runningParams,
   lowEthForGas,
@@ -190,6 +218,7 @@ export function useAutoMinerForm({
   const [betSize, setBetSize] = useState(DEFAULT_AUTO_MINER_INPUTS.betSize);
   const [targets, setTargets] = useState(DEFAULT_AUTO_MINER_INPUTS.targets);
   const [cycles, setCycles] = useState(DEFAULT_AUTO_MINER_INPUTS.cycles);
+  const [autoReinvest, setAutoReinvest] = useState(DEFAULT_AUTO_MINER_INPUTS.autoReinvest);
   const [targetsInput, setTargetsInput] = useState(String(DEFAULT_AUTO_MINER_INPUTS.targets));
   const [cyclesInput, setCyclesInput] = useState(String(DEFAULT_AUTO_MINER_INPUTS.cycles));
   const [autoMinerStorageReady, setAutoMinerStorageReady] = useState(false);
@@ -203,6 +232,7 @@ export function useAutoMinerForm({
           setBetSize(data.betSize);
           setTargets(data.targets);
           setCycles(clampedCycles);
+          setAutoReinvest(data.autoReinvest ?? DEFAULT_AUTO_MINER_INPUTS.autoReinvest);
           setTargetsInput(String(data.targets));
           setCyclesInput(String(clampedCycles));
         }
@@ -221,12 +251,13 @@ export function useAutoMinerForm({
           betSize,
           targets,
           cycles,
+          autoReinvest,
         });
       }
     } catch {
       // ignore unavailable browser storage
     }
-  }, [autoMinerStorageReady, betSize, targets, cycles]);
+  }, [autoMinerStorageReady, autoReinvest, betSize, targets, cycles]);
 
   useEffect(() => {
     if (isAutoMining && runningParams) {
@@ -284,7 +315,7 @@ export function useAutoMinerForm({
     setCyclesInput(String(next));
   }, []);
 
-  const { totalCost, balance, insufficientBalance } = useMemo(
+  const { roundCost, totalCost, requiredStartCost, balance, effectiveBalanceWei, insufficientBalance } = useMemo(
     () =>
       computeAutoMinerCostAndBalance({
         displayBetSize,
@@ -293,8 +324,10 @@ export function useAutoMinerForm({
         formattedBalance,
         balanceWei,
         vaultBalanceWei,
+        claimableRewardsWei,
+        autoReinvest,
       }),
-    [balanceWei, displayBetSize, displayCycles, displayTargets, formattedBalance, vaultBalanceWei],
+    [autoReinvest, balanceWei, claimableRewardsWei, displayBetSize, displayCycles, displayTargets, formattedBalance, vaultBalanceWei],
   );
 
   const betSizeError = useMemo(
@@ -337,12 +370,17 @@ export function useAutoMinerForm({
       setBetSize,
       targets,
       cycles,
+      autoReinvest,
+      setAutoReinvest,
       displayBetSize,
       displayTargets,
       displayCycles,
+      roundCost,
       totalCost,
+      requiredStartCost,
       betSizeError,
       balance,
+      effectiveBalanceWei,
       insufficientBalance,
       disabledReason,
       isDisabled,
@@ -356,6 +394,7 @@ export function useAutoMinerForm({
       setCyclesValue,
     }),
     [
+      autoReinvest,
       betSize,
       setBetSize,
       targets,
@@ -363,9 +402,12 @@ export function useAutoMinerForm({
       displayBetSize,
       displayTargets,
       displayCycles,
+      roundCost,
       totalCost,
+      requiredStartCost,
       betSizeError,
       balance,
+      effectiveBalanceWei,
       insufficientBalance,
       disabledReason,
       isDisabled,

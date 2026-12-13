@@ -509,7 +509,7 @@ export async function runWalletAndRouteSafetyTests() {
     "Auto-miner stopped. Try again or export logs if the problem continues.",
   );
 
-  assert.equal(lineaFees.getLineaFeeOverrides({ maxFeePerGas: 1_000_000_000n, maxPriorityFeePerGas: 1_000_000_000n }, 59141)?.maxPriorityFeePerGas, 80_000_000n);
+  assert.equal(lineaFees.getLineaFeeOverrides({ maxFeePerGas: 2_000_000_000n, maxPriorityFeePerGas: 2_000_000_000n }, 59141)?.maxPriorityFeePerGas, 1_000_000_000n);
   assert.equal(publicConfig.getContractRequiresEpochBoundBets("1"), true);
   assert.equal(publicConfig.getContractRequiresEpochBoundBets("true"), true);
   assert.equal(publicConfig.getContractRequiresEpochBoundBets("0"), false);

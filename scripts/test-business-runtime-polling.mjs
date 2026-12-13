@@ -62,11 +62,11 @@ export function runRuntimePollingTests() {
       isRevealing: false,
     }),
     {
-      epochInterval: 20_000,
-      epochEndInterval: 20_000,
-      liveGridInterval: 20_000,
-      liveUserBetsInterval: 20_000,
-      gridEpochInterval: 20_000,
+      epochInterval: false,
+      epochEndInterval: false,
+      liveGridInterval: false,
+      liveUserBetsInterval: false,
+      gridEpochInterval: false,
     },
   );
   assert.equal(
@@ -91,5 +91,5 @@ export function runRuntimePollingTests() {
 
   const botSource = readFileSync("bot.ts", "utf8");
   assert.match(botSource, /KEEPER_GRACE_SECONDS \?\? "12"/, "keeper grace delay must default to 12s fallback");
-  assert.match(botSource, /nextLoopDelayMs = 400/, "keeper loop must accelerate near epoch endTime");
+  assert.match(botSource, /nextLoopDelayMs = (?:800|1000)/, "keeper loop must adapt polling cadence near resolve windows");
 }

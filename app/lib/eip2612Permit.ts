@@ -86,7 +86,11 @@ export type Eip2612PermitResult =
       s: Hex;
     };
 
-const tokenPermitSupportCache = new Map<string, boolean>();
+type CachedPermitDomain =
+  | { supported: false }
+  | { supported: true; domainName: string; domainVersion: string };
+
+const tokenPermitSupportCache = new Map<string, CachedPermitDomain>();
 
 export function resetEip2612PermitCache(): void {
   tokenPermitSupportCache.clear();
@@ -156,114 +160,147 @@ export async function trySignEip2612Permit({
   const activeProvider = usingInjectedProvider ? getInjectedProvider() : provider;
   if (!activeProvider || value <= 0n) return { supported: false };
 
-  if (usingInjectedProvider) {
-    const aligned = await isInjectedProviderAligned(activeProvider, owner, chainId);
-    if (!aligned) return { supported: false };
-  }
+  // T-40: Always verify account & chain alignment for ANY EIP-1193 provider (explicit or injected).
+  const aligned = await isInjectedProviderAligned(activeProvider, owner, chainId);
+  if (!aligned) return { supported: false };
 
   const cacheKey = `${chainId}:${tokenAddress.toLowerCase()}`;
-  if (tokenPermitSupportCache.get(cacheKey) === false) {
+  const cachedDomain = tokenPermitSupportCache.get(cacheKey);
+  if (cachedDomain && !cachedDomain.supported) {
     return { supported: false };
   }
 
   let nonce: bigint;
-  try {
-    const rawNonce = await publicClient.readContract({
-      address: tokenAddress,
-      abi: EIP2612_PROBE_ABI,
-      functionName: "nonces",
-      args: [owner],
-    });
-    if (typeof rawNonce !== "bigint" || rawNonce < 0n) {
-      tokenPermitSupportCache.set(cacheKey, false);
-      return { supported: false };
-    }
-    nonce = rawNonce;
-  } catch {
-    tokenPermitSupportCache.set(cacheKey, false);
-    return { supported: false };
-  }
-
   let domainName = "";
   let domainVersion = "1";
-  let domainChainId = BigInt(chainId);
-  let domainVerifyingContract: Address = tokenAddress;
-  let usedEip5267 = false;
 
-  try {
-    const domainTuple = await publicClient.readContract({
-      address: tokenAddress,
-      abi: EIP2612_PROBE_ABI,
-      functionName: "eip712Domain",
-    });
-    if (Array.isArray(domainTuple) && domainTuple.length >= 5) {
-      domainName = String(domainTuple[1] ?? "");
-      domainVersion = String(domainTuple[2] ?? "1") || "1";
-      domainChainId = BigInt(domainTuple[3] as bigint | number);
-      domainVerifyingContract = String(domainTuple[4] ?? tokenAddress) as Address;
-      usedEip5267 = true;
-    }
-  } catch {
+  if (cachedDomain && cachedDomain.supported) {
+    domainName = cachedDomain.domainName;
+    domainVersion = cachedDomain.domainVersion;
     try {
-      const rawName = await publicClient.readContract({
+      const rawNonce = await publicClient.readContract({
         address: tokenAddress,
         abi: EIP2612_PROBE_ABI,
-        functionName: "name",
+        functionName: "nonces",
+        args: [owner],
       });
-      domainName = typeof rawName === "string" ? rawName : "";
+      if (typeof rawNonce !== "bigint" || rawNonce < 0n) {
+        tokenPermitSupportCache.set(cacheKey, { supported: false });
+        return { supported: false };
+      }
+      nonce = rawNonce;
     } catch {
       return { supported: false };
     }
-  }
+  } else {
+    // T-40: Parallelize initial EIP-2612 discovery (`nonces`, `eip712Domain`, `DOMAIN_SEPARATOR`).
+    const [nonceRes, domainTupleRes, separatorRes] = await Promise.allSettled([
+      publicClient.readContract({
+        address: tokenAddress,
+        abi: EIP2612_PROBE_ABI,
+        functionName: "nonces",
+        args: [owner],
+      }),
+      publicClient.readContract({
+        address: tokenAddress,
+        abi: EIP2612_PROBE_ABI,
+        functionName: "eip712Domain",
+      }),
+      publicClient.readContract({
+        address: tokenAddress,
+        abi: EIP2612_PROBE_ABI,
+        functionName: "DOMAIN_SEPARATOR",
+      }),
+    ]);
 
-  if (
-    !domainName ||
-    domainChainId !== BigInt(chainId) ||
-    domainVerifyingContract.toLowerCase() !== tokenAddress.toLowerCase()
-  ) {
-    return { supported: false };
-  }
+    if (
+      nonceRes.status !== "fulfilled" ||
+      typeof nonceRes.value !== "bigint" ||
+      nonceRes.value < 0n
+    ) {
+      tokenPermitSupportCache.set(cacheKey, { supported: false });
+      return { supported: false };
+    }
+    nonce = nonceRes.value;
 
-  // Verify on-chain DOMAIN_SEPARATOR() before signing—especially critical when
-  // EIP-5267 `eip712Domain()` is absent and we fall back to version `"1"`.
-  let onChainDomainSeparator: Hex | null = null;
-  try {
-    const rawSeparator = await publicClient.readContract({
-      address: tokenAddress,
-      abi: EIP2612_PROBE_ABI,
-      functionName: "DOMAIN_SEPARATOR",
+    let domainChainId = BigInt(chainId);
+    let domainVerifyingContract: Address = tokenAddress;
+    let usedEip5267 = false;
+
+    if (
+      domainTupleRes.status === "fulfilled" &&
+      Array.isArray(domainTupleRes.value) &&
+      domainTupleRes.value.length >= 5
+    ) {
+      domainName = String(domainTupleRes.value[1] ?? "");
+      domainVersion = String(domainTupleRes.value[2] ?? "1") || "1";
+      domainChainId = BigInt(domainTupleRes.value[3] as bigint | number);
+      domainVerifyingContract = String(domainTupleRes.value[4] ?? tokenAddress) as Address;
+      usedEip5267 = true;
+    } else {
+      try {
+        const rawName = await publicClient.readContract({
+          address: tokenAddress,
+          abi: EIP2612_PROBE_ABI,
+          functionName: "name",
+        });
+        domainName = typeof rawName === "string" ? rawName : "";
+      } catch {
+        tokenPermitSupportCache.set(cacheKey, { supported: false });
+        return { supported: false };
+      }
+    }
+
+    if (
+      !domainName ||
+      domainChainId !== BigInt(chainId) ||
+      domainVerifyingContract.toLowerCase() !== tokenAddress.toLowerCase()
+    ) {
+      tokenPermitSupportCache.set(cacheKey, { supported: false });
+      return { supported: false };
+    }
+
+    let onChainDomainSeparator: Hex | null = null;
+    if (
+      separatorRes.status === "fulfilled" &&
+      typeof separatorRes.value === "string" &&
+      /^0x[0-9a-fA-F]{64}$/.test(separatorRes.value)
+    ) {
+      onChainDomainSeparator = separatorRes.value.toLowerCase() as Hex;
+    }
+
+    if (!usedEip5267) {
+      if (!onChainDomainSeparator) {
+        tokenPermitSupportCache.set(cacheKey, { supported: false });
+        return { supported: false };
+      }
+      const candidateVersions = ["1", "2"] as const;
+      const matchedVersion = candidateVersions.find(
+        (candidate) =>
+          computeStandardEip712DomainSeparator(domainName, candidate, chainId, tokenAddress) ===
+          onChainDomainSeparator,
+      );
+      if (!matchedVersion) {
+        tokenPermitSupportCache.set(cacheKey, { supported: false });
+        return { supported: false };
+      }
+      domainVersion = matchedVersion;
+    } else if (
+      onChainDomainSeparator &&
+      computeStandardEip712DomainSeparator(domainName, domainVersion, chainId, tokenAddress) !==
+        onChainDomainSeparator
+    ) {
+      // Non-standard domain (e.g. custom salt/extensions): fail safely back to approve+deposit.
+      tokenPermitSupportCache.set(cacheKey, { supported: false });
+      return { supported: false };
+    }
+
+    tokenPermitSupportCache.set(cacheKey, {
+      supported: true,
+      domainName,
+      domainVersion,
     });
-    if (typeof rawSeparator === "string" && /^0x[0-9a-fA-F]{64}$/.test(rawSeparator)) {
-      onChainDomainSeparator = rawSeparator.toLowerCase() as Hex;
-    }
-  } catch {
-    onChainDomainSeparator = null;
   }
-
-  if (!usedEip5267) {
-    if (!onChainDomainSeparator) {
-      return { supported: false };
-    }
-    const candidateVersions = ["1", "2"] as const;
-    const matchedVersion = candidateVersions.find(
-      (candidate) =>
-        computeStandardEip712DomainSeparator(domainName, candidate, chainId, tokenAddress) ===
-        onChainDomainSeparator,
-    );
-    if (!matchedVersion) {
-      return { supported: false };
-    }
-    domainVersion = matchedVersion;
-  } else if (
-    onChainDomainSeparator &&
-    computeStandardEip712DomainSeparator(domainName, domainVersion, chainId, tokenAddress) !==
-      onChainDomainSeparator
-  ) {
-    // Non-standard domain (e.g. custom salt/extensions): fail safely back to approve+deposit.
-    return { supported: false };
-  }
-
-  tokenPermitSupportCache.set(cacheKey, true);
   const deadline = BigInt(Math.floor(Date.now() / 1000) + Math.max(60, Math.floor(deadlineSeconds)));
 
   const typedData = {

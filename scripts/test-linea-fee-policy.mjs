@@ -66,8 +66,8 @@ assert.deepEqual(
   "a complete bounded legacy override must replace resolved EIP-1559 fields",
 );
 const oversizedMergedPriority = lineaFees.mergeFeeOverrides(
-  { maxFeePerGas: 100_000_000n, maxPriorityFeePerGas: 10_000_000n },
-  { maxPriorityFeePerGas: 60_000_001n },
+  { maxFeePerGas: 2_000_000_000n, maxPriorityFeePerGas: 10_000_000n },
+  { maxPriorityFeePerGas: 1_000_000_001n },
 );
 assert.throws(
   () => lineaFees.assertNormalFeeBudget(oversizedMergedPriority, 21_000n, 59144),
@@ -76,9 +76,9 @@ assert.throws(
 );
 
 for (const [overrides, expectedError] of [
-  [{ gasPrice: 1_000_000_001n }, /linea_fee_field_cap_exceeded field=gasPrice/],
-  [{ maxFeePerGas: 1_000_000_001n, maxPriorityFeePerGas: 60_000_000n }, /linea_fee_field_cap_exceeded field=maxFeePerGas/],
-  [{ maxFeePerGas: 1_000_000_000n, maxPriorityFeePerGas: 60_000_001n }, /linea_fee_field_cap_exceeded field=maxPriorityFeePerGas/],
+  [{ gasPrice: 2_000_000_001n }, /linea_fee_field_cap_exceeded field=gasPrice/],
+  [{ maxFeePerGas: 2_000_000_001n, maxPriorityFeePerGas: 60_000_000n }, /linea_fee_field_cap_exceeded field=maxFeePerGas/],
+  [{ maxFeePerGas: 2_000_000_000n, maxPriorityFeePerGas: 1_000_000_001n }, /linea_fee_field_cap_exceeded field=maxPriorityFeePerGas/],
   [{ gasPrice: 100_000_000n, maxFeePerGas: 100_000_000n, maxPriorityFeePerGas: 10_000_000n }, /linea_fee_policy_mixed_fee_fields/],
 ]) {
   assert.throws(
@@ -131,11 +131,11 @@ const trimmedSepoliaFees = lineaFees.getLineaFeeOverrides(
 );
 assert.equal(
   trimmedSepoliaFees?.maxPriorityFeePerGas,
-  80_000_000n,
-  "inflated Sepolia RPC priority fee must be capped to LINEA_SEPOLIA_PRIORITY_CAP",
+  1_000_000_000n,
+  "inflated Sepolia RPC priority fee must be capped to LINEA_SEPOLIA_PRIORITY_CAP (1 gwei)",
 );
 assert.ok(
-  trimmedSepoliaFees && trimmedSepoliaFees.maxFeePerGas <= 2_000_000_000n,
+  trimmedSepoliaFees && trimmedSepoliaFees.maxFeePerGas <= 4_000_000_000n,
   "trimmed Sepolia priority fee must not leave maxFeePerGas inflated when baseFee is tiny",
 );
 assert.doesNotThrow(
@@ -157,7 +157,7 @@ assert.throws(
 let terminalMiningFeeError;
 try {
   lineaFees.assertNormalFeeBudget(
-    { gasPrice: 1_000_000_001n },
+    { gasPrice: 2_000_000_001n },
     21_000n,
     59144,
   );
@@ -198,7 +198,7 @@ assert.deepEqual(
 
 assert.throws(
   () => lineaFees.getKeeperFeeOverrides(
-    { maxFeePerGas: 1_500_000_000n, maxPriorityFeePerGas: 100_000_000n },
+    { maxFeePerGas: 2_500_000_000n, maxPriorityFeePerGas: 100_000_000n },
     59144,
     100n,
     100n,
@@ -207,7 +207,7 @@ assert.throws(
 );
 assert.throws(
   () => lineaFees.getKeeperFeeOverrides(
-    { maxFeePerGas: 1_000_000_000n, maxPriorityFeePerGas: 200_000_001n },
+    { maxFeePerGas: 2_000_000_000n, maxPriorityFeePerGas: 1_000_000_001n },
     59144,
     100n,
     100n,
@@ -216,7 +216,7 @@ assert.throws(
 );
 assert.throws(
   () => lineaFees.getKeeperFeeOverrides(
-    { gasPrice: 1_000_000_001n },
+    { gasPrice: 2_000_000_001n },
     59144,
     100n,
     100n,
@@ -374,7 +374,7 @@ assert.equal(directEip1559Approval.gas, 65_000n, "EIP-1559 approval must carry t
 assert.equal(directEip1559Approval.maxFeePerGas, 1_000_000_000n);
 assert.equal(directEip1559Approval.maxPriorityFeePerGas, 20_000_000n);
 assert.throws(
-  () => miningAllowance.buildDirectApprovalWriteRequest(9, 1n, { gasPrice: 2_000_000_001n }),
+  () => miningAllowance.buildDirectApprovalWriteRequest(9, 1n, { gasPrice: 4_000_000_001n }),
   /linea_fee_field_cap_exceeded field=gasPrice/,
   "an adversarial legacy approval fee must fail before the wallet prompt",
 );

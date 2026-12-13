@@ -440,6 +440,34 @@ export function useGameLiveStateSnapshot(options: UseGameLiveStateSnapshotOption
             // ignore malformed SSE frame
           }
         });
+        nextSource.addEventListener("head", (event) => {
+          if (controller.signal.aborted || eventSource !== nextSource) return;
+          try {
+            const parsed = JSON.parse((event as MessageEvent<string>).data) as {
+              currentBlock?: string | null;
+              fetchedAt?: number;
+            };
+            if (!parsed || typeof parsed !== "object" || typeof parsed.currentBlock !== "string") return;
+            sseConnected = true;
+            sseFailureCount = 0;
+            lastSseMessageAt = Date.now();
+            setSnapshotState((current) => {
+              if (!current.snapshot || current.snapshot.currentBlock === parsed.currentBlock) {
+                return current;
+              }
+              return {
+                ...current,
+                snapshot: {
+                  ...current.snapshot,
+                  currentBlock: parsed.currentBlock,
+                  ...(typeof parsed.fetchedAt === "number" ? { fetchedAt: parsed.fetchedAt } : {}),
+                },
+              };
+            });
+          } catch {
+            // ignore malformed head frame
+          }
+        });
         nextSource.addEventListener("error", () => {
           if (controller.signal.aborted || eventSource !== nextSource) return;
           sseConnected = false;

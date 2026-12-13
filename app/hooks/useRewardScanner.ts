@@ -605,8 +605,10 @@ export function useRewardScanner(
   const estimateBatchClaimGas = useCallback(
     async (epochIds: string[]) => {
       if (epochIds.length === 0) return CLAIM_GAS_FALLBACK;
+      // T-37: Scale fallback gas linearly with epoch count (~120k base + 15k/epoch) instead of 200k * N (25.6M for 128 epochs).
+      const batchFallbackGas = 120_000n + BigInt(epochIds.length) * 15_000n;
       if (!publicClient || !address) {
-        return CLAIM_GAS_FALLBACK * BigInt(epochIds.length);
+        return batchFallbackGas;
       }
       const data = encodeFunctionData({
         abi: GAME_ABI,
@@ -621,7 +623,7 @@ export function useRewardScanner(
         });
         return (estimatedGas * CLAIM_GAS_HEADROOM_BPS) / BPS_DENOMINATOR + CLAIM_GAS_BUFFER;
       } catch {
-        return CLAIM_GAS_FALLBACK * BigInt(epochIds.length);
+        return batchFallbackGas;
       }
     },
     [address, publicClient],
@@ -804,7 +806,11 @@ export function useRewardScanner(
         return [...byEpoch.values()].sort(compareRewardScanWinsDesc);
       };
 
-      const scanRange = async (rangeStart: bigint, rangeMin: bigint) => {
+      const scanRange = async (
+        rangeStart: bigint,
+        rangeMin: bigint,
+        shouldStopAfterChunk?: (chunkWins: ReadonlyMap<string, bigint>) => boolean,
+      ) => {
         if (rangeStart < rangeMin) return;
         for (const epochIds of iterateDescendingRewardScanEpochChunks(
           rangeStart,
@@ -924,102 +930,227 @@ export function useRewardScanner(
               wins.push({ epoch: epochKey, amountWei: amountWei.toString() });
             }
           }
+          if (shouldStopAfterChunk?.(scannedEpochWins)) {
+            return;
+          }
         }
       };
 
-      // --- Incremental scanning logic ---
-      // cachedLastScanned is the exclusive upper bound from the last verified scan (epochs < cachedLastScanned were scanned).
-      // When a new round starts (e.g. 100 -> 101, startEpoch = 100), scan only [startEpoch .. cachedLastScanned] (= [100])
-      // and re-validate any cached unclaimed wins instead of re-scanning all 5,000 historical epochs.
-      const canIncrementalScan =
-        cached.isVerified &&
-        !cached.isInvalidated &&
-        cachedLastScanned != null &&
-        cachedLastScanned > BigInt(0) &&
-        cachedDeepest != null;
-      if (canIncrementalScan) {
-        if (cachedLastScanned! <= startEpoch) {
-          await scanRange(startEpoch, cachedLastScanned!);
-          if (scanAbortRef.current || requestId !== requestIdRef.current) return;
-        }
+      // --- T-36: V11 O(1) fast path via `getTotalClaimable` + `getStandingOrder` ---
+      // In V11, claimable rewards come strictly from at most 1 `_activeBets[user]` epoch
+      // and/or a bounded `_standingOrders[user]` range, eliminating the 5,000-epoch brute-force scan.
+      let usedV11FastPath = false;
+      try {
+        const v11Overview = await publicClient.multicall({
+          allowFailure: true,
+          contracts: [
+            {
+              address: CONTRACT_ADDRESS,
+              abi: GAME_ABI,
+              functionName: "getTotalClaimable" as const,
+              args: [address as `0x${string}`],
+            },
+            {
+              address: CONTRACT_ADDRESS,
+              abi: GAME_ABI,
+              functionName: "getStandingOrder" as const,
+              args: [address as `0x${string}`],
+            },
+          ],
+        });
+        if (scanAbortRef.current || requestId !== requestIdRef.current) return;
 
-        // Re-validate cached wins: check exact on-chain claimable amounts before dropping
-        if (cached.wins.length > 0) {
-          for (const cachedWinChunk of chunkRewardScanItems(cached.wins, REWARD_SCAN_CHUNK_SIZE_NUMBER)) {
-            if (scanAbortRef.current || requestId !== requestIdRef.current) return;
-            const cachedEpochIds = cachedWinChunk.map((w) => w.epoch);
-            const summaryChecks = await publicClient.multicall({
-              contracts: cachedEpochIds.map((epochId) => ({
-                address: CONTRACT_ADDRESS,
-                abi: GAME_ABI,
-                functionName: "getClaimableSummary" as const,
-                args: [address as `0x${string}`, [BigInt(epochId)]],
-              })),
-            });
-            if (scanAbortRef.current || requestId !== requestIdRef.current) return;
+        const claimableRes = v11Overview[0]?.status === "success" ? v11Overview[0].result : null;
+        const standingRes = v11Overview[1]?.status === "success" ? v11Overview[1].result : null;
+        if (
+          Array.isArray(claimableRes) &&
+          claimableRes.length >= 6 &&
+          typeof claimableRes[1] === "bigint" &&
+          typeof claimableRes[2] === "bigint" &&
+          typeof claimableRes[3] === "bigint" &&
+          typeof claimableRes[4] === "bigint" &&
+          Array.isArray(standingRes) &&
+          standingRes.length >= 5
+        ) {
+          usedV11FastPath = true;
+          const activeBetTotal = BigInt(claimableRes[1]) + BigInt(claimableRes[2]);
+          const standingTotal = BigInt(claimableRes[3]) + BigInt(claimableRes[4]);
+          const unsettledStandingEpochs = Number(claimableRes[5] ?? 0);
+          const soEnd = BigInt(standingRes[1] as bigint | number);
+          const soSettled = BigInt(standingRes[2] as bigint | number);
+          const soTileMask = Number(standingRes[3] ?? 0);
 
-            const hasCompleteSummary =
-              summaryChecks.length === cachedWinChunk.length &&
-              summaryChecks.every((entry) => entry?.status === "success" && Array.isArray(entry.result) && entry.result.length >= 2);
-            if (hasCompleteSummary) {
-              cachedWinChunk.forEach((w, index) => {
-                const [winWei, nearMissWei] = summaryChecks[index]!.result as [bigint, bigint];
-                if (typeof winWei !== "bigint" || typeof nearMissWei !== "bigint") {
-                  throw new RewardScanIncompleteError(`Reward scan returned an invalid cached getClaimableSummary[${index}] value.`);
-                }
-                const remainingWei = (winWei > 0n ? winWei : 0n) + (nearMissWei > 0n ? nearMissWei : 0n);
-                if (remainingWei > 0n && isRewardClaimWindowOpen(0n, chainTimestamp)) {
-                  wins.push({ epoch: w.epoch, amountWei: remainingWei.toString() });
+          const hasStandingWindow =
+            soTileMask > 0 &&
+            startEpoch >= 1n &&
+            (standingTotal > 0n || unsettledStandingEpochs > 250);
+          const soFrom = soSettled + 1n;
+          const soLimit = soEnd < startEpoch ? soEnd : startEpoch;
+
+          if (hasStandingWindow && soFrom <= soLimit) {
+            // Scan only the user's exact unsettled standing-order epochs (bounded to contract range).
+            await scanRange(soLimit, soFrom);
+            if (scanAbortRef.current || requestId !== requestIdRef.current) return;
+          }
+
+          if (activeBetTotal > 0n && startEpoch >= 1n) {
+            const isStandingEpoch = (ep: bigint) =>
+              hasStandingWindow && ep >= soFrom && ep <= soLimit;
+            let activeBetFound = false;
+
+            // Fast check cached wins first so a previously found active bet resolves in 1 multicall.
+            if (cached.wins.length > 0) {
+              const nonStandingCached = cached.wins.filter((w) => {
+                try {
+                  return !isStandingEpoch(BigInt(w.epoch));
+                } catch {
+                  return false;
                 }
               });
-              continue;
+              if (nonStandingCached.length > 0) {
+                const summaryChecks = await publicClient.multicall({
+                  contracts: nonStandingCached.map((w) => ({
+                    address: CONTRACT_ADDRESS,
+                    abi: GAME_ABI,
+                    functionName: "getClaimableSummary" as const,
+                    args: [address as `0x${string}`, [BigInt(w.epoch)]],
+                  })),
+                });
+                if (scanAbortRef.current || requestId !== requestIdRef.current) return;
+                if (
+                  summaryChecks.length === nonStandingCached.length &&
+                  summaryChecks.every(
+                    (entry) =>
+                      entry?.status === "success" &&
+                      Array.isArray(entry.result) &&
+                      entry.result.length >= 2,
+                  )
+                ) {
+                  nonStandingCached.forEach((w, index) => {
+                    const [winWei, nearMissWei] = summaryChecks[index]!.result as [bigint, bigint];
+                    const remainingWei = (winWei > 0n ? winWei : 0n) + (nearMissWei > 0n ? nearMissWei : 0n);
+                    if (remainingWei > 0n) {
+                      wins.push({ epoch: w.epoch, amountWei: remainingWei.toString() });
+                      if (remainingWei >= activeBetTotal) activeBetFound = true;
+                    }
+                  });
+                }
+              }
             }
 
-            const [claimChecks, nearMissChecks] = await Promise.all([
-              publicClient.multicall({
-                contracts: cachedEpochIds.map((epochId) => ({
-                  address: CONTRACT_ADDRESS, abi: GAME_ABI, functionName: "rewardClaimed" as const, args: [BigInt(epochId), address],
-                })),
-              }),
-              publicClient.multicall({
-                contracts: cachedEpochIds.map((epochId) => ({
-                  address: CONTRACT_ADDRESS, abi: GAME_ABI, functionName: "nearMissClaimed" as const, args: [BigInt(epochId), address],
-                })),
-              }),
-            ]);
+            if (!activeBetFound) {
+              // V11 stores at most 1 `_activeBets[user]` slot: stop immediately once found.
+              await scanRange(startEpoch, minEpoch, (chunkWins) => {
+                for (const [epochKey, amountWei] of chunkWins.entries()) {
+                  try {
+                    const ep = BigInt(epochKey);
+                    if (!isStandingEpoch(ep) && amountWei > 0n) {
+                      return true;
+                    }
+                  } catch {
+                    // ignore malformed key
+                  }
+                }
+                return false;
+              });
+              if (scanAbortRef.current || requestId !== requestIdRef.current) return;
+            }
+          }
+        }
+      } catch (v11Err) {
+        if (v11Err instanceof RewardScanIncompleteError) throw v11Err;
+        // Fall back to legacy incremental scan if `getTotalClaimable` / `getStandingOrder` is unavailable.
+      }
+
+      if (!usedV11FastPath) {
+        // --- Incremental scanning fallback ---
+        const canIncrementalScan =
+          cached.isVerified &&
+          !cached.isInvalidated &&
+          cachedLastScanned != null &&
+          cachedLastScanned > BigInt(0) &&
+          cachedDeepest != null;
+        if (canIncrementalScan) {
+          if (cachedLastScanned! <= startEpoch) {
+            await scanRange(startEpoch, cachedLastScanned!);
             if (scanAbortRef.current || requestId !== requestIdRef.current) return;
+          }
 
-            const completeClaimChecks = requireCompleteRewardScanMulticallResults(claimChecks, cachedWinChunk.length, "cached rewardClaimed");
-            const completeNearMissChecks = requireCompleteRewardScanMulticallResults(nearMissChecks, cachedWinChunk.length, "cached nearMissClaimed");
-            cachedWinChunk.forEach((w, index) => {
-              const claimed = requireRewardScanValue(completeClaimChecks[index]?.result, isBoolean, `cached rewardClaimed[${index}]`);
-              const nearMissClaimed = requireRewardScanValue(completeNearMissChecks[index]?.result, isBoolean, `cached nearMissClaimed[${index}]`);
-              if (!(claimed === true && nearMissClaimed === true) && isRewardClaimWindowOpen(0n, chainTimestamp)) {
-                wins.push(w);
+          if (cached.wins.length > 0) {
+            for (const cachedWinChunk of chunkRewardScanItems(cached.wins, REWARD_SCAN_CHUNK_SIZE_NUMBER)) {
+              if (scanAbortRef.current || requestId !== requestIdRef.current) return;
+              const cachedEpochIds = cachedWinChunk.map((w) => w.epoch);
+              const summaryChecks = await publicClient.multicall({
+                contracts: cachedEpochIds.map((epochId) => ({
+                  address: CONTRACT_ADDRESS,
+                  abi: GAME_ABI,
+                  functionName: "getClaimableSummary" as const,
+                  args: [address as `0x${string}`, [BigInt(epochId)]],
+                })),
+              });
+              if (scanAbortRef.current || requestId !== requestIdRef.current) return;
+
+              const hasCompleteSummary =
+                summaryChecks.length === cachedWinChunk.length &&
+                summaryChecks.every((entry) => entry?.status === "success" && Array.isArray(entry.result) && entry.result.length >= 2);
+              if (hasCompleteSummary) {
+                cachedWinChunk.forEach((w, index) => {
+                  const [winWei, nearMissWei] = summaryChecks[index]!.result as [bigint, bigint];
+                  if (typeof winWei !== "bigint" || typeof nearMissWei !== "bigint") {
+                    throw new RewardScanIncompleteError(`Reward scan returned an invalid cached getClaimableSummary[${index}] value.`);
+                  }
+                  const remainingWei = (winWei > 0n ? winWei : 0n) + (nearMissWei > 0n ? nearMissWei : 0n);
+                  if (remainingWei > 0n && isRewardClaimWindowOpen(0n, chainTimestamp)) {
+                    wins.push({ epoch: w.epoch, amountWei: remainingWei.toString() });
+                  }
+                });
+                continue;
               }
-            });
-          }
-        }
 
-        // If the previous deep scan didn't reach minEpoch, continue the deep scan
-        const needsDeepExtension = cachedDeepest! > minEpoch;
-        if (needsDeepExtension) {
-          if (mountedRef.current && shouldShowScanning) {
-            setIsDeepScanning(true);
+              const [claimChecks, nearMissChecks] = await Promise.all([
+                publicClient.multicall({
+                  contracts: cachedEpochIds.map((epochId) => ({
+                    address: CONTRACT_ADDRESS, abi: GAME_ABI, functionName: "rewardClaimed" as const, args: [BigInt(epochId), address],
+                  })),
+                }),
+                publicClient.multicall({
+                  contracts: cachedEpochIds.map((epochId) => ({
+                    address: CONTRACT_ADDRESS, abi: GAME_ABI, functionName: "nearMissClaimed" as const, args: [BigInt(epochId), address],
+                  })),
+                }),
+              ]);
+              if (scanAbortRef.current || requestId !== requestIdRef.current) return;
+
+              const completeClaimChecks = requireCompleteRewardScanMulticallResults(claimChecks, cachedWinChunk.length, "cached rewardClaimed");
+              const completeNearMissChecks = requireCompleteRewardScanMulticallResults(nearMissChecks, cachedWinChunk.length, "cached nearMissClaimed");
+              cachedWinChunk.forEach((w, index) => {
+                const claimed = requireRewardScanValue(completeClaimChecks[index]?.result, isBoolean, `cached rewardClaimed[${index}]`);
+                const nearMissClaimed = requireRewardScanValue(completeNearMissChecks[index]?.result, isBoolean, `cached nearMissClaimed[${index}]`);
+                if (!(claimed === true && nearMissClaimed === true) && isRewardClaimWindowOpen(0n, chainTimestamp)) {
+                  wins.push(w);
+                }
+              });
+            }
           }
-          await scanRange(cachedDeepest! - BigInt(1), minEpoch);
-          if (scanAbortRef.current || requestId !== requestIdRef.current) return;
-        }
-      } else {
-        // Full scan: no usable cache, scan everything in two phases (fast + deep)
-        await scanRange(startEpoch, quickMinEpoch);
-        if (scanAbortRef.current || requestId !== requestIdRef.current) return;
-        if (quickMinEpoch > minEpoch) {
-          if (mountedRef.current && shouldShowScanning) {
-            setIsDeepScanning(true);
+
+          const needsDeepExtension = cachedDeepest! > minEpoch;
+          if (needsDeepExtension) {
+            if (mountedRef.current && shouldShowScanning) {
+              setIsDeepScanning(true);
+            }
+            await scanRange(cachedDeepest! - BigInt(1), minEpoch);
+            if (scanAbortRef.current || requestId !== requestIdRef.current) return;
           }
-          await scanRange(quickMinEpoch - BigInt(1), minEpoch);
+        } else {
+          await scanRange(startEpoch, quickMinEpoch);
           if (scanAbortRef.current || requestId !== requestIdRef.current) return;
+          if (quickMinEpoch > minEpoch) {
+            if (mountedRef.current && shouldShowScanning) {
+              setIsDeepScanning(true);
+            }
+            await scanRange(quickMinEpoch - BigInt(1), minEpoch);
+            if (scanAbortRef.current || requestId !== requestIdRef.current) return;
+          }
         }
       }
 
@@ -1391,6 +1522,42 @@ export function useRewardScanner(
             pendingClaimTx = true;
             break;
           }
+          // T-37: In V11, a single `claimAll` settles up to 250 standing-order epochs at once.
+          // Re-check `getTotalClaimable` before submitting a second batch so >128 standing wins
+          // do not revert with NothingToClaim() and trigger a bisection storm.
+          if (
+            queue.length > 0 &&
+            publicClient &&
+            typeof publicClient.readContract === "function"
+          ) {
+            const remaining = await publicClient
+              .readContract({
+                address: CONTRACT_ADDRESS,
+                abi: GAME_ABI,
+                functionName: "getTotalClaimable",
+                args: [claimActor as `0x${string}`],
+              })
+              .catch(() => null);
+            if (
+              Array.isArray(remaining) &&
+              remaining.length >= 6 &&
+              typeof remaining[1] === "bigint" &&
+              typeof remaining[2] === "bigint" &&
+              typeof remaining[3] === "bigint" &&
+              typeof remaining[4] === "bigint"
+            ) {
+              const remainingRewards =
+                BigInt(remaining[1]) + BigInt(remaining[2]) + BigInt(remaining[3]) + BigInt(remaining[4]);
+              const remainingUnsettled = Number(remaining[5] ?? 0);
+              if (remainingRewards === 0n && remainingUnsettled === 0) {
+                for (const remainingBatch of queue) {
+                  for (const epochId of remainingBatch) claimedEpochs.add(epochId);
+                }
+                queue.length = 0;
+                break;
+              }
+            }
+          }
         } catch (err) {
           if (activeClaimAddressRef.current !== claimActor) {
             claimActorChanged = true;
@@ -1403,6 +1570,12 @@ export function useRewardScanner(
           if (isUserRejection(err)) {
             claimRejected = true;
             break;
+          }
+          const lowerMsg = (err instanceof Error ? err.message : String(err)).toLowerCase();
+          if (claimedEpochs.size > 0 && lowerMsg.includes("nothingtoclaim")) {
+            // Prior batch already settled the remaining standing-order epochs; avoid bisecting.
+            for (const epochId of batch) claimedEpochs.add(epochId);
+            continue;
           }
           if (batch.length === 1) {
             skippedEpochs += 1;

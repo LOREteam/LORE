@@ -11,34 +11,54 @@ interface UseGamePollingConfigOptions {
   isRevealing: boolean;
 }
 
+export type PollingIntervalSetting = number | false;
+
 export function getGamePollingIntervals({
   isPageVisible,
   pollPhase,
   liveGrid,
   autoMineSessionActive,
   isRevealing,
-}: UseGamePollingConfigOptions) {
-  const epochInterval = isPageVisible
+}: UseGamePollingConfigOptions): {
+  epochInterval: PollingIntervalSetting;
+  epochEndInterval: PollingIntervalSetting;
+  liveGridInterval: PollingIntervalSetting;
+  liveUserBetsInterval: PollingIntervalSetting;
+  gridEpochInterval: PollingIntervalSetting;
+} {
+  // T-41: Disable background RPC polling completely on hidden tabs unless Auto-Miner is running.
+  if (!isPageVisible && !autoMineSessionActive) {
+    return {
+      epochInterval: false,
+      epochEndInterval: false,
+      liveGridInterval: false,
+      liveUserBetsInterval: false,
+      gridEpochInterval: false,
+    };
+  }
+
+  const epochInterval: PollingIntervalSetting = isPageVisible
     ? pollPhase === "fast"
       ? 1200
       : pollPhase === "medium"
         ? 2500
         : 5000
     : 20_000;
-  const epochEndInterval = isPageVisible ? (pollPhase === "fast" ? 1800 : 6000) : 20_000;
-  const hiddenInactiveGridInterval = !isPageVisible && !autoMineSessionActive ? 20_000 : null;
-  const liveGridInterval = hiddenInactiveGridInterval ?? (liveGrid
+  const epochEndInterval: PollingIntervalSetting = isPageVisible
+    ? (pollPhase === "fast" ? 1800 : 6000)
+    : 20_000;
+  const liveGridInterval: PollingIntervalSetting = liveGrid
     ? autoMineSessionActive
       ? 1000
       : 3000
-    : 30_000);
-  const liveUserBetsInterval = hiddenInactiveGridInterval ?? (liveGrid
+    : 30_000;
+  const liveUserBetsInterval: PollingIntervalSetting = liveGrid
     ? autoMineSessionActive
       ? 1000
       : 3000
-    : 30_000);
-  const gridEpochInterval = isPageVisible
-    ? (isRevealing ? 500 : autoMineSessionActive ? 1000 : pollPhase === "fast" ? 1500 : 5000)
+    : 30_000;
+  const gridEpochInterval: PollingIntervalSetting = isPageVisible
+    ? (isRevealing ? 1500 : autoMineSessionActive ? 1000 : pollPhase === "fast" ? 1500 : 5000)
     : 20_000;
 
   return {

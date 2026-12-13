@@ -165,7 +165,7 @@ async function recoverCanonicalIndexerState(
   }
 
   const rollbackBlock = usableCommonCheckpoint === null
-    ? INDEXER_START_BLOCK
+    ? (INDEXER_START_BLOCK > 0n ? INDEXER_START_BLOCK - 1n : 0n)
     : BigInt(usableCommonCheckpoint.blockNumber);
   rollbackIndexerToBlock(
     rollbackBlock,
@@ -174,16 +174,31 @@ async function recoverCanonicalIndexerState(
   );
   console.warn(
     usableCommonCheckpoint === null
-      ? `[indexer] No canonical block checkpoint found; replaying from ${rollbackBlock}.`
+      ? `[indexer] No canonical block checkpoint found; replaying from ${rollbackBlock + 1n}.`
       : `[indexer] Canonical fork detected; rolled back to checkpoint ${rollbackBlock}.`,
   );
   return { lastBlock: rollbackBlock, checkpoint: usableCommonCheckpoint };
 }
 
+const EPOCH_META_COOLDOWN_MS = 60_000;
+const IDLE_REPAIR_STATUS_COOLDOWN_MS = 60_000;
+let lastEpochMetaUpdatedBlock: bigint | null = null;
+let lastEpochMetaUpdatedAtMs = 0;
+let lastIdleRepairStatusSignature = "";
+let lastIdleRepairStatusWrittenAtMs = 0;
+
 async function updateCurrentEpochMeta(
   blockNumber: bigint,
   budget: IndexerRpcWorkBudget,
 ) {
+  const nowMs = Date.now();
+  if (
+    lastEpochMetaUpdatedBlock !== null &&
+    lastEpochMetaUpdatedBlock >= blockNumber &&
+    nowMs - lastEpochMetaUpdatedAtMs < EPOCH_META_COOLDOWN_MS
+  ) {
+    return;
+  }
   try {
     const currentEpoch = await getCurrentEpochFromChain(blockNumber, budget);
     const currentEpochNumber = parseChainCurrentEpochNumber(currentEpoch, blockNumber);
@@ -192,9 +207,14 @@ async function updateCurrentEpochMeta(
       return;
     }
     assertActiveIndexerLease();
-    runIndexerStorageTransaction(getActiveIndexerLeaseOwnerToken(), () => {
-      storagePut("gamedata/_meta/currentEpoch", currentEpochNumber);
-    });
+    const existingEpoch = storageGet<number>("gamedata/_meta/currentEpoch");
+    if (existingEpoch !== currentEpochNumber) {
+      runIndexerStorageTransaction(getActiveIndexerLeaseOwnerToken(), () => {
+        storagePut("gamedata/_meta/currentEpoch", currentEpochNumber);
+      });
+    }
+    lastEpochMetaUpdatedBlock = blockNumber;
+    lastEpochMetaUpdatedAtMs = Date.now();
   } catch (err) {
     if (err instanceof IndexerLeaseError) throw err;
     if (isIndexerRpcWorkBudgetError(err)) throw err;
@@ -203,16 +223,17 @@ async function updateCurrentEpochMeta(
 }
 
 async function getLastBlock(): Promise<bigint> {
+  const fallbackLastBlock = INDEXER_START_BLOCK > 0n ? INDEXER_START_BLOCK - 1n : 0n;
   const val = storageGet<string>("gamedata/_meta/lastIndexedBlock");
   if (!val) {
-    console.warn("[indexer] Missing gamedata/_meta/lastIndexedBlock, falling back to INDEXER_START_BLOCK.");
-    return INDEXER_START_BLOCK;
+    console.warn("[indexer] Missing gamedata/_meta/lastIndexedBlock, falling back to INDEXER_START_BLOCK - 1.");
+    return fallbackLastBlock;
   }
   try {
     return BigInt(val);
   } catch {
-    console.warn(`[indexer] Invalid gamedata/_meta/lastIndexedBlock value: ${val}. Falling back to INDEXER_START_BLOCK.`);
-    return INDEXER_START_BLOCK;
+    console.warn(`[indexer] Invalid gamedata/_meta/lastIndexedBlock value: ${val}. Falling back to INDEXER_START_BLOCK - 1.`);
+    return fallbackLastBlock;
   }
 }
 
@@ -400,13 +421,22 @@ async function runRepairPass(
   if (from < INDEXER_START_BLOCK) from = INDEXER_START_BLOCK;
 
   if (from > currentBlock) {
-    const status: IndexerRepairStatus = {
-      at: Date.now(),
-      fromBlock: from.toString(),
-      toBlock: currentBlock.toString(),
-      repairedLogs: 0,
-    };
-    setIndexerStatus("indexerRepairStatus", status);
+    const nowMs = Date.now();
+    const signature = `${from.toString()}:${currentBlock.toString()}`;
+    if (
+      signature !== lastIdleRepairStatusSignature ||
+      nowMs - lastIdleRepairStatusWrittenAtMs >= IDLE_REPAIR_STATUS_COOLDOWN_MS
+    ) {
+      const status: IndexerRepairStatus = {
+        at: nowMs,
+        fromBlock: from.toString(),
+        toBlock: currentBlock.toString(),
+        repairedLogs: 0,
+      };
+      setIndexerStatus("indexerRepairStatus", status);
+      lastIdleRepairStatusSignature = signature;
+      lastIdleRepairStatusWrittenAtMs = nowMs;
+    }
     await updateCurrentEpochMeta(currentBlock, budget);
     return 0;
   }
@@ -608,9 +638,14 @@ async function runEpochReconcile(
     return 0;
   }
   assertActiveIndexerLease();
-  runIndexerStorageTransaction(getActiveIndexerLeaseOwnerToken(), () => {
-    storagePut("gamedata/_meta/currentEpoch", currentEpochNumber);
-  });
+  const existingReconcileEpoch = storageGet<number>("gamedata/_meta/currentEpoch");
+  if (existingReconcileEpoch !== currentEpochNumber) {
+    runIndexerStorageTransaction(getActiveIndexerLeaseOwnerToken(), () => {
+      storagePut("gamedata/_meta/currentEpoch", currentEpochNumber);
+    });
+  }
+  lastEpochMetaUpdatedBlock = currentBlock;
+  lastEpochMetaUpdatedAtMs = Date.now();
 
   if (currentEpoch <= 1n) {
     const status: IndexerReconcileStatus = {
@@ -755,6 +790,8 @@ async function runEpochReconcile(
         treasuryFee: bigint;
         isSurgeJackpot: boolean;
         isGrandJackpot: boolean;
+        nearMissTotalStake?: bigint;
+        winningTilePool?: bigint;
       };
       const winningTile = parseResolvedEpochWinningTile(
         args.winningTile,
@@ -825,6 +862,10 @@ async function runEpochReconcile(
             ? existingEpochBonus
             : "0";
 
+      const resolvedNearMissTotalStake =
+        typeof args.nearMissTotalStake === "bigint" && args.nearMissTotalStake > 0n
+          ? args.nearMissTotalStake
+          : nearMissTotalStakeOnChain;
       epochsPatch.set(epKey, {
         winningTile,
         totalPool: formatUnits(args.totalPool, 18),
@@ -832,7 +873,7 @@ async function runEpochReconcile(
         fee: formatUnits(args.treasuryFee, 18),
         jackpotBonus,
         nearMissPool: formatUnits(args.nearMissPool, 18),
-        ...(nearMissTotalStakeOnChain !== null ? { nearMissTotalStake: formatUnits(nearMissTotalStakeOnChain, 18) } : {}),
+        ...(resolvedNearMissTotalStake !== null ? { nearMissTotalStake: formatUnits(resolvedNearMissTotalStake, 18) } : {}),
         isDailyJackpot: finalIsDailyJackpot,
         isWeeklyJackpot: finalIsWeeklyJackpot,
         resolvedBlock: resolvedBlockNum.toString(),

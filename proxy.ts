@@ -26,6 +26,7 @@ function parseConfiguredHttpsOrigins(rawValues: Array<string | undefined>): stri
 
 const EXTRA_CONFIGURED_CONNECT_ORIGINS = parseConfiguredHttpsOrigins([
   process.env.NEXT_PUBLIC_LINEA_RPCS,
+  process.env.NEXT_PUBLIC_LINEA_SEPOLIA_RPCS,
   process.env.NEXT_PUBLIC_SENTRY_DSN,
 ]);
 

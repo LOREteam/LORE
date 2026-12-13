@@ -9,7 +9,7 @@ interface UseGameUserBetsOptions {
   gridDisplayEpochBigInt: bigint | null;
   walletAddress?: `0x${string}`;
   isPageVisible: boolean;
-  liveUserBetsInterval: number;
+  liveUserBetsInterval: number | false;
 }
 
 export function useGameUserBets({
@@ -28,7 +28,7 @@ export function useGameUserBets({
     chainId,
     query: {
       enabled,
-      refetchInterval: isPageVisible ? liveUserBetsInterval : 60_000,
+      refetchInterval: isPageVisible ? liveUserBetsInterval : (liveUserBetsInterval === false ? false : 60_000),
     },
   });
 

@@ -11,6 +11,7 @@ import {
 import { enforceSharedRateLimit } from "../_lib/sharedRateLimit";
 import type { LeaderboardEntry, LuckyTileEntry } from "../../lib/types";
 import {
+  getChatProfileRevision,
   getChatProfiles,
   getLeaderboardReadModel,
   getMetaJson,
@@ -54,7 +55,7 @@ const PUBLIC_READ_MODEL_STABILITY_ATTEMPTS = 2;
 const leaderboardsRouteCache = createRouteCache<LeaderboardsPayload>(LEADERBOARDS_ROUTE_CACHE_MAX_KEYS);
 
 function getLeaderboardsDataWatermark() {
-  return getPublicReadModelRevision();
+  return `${getPublicReadModelRevision()}:p${getChatProfileRevision()}`;
 }
 
 function getLeaderboardsCacheKey(watermark: string) {

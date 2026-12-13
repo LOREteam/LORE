@@ -112,7 +112,7 @@ function parseKeeperDailyBudgetState(
     const nonce = Number(keyMatch[2]);
     const bumpCount = keyMatch[3] === undefined ? 0 : Number(keyMatch[3]);
     const cost = parseCanonicalStoredBigInt(rawReservation.reservedMaxCostWei, {
-      positive: true,
+      positive: bumpCount === 0,
     });
     if (
       !Number.isSafeInteger(nonce) ||
@@ -228,12 +228,35 @@ export function reserveKeeperDailyBudget(
       throw keeperDailyBudgetError("stored usage exceeds active policy");
     }
 
+    // Fee bumps replace the SAME signer+nonce (at most one tx can ever confirm),
+    // so charge only the incremental delta above prior reservations for this nonce.
+    let priorReservedForNonce = 0n;
+    if (bumpCount > 0) {
+      const baseKey = `${signerAddress}:${input.nonce}`;
+      const baseRes = state.reservations[baseKey];
+      if (baseRes) {
+        priorReservedForNonce += BigInt(baseRes.reservedMaxCostWei);
+      }
+      for (let prevBump = 1; prevBump < bumpCount; prevBump += 1) {
+        const prevBumpRes = state.reservations[`${baseKey}:b${prevBump}`];
+        if (prevBumpRes) {
+          priorReservedForNonce += BigInt(prevBumpRes.reservedMaxCostWei);
+        }
+      }
+    }
+    const effectiveChargeWei =
+      bumpCount > 0
+        ? input.reservedMaxCostWei > priorReservedForNonce
+          ? input.reservedMaxCostWei - priorReservedForNonce
+          : 0n
+        : input.reservedMaxCostWei;
+
     const existing = state.reservations[reservationKey];
     if (existing) {
       if (
         existing.epoch !== input.epoch.toString() ||
         existing.signingIntentHash !== input.signingIntentHash ||
-        existing.reservedMaxCostWei !== input.reservedMaxCostWei.toString()
+        existing.reservedMaxCostWei !== effectiveChargeWei.toString()
       ) {
         throw keeperDailyBudgetError("reservation conflict");
       }
@@ -249,7 +272,7 @@ export function reserveKeeperDailyBudget(
     if (nextSignatureCount > input.policy.maxSignatures) {
       throw keeperDailyBudgetError("signature count exhausted");
     }
-    const nextReservedCost = storedCost + input.reservedMaxCostWei;
+    const nextReservedCost = storedCost + effectiveChargeWei;
     if (nextReservedCost > input.policy.maxReservedCostWei) {
       throw keeperDailyBudgetError("reserved cost exhausted");
     }
@@ -263,7 +286,7 @@ export function reserveKeeperDailyBudget(
         [reservationKey]: {
           epoch: input.epoch.toString(),
           signingIntentHash: input.signingIntentHash,
-          reservedMaxCostWei: input.reservedMaxCostWei.toString(),
+          reservedMaxCostWei: effectiveChargeWei.toString(),
           reservedAt: nowMs,
         },
       },

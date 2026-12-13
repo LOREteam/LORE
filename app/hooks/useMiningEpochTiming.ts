@@ -40,6 +40,8 @@ export async function awaitEpochReadyToBet({
   onProgress(`${roundIndex + 1} / ${rounds} - waiting for epoch to end...`);
 
   const waitPhaseStart = Date.now();
+  let lastBlockSample: { block: bigint; atMs: number } | null = null;
+  let avgBlockTimeSec = 2.0;
   while (isActive()) {
     if (Date.now() - waitPhaseStart > WAIT_FOR_EPOCH_MAX_MS) {
       log.warn("AutoMine", "wait for epoch timeout - retrying round instead of forcing bet", {
@@ -53,59 +55,100 @@ export async function awaitEpochReadyToBet({
     try {
       const client = readClient();
       if (!client) {
-        await delay(200);
+        await delay(500);
         continue;
       }
 
-      const [endTime, endBlockRaw, headBlock, liveEpoch] = await Promise.all([
-        withMiningRpcTimeout(
-          client.readContract({
-            address: CONTRACT_ADDRESS,
-            abi: GAME_ABI,
-            functionName: "epochEndTime",
-          }),
-          "epochTiming.epochEndTime",
-        ) as Promise<bigint>,
-        withMiningRpcTimeout(
-          client.readContract({
-            address: CONTRACT_ADDRESS,
-            abi: GAME_ABI,
-            functionName: "epochEndBlock",
-          }),
-          "epochTiming.epochEndBlock",
-        ) as Promise<bigint | number>,
-        withMiningRpcTimeout(client.getBlockNumber(), "epochTiming.blockNumber"),
-        withMiningRpcTimeout(
-          client.readContract({
-            address: CONTRACT_ADDRESS,
-            abi: GAME_ABI,
-            functionName: "currentEpoch",
-          }),
-          "epochTiming.currentEpoch.wait",
-        ) as Promise<bigint>,
-      ]);
+      let endTime: bigint;
+      let endBlockRaw: bigint | number;
+      let liveEpoch: bigint;
+      let headBlock: bigint;
+      if (typeof client.multicall === "function") {
+        const [mcResults, head] = await Promise.all([
+          withMiningRpcTimeout(
+            client.multicall({
+              contracts: [
+                { address: CONTRACT_ADDRESS, abi: GAME_ABI, functionName: "epochEndTime" },
+                { address: CONTRACT_ADDRESS, abi: GAME_ABI, functionName: "epochEndBlock" },
+                { address: CONTRACT_ADDRESS, abi: GAME_ABI, functionName: "currentEpoch" },
+              ],
+              allowFailure: false,
+            }),
+            "epochTiming.multicall",
+          ),
+          withMiningRpcTimeout(client.getBlockNumber(), "epochTiming.blockNumber"),
+        ]);
+        endTime = mcResults[0] as bigint;
+        endBlockRaw = mcResults[1] as bigint | number;
+        liveEpoch = mcResults[2] as bigint;
+        headBlock = head;
+      } else {
+        [endTime, endBlockRaw, headBlock, liveEpoch] = await Promise.all([
+          withMiningRpcTimeout(
+            client.readContract({
+              address: CONTRACT_ADDRESS,
+              abi: GAME_ABI,
+              functionName: "epochEndTime",
+            }),
+            "epochTiming.epochEndTime",
+          ) as Promise<bigint>,
+          withMiningRpcTimeout(
+            client.readContract({
+              address: CONTRACT_ADDRESS,
+              abi: GAME_ABI,
+              functionName: "epochEndBlock",
+            }),
+            "epochTiming.epochEndBlock",
+          ) as Promise<bigint | number>,
+          withMiningRpcTimeout(client.getBlockNumber(), "epochTiming.blockNumber"),
+          withMiningRpcTimeout(
+            client.readContract({
+              address: CONTRACT_ADDRESS,
+              abi: GAME_ABI,
+              functionName: "currentEpoch",
+            }),
+            "epochTiming.currentEpoch.wait",
+          ) as Promise<bigint>,
+        ]);
+      }
+
+      // Dynamic rolling avgBlockTimeSec from observed block advances (T-54).
+      const nowMs = Date.now();
+      if (lastBlockSample !== null && headBlock > lastBlockSample.block) {
+        const deltaBlocks = Number(headBlock - lastBlockSample.block);
+        const deltaSec = (nowMs - lastBlockSample.atMs) / 1000;
+        if (deltaBlocks > 0 && deltaSec > 0 && deltaSec < 120) {
+          const sampleSec = Math.min(10, Math.max(0.2, deltaSec / deltaBlocks));
+          avgBlockTimeSec = avgBlockTimeSec * 0.75 + sampleSec * 0.25;
+        }
+        lastBlockSample = { block: headBlock, atMs: nowMs };
+      } else if (lastBlockSample === null) {
+        lastBlockSample = { block: headBlock, atMs: nowMs };
+      }
+
       // Someone else already settled our last epoch; epochEndBlock now belongs to the next round.
       if (liveEpoch > lastPlacedEpoch) break;
-      const nowSec = BigInt(Math.floor(Date.now() / 1000));
+      const nowSec = BigInt(Math.floor(nowMs / 1000));
       // V11.2 block-anchored settlement: the entropy block is epochEndBlock + 1, so the next bet can
       // settle the previous round in 1 tx only once the head block is strictly past it.
       const readyBlock = BigInt(endBlockRaw) + 1n;
       if (headBlock > readyBlock) break;
 
       const blocksLeft = Number(readyBlock + 1n - headBlock);
-      const secLeftByBlocks = blocksLeft * 2;
+      const secLeftByBlocks = blocksLeft * avgBlockTimeSec;
       const secLeftByTime = nowSec >= endTime ? 0 : Number(endTime - nowSec);
       const secLeft = Math.max(secLeftByBlocks, secLeftByTime);
-      const waitMs = secLeft <= 10
-        ? Math.min(secLeft * 1000 + 100, 300)
-        : secLeft <= 60
-          ? Math.min(secLeft * 1000 + 200, 500)
-          : Math.min(secLeft * 1000 + 300, 2000);
+      // Fixed inverted Math.min (T-35): sleep proportionally when far from boundary, tighten only at boundary.
+      const waitMs = secLeft > 15
+        ? Math.min(8_000, Math.max(3_000, Math.floor((secLeft - 6) * 500)))
+        : secLeft > 4
+          ? Math.min(2_500, Math.max(1_200, Math.floor(secLeft * 400)))
+          : Math.max(400, Math.min(1_200, Math.floor(secLeft * 500)));
       renewLock();
       await delay(waitMs);
     } catch (error) {
       log.warn("AutoMine", "getEpochEndTime failed in wait loop, retrying", error);
-      await delay(500);
+      await delay(1000);
     }
   }
 

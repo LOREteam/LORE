@@ -53,6 +53,35 @@ type ChatAuthPayload = {
 };
 
 const CHAT_SIGNATURE_PINNED_BLOCK_MAX_AGE_MS = 5 * 60_000;
+const FAILED_SIGNATURE_CACHE_TTL_MS = 60_000;
+const FAILED_SIGNATURE_CACHE_MAX_ENTRIES = 512;
+const failedChatSignatureCache = new Map<string, number>();
+
+function buildFailedSignatureKey(address: string, message: string, signature: string) {
+  return createHash("sha256")
+    .update(`${address.toLowerCase()}:${message}:${signature.toLowerCase()}`)
+    .digest("hex");
+}
+
+function isRecentlyFailedChatSignature(key: string, now = Date.now()): boolean {
+  const expiresAt = failedChatSignatureCache.get(key);
+  if (expiresAt === undefined) return false;
+  if (expiresAt <= now) {
+    failedChatSignatureCache.delete(key);
+    return false;
+  }
+  return true;
+}
+
+function markFailedChatSignature(key: string, now = Date.now()): void {
+  if (failedChatSignatureCache.has(key)) {
+    failedChatSignatureCache.delete(key);
+  } else if (failedChatSignatureCache.size >= FAILED_SIGNATURE_CACHE_MAX_ENTRIES) {
+    const oldestKey = failedChatSignatureCache.keys().next().value;
+    if (oldestKey !== undefined) failedChatSignatureCache.delete(oldestKey);
+  }
+  failedChatSignatureCache.set(key, now + FAILED_SIGNATURE_CACHE_TTL_MS);
+}
 
 function readFreshPinnedSignatureBlockNumber(): bigint | undefined {
   try {
@@ -198,8 +227,15 @@ export async function POST(request: NextRequest) {
       return applyNoStoreHeaders(NextResponse.json({ error: "Auth proof already used" }, { status: 409 }), { varyCookie: true });
     }
 
+    // Prevent RPC amplification by short-circuiting replayed invalid signatures before hitting RPC witnesses (T-30).
+    const failedSigKey = buildFailedSignatureKey(authAddress, authMessage, authSignature);
+    if (isRecentlyFailedChatSignature(failedSigKey)) {
+      return applyNoStoreHeaders(NextResponse.json({ error: "Signature verification failed" }, { status: 401 }), { varyCookie: true });
+    }
+
     const verified = await verifyChatSignature(authAddress, authMessage, authSignature as `0x${string}`);
     if (!verified) {
+      markFailedChatSignature(failedSigKey);
       return applyNoStoreHeaders(NextResponse.json({ error: "Signature verification failed" }, { status: 401 }), { varyCookie: true });
     }
 

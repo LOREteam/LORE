@@ -428,12 +428,29 @@ async function readAgreedHeadBlockNumber(budget: IndexerRpcWorkBudget) {
     );
     const validHeads = heads.filter((value): value is bigint => value !== null);
     if (validHeads.length < 2) throw error;
-    const minHead = validHeads.reduce((min, cur) => (cur < min ? cur : min));
-    const maxHead = validHeads.reduce((max, cur) => (cur > max ? cur : max));
-    if (maxHead - minHead > 4n) throw error;
+    // Find the highest quorum (>= 2) cluster within 4 blocks so a single lagging/rogue RPC
+    // node cannot poison a healthy quorum of >= 2 independent providers.
+    const sortedDesc = [...validHeads].sort((a, b) => (a > b ? -1 : a < b ? 1 : 0));
+    let agreedTargetHead: bigint | null = null;
+    for (let i = 0; i < sortedDesc.length; i += 1) {
+      const clusterHigh = sortedDesc[i];
+      let clusterMin = clusterHigh;
+      let clusterCount = 1;
+      for (let j = i + 1; j < sortedDesc.length; j += 1) {
+        if (clusterHigh - sortedDesc[j] <= 4n) {
+          clusterMin = sortedDesc[j];
+          clusterCount += 1;
+        }
+      }
+      if (clusterCount >= 2) {
+        agreedTargetHead = clusterMin;
+        break;
+      }
+    }
+    if (agreedTargetHead === null) throw error;
     const agreedBlock = await readWithExactIndexerRpcAgreement(
-      `getBlockHeader:${minHead}`,
-      (rpcClient) => rpcClient.getBlock({ blockNumber: minHead }),
+      `getBlockHeader:${agreedTargetHead}`,
+      (rpcClient) => rpcClient.getBlock({ blockNumber: agreedTargetHead }),
       (block) => `${block.number ?? ""}:${(block.hash ?? "").toLowerCase()}`,
       budget,
     );

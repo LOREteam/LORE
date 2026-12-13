@@ -244,6 +244,7 @@ export function useLineaOreClientRuntime({
     readOnlyReason,
     wrongNetwork,
     getExternalWalletProvider: wallet.getExternalWalletProvider,
+    getEmbeddedWalletProvider: wallet.getEmbeddedWalletProvider,
   });
   hubScanRewardsRef.current = hubRuntime.scanRewards;
 
@@ -256,7 +257,7 @@ export function useLineaOreClientRuntime({
   const sendTransactionSilent = wallet.sendTransactionSilent;
 
   const claimSeasonReward = useCallback(
-    async (claim: { week: number; amountWei: string; proof: `0x${string}`[] }) => {
+    async (claim: { week: number; amountWei: string; proof: `0x${string}`[]; toVault?: boolean }) => {
       if (seasonClaimInFlightRef.current) {
         throw new Error("A Season XP reward claim is already in progress.");
       }
@@ -276,16 +277,17 @@ export function useLineaOreClientRuntime({
           claimLease = await acquireEoaNonceLockLease({ chainId: APP_CHAIN_ID, actor });
           const weekArg = BigInt(claim.week);
           const amountArg = BigInt(claim.amountWei);
+          const toVaultArg = Boolean(claim.toVault);
           const data = encodeFunctionData({
             abi: GAME_ABI,
             functionName: "claimSeasonReward",
-            args: [weekArg, amountArg, claim.proof],
+            args: [weekArg, amountArg, claim.proof, toVaultArg],
           });
           await publicClient.simulateContract({
             address: CONTRACT_ADDRESS,
             abi: GAME_ABI,
             functionName: "claimSeasonReward",
-            args: [weekArg, amountArg, claim.proof],
+            args: [weekArg, amountArg, claim.proof, toVaultArg],
             account: actor,
           });
           let gas = 180_000n;
@@ -310,7 +312,7 @@ export function useLineaOreClientRuntime({
               address: CONTRACT_ADDRESS,
               abi: GAME_ABI,
               functionName: "claimSeasonReward",
-              args: [weekArg, amountArg, claim.proof],
+              args: [weekArg, amountArg, claim.proof, toVaultArg],
               chainId: APP_CHAIN_ID,
               gas,
             });

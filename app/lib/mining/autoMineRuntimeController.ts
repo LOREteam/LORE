@@ -267,10 +267,12 @@ export function createAutoMineRuntimeController(deps: AutoMineRuntimeControllerD
           },
         };
       }
-      if (authorization.maxSpendPerBetRaw > authorization.remainingSpendRaw) {
+      // T-34: Check and deduct actual round spend (`params.amountRaw`) rather than full `maxSpendPerBetRaw`
+      // so partial-tile rounds (when some tiles were already bet) do not over-consume the session budget.
+      if (params.amountRaw > authorization.remainingSpendRaw) {
         throw new Error("Auto-Miner total remaining spend limit exceeded.");
       }
-      authorization.remainingSpendRaw -= authorization.maxSpendPerBetRaw;
+      authorization.remainingSpendRaw -= params.amountRaw;
       authorization.reservedByEpoch.set(reservationKey, params.amountRaw);
       const current = deps.readSession();
       if (!current || !currentSessionMatchesActiveRun()) {

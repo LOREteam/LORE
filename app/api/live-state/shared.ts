@@ -259,6 +259,9 @@ let cachedTileUserDeltaScan: {
   sets: Set<string>[];
 } | null = null;
 
+const LIVE_STATE_TILE_USER_SCAN_BACKOFF_MS = 30_000;
+let tileUserScanBackoff: { epoch: bigint; until: number } | null = null;
+
 export function fetchEpochTileUserCountsFromChain(
   epoch: bigint,
   fromBlock: bigint,
@@ -266,12 +269,20 @@ export function fetchEpochTileUserCountsFromChain(
   seedTileUsers?: Set<string>[],
   gridSize = 25,
 ) {
+  const nowMs = Date.now();
+  if (tileUserScanBackoff && tileUserScanBackoff.epoch === epoch && nowMs < tileUserScanBackoff.until) {
+    return Promise.resolve(cachedTileUserDeltaScan?.epoch === epoch ? cachedTileUserDeltaScan.counts : null);
+  }
+  const effectiveFromBlock =
+    toBlock >= fromBlock && toBlock - fromBlock + 1n > LIVE_STATE_TILE_USER_SCAN_MAX_BLOCK_QUERIES
+      ? toBlock - LIVE_STATE_TILE_USER_SCAN_MAX_BLOCK_QUERIES + 1n
+      : fromBlock;
   const seedSignature = seedTileUsers?.map((set) => set.size).join(",") ?? "none";
   const cachedDelta = cachedTileUserDeltaScan;
   if (
     cachedDelta &&
     cachedDelta.epoch === epoch &&
-    cachedDelta.fromBlock === fromBlock &&
+    cachedDelta.fromBlock === effectiveFromBlock &&
     cachedDelta.gridSize === gridSize &&
     cachedDelta.seedSignature === seedSignature
   ) {
@@ -295,10 +306,14 @@ export function fetchEpochTileUserCountsFromChain(
         gridSize,
       )
         .then((res) => {
-          if (!res) return null;
+          if (!res) {
+            tileUserScanBackoff = { epoch, until: Date.now() + LIVE_STATE_TILE_USER_SCAN_BACKOFF_MS };
+            return null;
+          }
+          tileUserScanBackoff = null;
           cachedTileUserDeltaScan = {
             epoch,
-            fromBlock,
+            fromBlock: effectiveFromBlock,
             toBlock,
             gridSize,
             seedSignature,
@@ -317,7 +332,7 @@ export function fetchEpochTileUserCountsFromChain(
     }
   }
 
-  const key = `${epoch}:${fromBlock}:${toBlock}:${gridSize}:${seedSignature}`;
+  const key = `${epoch}:${effectiveFromBlock}:${toBlock}:${gridSize}:${seedSignature}`;
   if (liveStateTileUserScan) {
     return liveStateTileUserScan.key === key
       ? liveStateTileUserScan.promise
@@ -326,16 +341,20 @@ export function fetchEpochTileUserCountsFromChain(
 
   const task: Promise<number[] | null> = scanEpochTileUserCountsFromChain(
     epoch,
-    fromBlock,
+    effectiveFromBlock,
     toBlock,
     seedTileUsers,
     gridSize,
   )
     .then((res) => {
-      if (!res) return null;
+      if (!res) {
+        tileUserScanBackoff = { epoch, until: Date.now() + LIVE_STATE_TILE_USER_SCAN_BACKOFF_MS };
+        return null;
+      }
+      tileUserScanBackoff = null;
       cachedTileUserDeltaScan = {
         epoch,
-        fromBlock,
+        fromBlock: effectiveFromBlock,
         toBlock,
         gridSize,
         seedSignature,
@@ -598,7 +617,7 @@ export function buildStoredLiveStateBootstrap(): LiveStatePayload | null {
             parseLineaAmountWei(epochRow.totalPool).toString(),
             parseLineaAmountWei(epochRow.rewardPool).toString(),
             String(epochRow.winningTile ?? 0),
-            false,
+            true,
             Boolean(epochRow.isDailyJackpot),
             Boolean(epochRow.isWeeklyJackpot),
           ]
@@ -631,155 +650,270 @@ export function buildStoredLiveStateBootstrap(): LiveStatePayload | null {
 
 export async function buildLiveStatePayload(): Promise<LiveStatePayload> {
   const snapshot = loadLiveStateSnapshot();
-  const [liveCurrentEpoch, headBlock] = await Promise.all([
-    readLiveStateContract(
+  const headBlock = await readLiveStateContract("blockNumber", publicClient.getBlockNumber());
+
+  let liveCurrentEpoch: bigint | null = null;
+  let epochEndTimeVal: bigint | null = null;
+  let epochEndBlockVal: bigint | null = null;
+  let epochBlocksVal: bigint | null = null;
+  let pendingEpochBlocksVal: bigint | null = null;
+  let pendingEpochBlocksEtaVal: bigint | null = null;
+  let epochDurationVal: bigint | null = null;
+  let pendingEpochDurationVal: bigint | null = null;
+  let pendingEpochDurationEtaVal: bigint | null = null;
+  let surgePoolVal: bigint | null = null;
+  let grandPoolVal: bigint | null = null;
+  let surgeWindowStartVal: bigint | null = null;
+  let grandWindowStartVal: bigint | null = null;
+  let surgeActiveRoundsVal: bigint | null = null;
+  let grandActiveRoundsVal: bigint | null = null;
+  let rolloverPoolVal: bigint | null = null;
+  let normalizedCurrentEpochData: ReturnType<typeof normalizeV11EpochTuple> = null;
+  let previousEpochBigInt: bigint | null = null;
+  let normalizedPreviousEpochData: ReturnType<typeof normalizeV11EpochTuple> = null;
+  let liveTileTuple: LiveStateTileTuple | null = null;
+
+  try {
+    const rawSnap = await readLiveStateContract(
+      "liveSnapshot",
+      publicClient.readContract({
+        address: CONTRACT_ADDRESS,
+        abi: LIVE_STATE_ABI,
+        functionName: "getLiveSnapshot",
+        blockNumber: headBlock,
+      }),
+    );
+    if (Array.isArray(rawSnap) && rawSnap.length === 51 && typeof rawSnap[0] === "bigint" && rawSnap[0] > 0n) {
+      const flags = rawSnap[20];
+      const curResolved = (flags & 2n) !== 0n;
+      if (!curResolved) {
+        liveCurrentEpoch = rawSnap[0];
+        epochEndTimeVal = rawSnap[2];
+        epochEndBlockVal = rawSnap[3];
+        epochDurationVal = rawSnap[4];
+        pendingEpochDurationVal = rawSnap[5];
+        pendingEpochDurationEtaVal = rawSnap[6];
+        epochBlocksVal = rawSnap[7];
+        pendingEpochBlocksVal = rawSnap[8];
+        pendingEpochBlocksEtaVal = rawSnap[9];
+        surgePoolVal = rawSnap[10];
+        grandPoolVal = rawSnap[11];
+        surgeWindowStartVal = rawSnap[12];
+        grandWindowStartVal = rawSnap[13];
+        surgeActiveRoundsVal = rawSnap[14];
+        grandActiveRoundsVal = rawSnap[15];
+        rolloverPoolVal = 0n;
+        normalizedCurrentEpochData = [rawSnap[16], 0n, 0n, false, false, false] as const;
+        previousEpochBigInt = liveCurrentEpoch > 1n ? liveCurrentEpoch - 1n : null;
+        normalizedPreviousEpochData =
+          previousEpochBigInt !== null
+            ? ([
+                rawSnap[22],
+                rawSnap[23],
+                rawSnap[21],
+                (flags & 8n) !== 0n,
+                (flags & 16n) !== 0n,
+                (flags & 32n) !== 0n,
+              ] as const)
+            : null;
+        liveTileTuple = [
+          rawSnap.slice(26, 51) as bigint[],
+          Array.from({ length: 25 }, () => 0n),
+        ];
+      }
+    }
+  } catch {
+    // Fall back to legacy multicall on pre-V11.7 contracts or partial RPC mocks.
+  }
+
+  if (liveCurrentEpoch === null) {
+    const initialCurrentEpoch = await readLiveStateContract(
       "currentEpoch",
       publicClient.readContract({
         address: CONTRACT_ADDRESS,
         abi: LIVE_STATE_ABI,
         functionName: "currentEpoch",
       }),
-    ),
-    readLiveStateContract("blockNumber", publicClient.getBlockNumber()),
-  ]);
-  const previousEpochBigInt = liveCurrentEpoch > 1n ? liveCurrentEpoch - 1n : null;
+    );
 
-  const snapshotResults = await readLiveStateContract(
-    "snapshot",
-    publicClient.multicall({
-      allowFailure: true,
-      contracts: [
-        {
-          address: CONTRACT_ADDRESS,
-          abi: LIVE_STATE_ABI,
-          functionName: "epochEndTime",
-        },
-        {
-          address: CONTRACT_ADDRESS,
-          abi: LIVE_STATE_ABI,
-          functionName: "surgeJackpotPool",
-        },
-        {
-          address: CONTRACT_ADDRESS,
-          abi: LIVE_STATE_ABI,
-          functionName: "rolloverPool",
-        },
-        {
-          address: CONTRACT_ADDRESS,
-          abi: LIVE_STATE_ABI,
-          functionName: "epochs",
-          args: [liveCurrentEpoch],
-        },
-        {
-          address: CONTRACT_ADDRESS,
-          abi: LIVE_STATE_ABI,
-          functionName: "getTileData",
-          args: [liveCurrentEpoch],
-        },
-        {
-          address: CONTRACT_ADDRESS,
-          abi: LIVE_STATE_ABI,
-          functionName: "epochDuration",
-        },
-        {
-          address: CONTRACT_ADDRESS,
-          abi: LIVE_STATE_ABI,
-          functionName: "pendingEpochDuration",
-        },
-        {
-          address: CONTRACT_ADDRESS,
-          abi: LIVE_STATE_ABI,
-          functionName: "pendingEpochDurationEta",
-        },
-        {
-          address: CONTRACT_ADDRESS,
-          abi: LIVE_STATE_ABI,
-          functionName: "grandJackpotPool",
-        },
-        {
-          address: CONTRACT_ADDRESS,
-          abi: LIVE_STATE_ABI,
-          functionName: "surgeWindowStart",
-        },
-        {
-          address: CONTRACT_ADDRESS,
-          abi: LIVE_STATE_ABI,
-          functionName: "grandWindowStart",
-        },
-        {
-          address: CONTRACT_ADDRESS,
-          abi: LIVE_STATE_ABI,
-          functionName: "epochEndBlock",
-        },
-        {
-          address: CONTRACT_ADDRESS,
-          abi: LIVE_STATE_ABI,
-          functionName: "epochBlocks",
-        },
-        {
-          address: CONTRACT_ADDRESS,
-          abi: LIVE_STATE_ABI,
-          functionName: "pendingEpochBlocks",
-        },
-        {
-          address: CONTRACT_ADDRESS,
-          abi: LIVE_STATE_ABI,
-          functionName: "pendingEpochBlocksEta",
-        },
-        {
-          address: CONTRACT_ADDRESS,
-          abi: LIVE_STATE_ABI,
-          functionName: "surgeActiveRounds",
-        },
-        {
-          address: CONTRACT_ADDRESS,
-          abi: LIVE_STATE_ABI,
-          functionName: "grandActiveRounds",
-        },
-        {
-          address: CONTRACT_ADDRESS,
-          abi: LIVE_STATE_ABI,
-          functionName: "epochs",
-          args: [previousEpochBigInt ?? 0n],
-        },
-      ],
-    }),
-  );
+    const runPinnedSnapshotMulticall = (targetEpoch: bigint, prevEpoch: bigint | null) =>
+      readLiveStateContract(
+        "snapshot",
+        publicClient.multicall({
+          allowFailure: true,
+          blockNumber: headBlock,
+          contracts: [
+            {
+              address: CONTRACT_ADDRESS,
+              abi: LIVE_STATE_ABI,
+              functionName: "epochEndTime",
+            },
+            {
+              address: CONTRACT_ADDRESS,
+              abi: LIVE_STATE_ABI,
+              functionName: "surgeJackpotPool",
+            },
+            {
+              address: CONTRACT_ADDRESS,
+              abi: LIVE_STATE_ABI,
+              functionName: "rolloverPool",
+            },
+            {
+              address: CONTRACT_ADDRESS,
+              abi: LIVE_STATE_ABI,
+              functionName: "epochs",
+              args: [targetEpoch],
+            },
+            {
+              address: CONTRACT_ADDRESS,
+              abi: LIVE_STATE_ABI,
+              functionName: "getTileData",
+              args: [targetEpoch],
+            },
+            {
+              address: CONTRACT_ADDRESS,
+              abi: LIVE_STATE_ABI,
+              functionName: "epochDuration",
+            },
+            {
+              address: CONTRACT_ADDRESS,
+              abi: LIVE_STATE_ABI,
+              functionName: "pendingEpochDuration",
+            },
+            {
+              address: CONTRACT_ADDRESS,
+              abi: LIVE_STATE_ABI,
+              functionName: "pendingEpochDurationEta",
+            },
+            {
+              address: CONTRACT_ADDRESS,
+              abi: LIVE_STATE_ABI,
+              functionName: "grandJackpotPool",
+            },
+            {
+              address: CONTRACT_ADDRESS,
+              abi: LIVE_STATE_ABI,
+              functionName: "surgeWindowStart",
+            },
+            {
+              address: CONTRACT_ADDRESS,
+              abi: LIVE_STATE_ABI,
+              functionName: "grandWindowStart",
+            },
+            {
+              address: CONTRACT_ADDRESS,
+              abi: LIVE_STATE_ABI,
+              functionName: "epochEndBlock",
+            },
+            {
+              address: CONTRACT_ADDRESS,
+              abi: LIVE_STATE_ABI,
+              functionName: "epochBlocks",
+            },
+            {
+              address: CONTRACT_ADDRESS,
+              abi: LIVE_STATE_ABI,
+              functionName: "pendingEpochBlocks",
+            },
+            {
+              address: CONTRACT_ADDRESS,
+              abi: LIVE_STATE_ABI,
+              functionName: "pendingEpochBlocksEta",
+            },
+            {
+              address: CONTRACT_ADDRESS,
+              abi: LIVE_STATE_ABI,
+              functionName: "surgeActiveRounds",
+            },
+            {
+              address: CONTRACT_ADDRESS,
+              abi: LIVE_STATE_ABI,
+              functionName: "grandActiveRounds",
+            },
+            {
+              address: CONTRACT_ADDRESS,
+              abi: LIVE_STATE_ABI,
+              functionName: "epochs",
+              args: [prevEpoch ?? 0n],
+            },
+            {
+              address: CONTRACT_ADDRESS,
+              abi: LIVE_STATE_ABI,
+              functionName: "currentEpoch",
+            },
+          ],
+        }),
+      );
 
-  const epochEndTime = snapshotResults[0];
-  const surgePoolRes = snapshotResults[1];
-  const rolloverPool = snapshotResults[2];
-  const currentEpochData = snapshotResults[3];
-  const tileData = snapshotResults[4];
-  const epochDuration = snapshotResults[5];
-  const pendingEpochDuration = snapshotResults[6];
-  const pendingEpochDurationEta = snapshotResults[7];
-  const grandPoolRes = snapshotResults[8];
-  const surgeWindowStartRes = snapshotResults[9];
-  const grandWindowStartRes = snapshotResults[10];
-  const epochEndBlockRes = snapshotResults[11];
-  const epochBlocksRes = snapshotResults[12];
-  const pendingEpochBlocksRes = snapshotResults[13];
-  const pendingEpochBlocksEtaRes = snapshotResults[14];
-  const surgeActiveRoundsRes = snapshotResults[15];
-  const grandActiveRoundsRes = snapshotResults[16];
-  const previousEpochDataRes = previousEpochBigInt !== null ? snapshotResults[17] : undefined;
-  const normalizedCurrentEpochData =
-    currentEpochData.status === "success" ? normalizeV11EpochTuple(currentEpochData.result) : null;
-  const normalizedPreviousEpochData =
-    previousEpochDataRes && previousEpochDataRes.status === "success"
-      ? normalizeV11EpochTuple(previousEpochDataRes.result)
-      : null;
+    liveCurrentEpoch = initialCurrentEpoch;
+    previousEpochBigInt = liveCurrentEpoch > 1n ? liveCurrentEpoch - 1n : null;
+    let snapshotResults = await runPinnedSnapshotMulticall(liveCurrentEpoch, previousEpochBigInt);
+    const pinnedEpochRes = snapshotResults[18];
+    if (
+      pinnedEpochRes &&
+      pinnedEpochRes.status === "success" &&
+      typeof pinnedEpochRes.result === "bigint" &&
+      pinnedEpochRes.result !== liveCurrentEpoch
+    ) {
+      liveCurrentEpoch = pinnedEpochRes.result;
+      previousEpochBigInt = liveCurrentEpoch > 1n ? liveCurrentEpoch - 1n : null;
+      snapshotResults = await runPinnedSnapshotMulticall(liveCurrentEpoch, previousEpochBigInt);
+    }
+
+    const epochEndTime = snapshotResults[0];
+    const surgePoolRes = snapshotResults[1];
+    const rolloverPool = snapshotResults[2];
+    const currentEpochData = snapshotResults[3];
+    const tileData = snapshotResults[4];
+    const epochDuration = snapshotResults[5];
+    const pendingEpochDuration = snapshotResults[6];
+    const pendingEpochDurationEta = snapshotResults[7];
+    const grandPoolRes = snapshotResults[8];
+    const surgeWindowStartRes = snapshotResults[9];
+    const grandWindowStartRes = snapshotResults[10];
+    const epochEndBlockRes = snapshotResults[11];
+    const epochBlocksRes = snapshotResults[12];
+    const pendingEpochBlocksRes = snapshotResults[13];
+    const pendingEpochBlocksEtaRes = snapshotResults[14];
+    const surgeActiveRoundsRes = snapshotResults[15];
+    const grandActiveRoundsRes = snapshotResults[16];
+    const previousEpochDataRes = previousEpochBigInt !== null ? snapshotResults[17] : undefined;
+
+    epochEndTimeVal = epochEndTime.status === "success" ? (epochEndTime.result as bigint) : null;
+    epochEndBlockVal = epochEndBlockRes.status === "success" ? (epochEndBlockRes.result as bigint) : null;
+    epochBlocksVal = epochBlocksRes.status === "success" ? (epochBlocksRes.result as bigint) : null;
+    pendingEpochBlocksVal = pendingEpochBlocksRes.status === "success" ? (pendingEpochBlocksRes.result as bigint) : null;
+    pendingEpochBlocksEtaVal = pendingEpochBlocksEtaRes.status === "success" ? (pendingEpochBlocksEtaRes.result as bigint) : null;
+    epochDurationVal = epochDuration.status === "success" ? (epochDuration.result as bigint) : null;
+    pendingEpochDurationVal = pendingEpochDuration.status === "success" ? (pendingEpochDuration.result as bigint) : null;
+    pendingEpochDurationEtaVal = pendingEpochDurationEta.status === "success" ? (pendingEpochDurationEta.result as bigint) : null;
+    surgePoolVal = surgePoolRes.status === "success" ? (surgePoolRes.result as bigint) : null;
+    grandPoolVal = grandPoolRes.status === "success" ? (grandPoolRes.result as bigint) : null;
+    surgeWindowStartVal = surgeWindowStartRes.status === "success" ? (surgeWindowStartRes.result as bigint) : null;
+    grandWindowStartVal = grandWindowStartRes.status === "success" ? (grandWindowStartRes.result as bigint) : null;
+    surgeActiveRoundsVal = surgeActiveRoundsRes.status === "success" ? BigInt(surgeActiveRoundsRes.result) : null;
+    grandActiveRoundsVal = grandActiveRoundsRes.status === "success" ? BigInt(grandActiveRoundsRes.result) : null;
+    rolloverPoolVal = rolloverPool.status === "success" ? (rolloverPool.result as bigint) : null;
+    normalizedCurrentEpochData =
+      currentEpochData.status === "success" ? normalizeV11EpochTuple(currentEpochData.result) : null;
+    normalizedPreviousEpochData =
+      previousEpochDataRes && previousEpochDataRes.status === "success"
+        ? normalizeV11EpochTuple(previousEpochDataRes.result)
+        : null;
+    liveTileTuple =
+      tileData.status === "success" ? (tileData.result as LiveStateTileTuple) : null;
+  }
+
   const recentJackpots = getRecentJackpots(64);
   const latestDaily = recentJackpots.find((row) => row.kind === "daily") ?? null;
   const latestWeekly = recentJackpots.find((row) => row.kind === "weekly") ?? null;
   const liveJackpotTuple =
-    surgePoolRes.status === "success" || grandPoolRes.status === "success"
+    surgePoolVal !== null || grandPoolVal !== null
       ? buildV11JackpotTuple({
-          surgePool: surgePoolRes.status === "success" ? (surgePoolRes.result as bigint) : 0n,
-          grandPool: grandPoolRes.status === "success" ? (grandPoolRes.result as bigint) : 0n,
-          surgeWindowStart: surgeWindowStartRes.status === "success" ? (surgeWindowStartRes.result as bigint) : 0n,
-          grandWindowStart: grandWindowStartRes.status === "success" ? (grandWindowStartRes.result as bigint) : 0n,
+          surgePool: surgePoolVal ?? 0n,
+          grandPool: grandPoolVal ?? 0n,
+          surgeWindowStart: surgeWindowStartVal ?? 0n,
+          grandWindowStart: grandWindowStartVal ?? 0n,
           lastSurgeEpoch: latestDaily
             ? BigInt(latestDaily.epoch)
             : snapshot?.jackpotInfo?.[4]
@@ -817,8 +951,6 @@ export async function buildLiveStatePayload(): Promise<LiveStatePayload> {
   const indexedTilePools = epochTileSummary
     ? epochTileSummary.tilePoolsWei.map((value) => value.toString())
     : sameEpochSnapshot?.indexedTilePools ?? null;
-  const liveTileTuple =
-    tileData.status === "success" ? (tileData.result as LiveStateTileTuple) : null;
   const shouldRefreshCurrentEpochTileUserCounts =
     currentEpochNumber !== null &&
     hasAnyPositivePool(liveTileTuple);
@@ -854,39 +986,39 @@ export async function buildLiveStatePayload(): Promise<LiveStatePayload> {
   const payload: LiveStatePayload = {
     currentEpoch: currentEpochString,
     epochEndTime:
-      epochEndTime.status === "success"
-        ? epochEndTime.result.toString()
+      epochEndTimeVal !== null
+        ? epochEndTimeVal.toString()
         : sameEpochSnapshot?.epochEndTime ?? null,
     currentBlock: headBlock.toString(),
     epochEndBlock:
-      epochEndBlockRes.status === "success"
-        ? epochEndBlockRes.result.toString()
+      epochEndBlockVal !== null
+        ? epochEndBlockVal.toString()
         : sameEpochSnapshot?.epochEndBlock ?? null,
     epochBlocks:
-      epochBlocksRes.status === "success"
-        ? epochBlocksRes.result.toString()
+      epochBlocksVal !== null
+        ? epochBlocksVal.toString()
         : snapshot?.epochBlocks ?? null,
     pendingEpochBlocks:
-      pendingEpochBlocksRes.status === "success"
-        ? pendingEpochBlocksRes.result.toString()
+      pendingEpochBlocksVal !== null
+        ? pendingEpochBlocksVal.toString()
         : snapshot?.pendingEpochBlocks ?? null,
     pendingEpochBlocksEta:
-      pendingEpochBlocksEtaRes.status === "success"
-        ? pendingEpochBlocksEtaRes.result.toString()
+      pendingEpochBlocksEtaVal !== null
+        ? pendingEpochBlocksEtaVal.toString()
         : snapshot?.pendingEpochBlocksEta ?? null,
     jackpotInfo: liveJackpotTuple
       ? liveJackpotTuple.map((value) => value.toString())
       : snapshot?.jackpotInfo ?? null,
     surgeActiveRounds:
-      surgeActiveRoundsRes.status === "success"
-        ? surgeActiveRoundsRes.result.toString()
+      surgeActiveRoundsVal !== null
+        ? surgeActiveRoundsVal.toString()
         : snapshot?.surgeActiveRounds ?? null,
     grandActiveRounds:
-      grandActiveRoundsRes.status === "success"
-        ? grandActiveRoundsRes.result.toString()
+      grandActiveRoundsVal !== null
+        ? grandActiveRoundsVal.toString()
         : snapshot?.grandActiveRounds ?? null,
     rolloverPool:
-      rolloverPool.status === "success" ? rolloverPool.result.toString() : snapshot?.rolloverPool ?? null,
+      rolloverPoolVal !== null ? rolloverPoolVal.toString() : snapshot?.rolloverPool ?? null,
     currentEpochData: normalizedCurrentEpochData
       ? [
           normalizedCurrentEpochData[0].toString(),
@@ -909,23 +1041,23 @@ export async function buildLiveStatePayload(): Promise<LiveStatePayload> {
         ]
       : sameEpochSnapshot?.previousEpochData ?? null,
     tileData:
-      tileData.status === "success"
+      liveTileTuple !== null
         ? {
-            pools: (tileData.result as LiveStateTileTuple)[0].map((value) => value.toString()),
-            users: (tileData.result as LiveStateTileTuple)[1].map((value) => value.toString()),
+            pools: liveTileTuple[0].map((value) => value.toString()),
+            users: liveTileTuple[1].map((value) => value.toString()),
           }
         : sameEpochSnapshot?.tileData ?? null,
     tileUserCounts,
     indexedTilePools,
     epochDuration:
-      epochDuration.status === "success" ? epochDuration.result.toString() : snapshot?.epochDuration ?? null,
+      epochDurationVal !== null ? epochDurationVal.toString() : snapshot?.epochDuration ?? null,
     pendingEpochDuration:
-      pendingEpochDuration.status === "success"
-        ? pendingEpochDuration.result.toString()
+      pendingEpochDurationVal !== null
+        ? pendingEpochDurationVal.toString()
         : snapshot?.pendingEpochDuration ?? null,
     pendingEpochDurationEta:
-      pendingEpochDurationEta.status === "success"
-        ? pendingEpochDurationEta.result.toString()
+      pendingEpochDurationEtaVal !== null
+        ? pendingEpochDurationEtaVal.toString()
         : snapshot?.pendingEpochDurationEta ?? null,
     pendingEpochDurationEffectiveFromEpoch: snapshot?.pendingEpochDurationEffectiveFromEpoch ?? null,
     fetchedAt: Date.now(),

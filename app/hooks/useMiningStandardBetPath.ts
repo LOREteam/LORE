@@ -7,6 +7,8 @@ import {
   APP_CHAIN_ID,
   CONTRACT_ADDRESS,
   GAME_ABI,
+  LINEA_TOKEN_ADDRESS,
+  TOKEN_ABI,
 } from "../lib/constants";
 import { resolvePreferredApprovalAmount } from "../lib/approvalPolicy";
 import {
@@ -195,7 +197,7 @@ interface UseMiningStandardBetPathOptions {
   ) => Promise<void>;
   ensureContractPreflight: () => Promise<void>;
   estimateGas: (
-    functionName: "betPacked" | "placeBatchBetsBitmapForEpoch",
+    functionName: "betPacked" | "placeBatchBetsBitmapForEpoch" | "reinvestBetsBitmapForEpoch",
     args: readonly unknown[],
     extraBuffer: bigint,
     isPiggyback?: boolean,
@@ -229,12 +231,49 @@ export function useMiningStandardBetPath({
   getActorAddress,
   onBetStageChange,
 }: UseMiningStandardBetPathOptions) {
+  // Retained in options for caller compatibility; `ensureAllowance` already enforces two-RPC allowance agreement.
+  void assertSufficientAllowance;
   const agreementClients = useMemo(() => getSharedPendingMiningAgreementClients(), []);
 
-  const readVaultBalanceSafe = useCallback(
+  // T-34: Read Vault + auto-settled active-bet + standing-order liquidity via `getTotalClaimable`
+  // (falling back cleanly to `vaultBalance` on mock/legacy clients).
+  const readVaultLiquiditySafe = useCallback(
     async (actor: string | null) => {
       const client = readPublicClient();
-      if (!client || !actor) return 0n;
+      if (!client || !actor) {
+        return { vaultBal: 0n, activeBetRewards: 0n, standingRewards: 0n };
+      }
+      try {
+        const claimable = await withMiningRpcTimeout(
+          client.readContract({
+            address: CONTRACT_ADDRESS,
+            abi: GAME_ABI,
+            functionName: "getTotalClaimable",
+            args: [actor as `0x${string}`],
+          }),
+          "bet.totalClaimableBeforeApprove",
+          4_000,
+        );
+        if (
+          Array.isArray(claimable) &&
+          claimable.length >= 5 &&
+          typeof claimable[0] === "bigint" &&
+          typeof claimable[1] === "bigint" &&
+          typeof claimable[2] === "bigint" &&
+          typeof claimable[3] === "bigint" &&
+          typeof claimable[4] === "bigint"
+        ) {
+          return {
+            vaultBal: claimable[0] > 0n ? claimable[0] : 0n,
+            activeBetRewards:
+              (claimable[1] > 0n ? claimable[1] : 0n) + (claimable[2] > 0n ? claimable[2] : 0n),
+            standingRewards:
+              (claimable[3] > 0n ? claimable[3] : 0n) + (claimable[4] > 0n ? claimable[4] : 0n),
+          };
+        }
+      } catch {
+        // Fallback to vaultBalance below.
+      }
       try {
         const bal = await withMiningRpcTimeout(
           client.readContract({
@@ -246,9 +285,66 @@ export function useMiningStandardBetPath({
           "bet.vaultBalanceBeforeApprove",
           4_000,
         );
-        return typeof bal === "bigint" && bal > 0n ? bal : 0n;
+        return {
+          vaultBal: typeof bal === "bigint" && bal > 0n ? bal : 0n,
+          activeBetRewards: 0n,
+          standingRewards: 0n,
+        };
       } catch {
-        return 0n;
+        return { vaultBal: 0n, activeBetRewards: 0n, standingRewards: 0n };
+      }
+    },
+    [readPublicClient],
+  );
+
+  // T-34: When wallet + vault + active-bet auto-settle cannot cover `totalAmountRaw` on their own,
+  // check whether an unsettled standing order can fund the bet atomically via `reinvestBetsBitmapForEpoch`.
+  const resolveStandingOrderReinvestEpoch = useCallback(
+    async (
+      actor: string | null,
+      targetEpoch: bigint,
+      totalAmountRaw: bigint,
+      autoFundedWei: bigint,
+      standingRewardsWei: bigint,
+    ): Promise<bigint | null> => {
+      const client = readPublicClient();
+      if (!client || !actor || standingRewardsWei <= 0n || targetEpoch <= 1n) return null;
+      if (autoFundedWei >= totalAmountRaw) return null;
+      try {
+        const [walletBalRaw, soRaw] = await Promise.all([
+          withMiningRpcTimeout(
+            client.readContract({
+              address: LINEA_TOKEN_ADDRESS,
+              abi: TOKEN_ABI,
+              functionName: "balanceOf",
+              args: [actor as `0x${string}`],
+            }),
+            "bet.balanceBeforeStandingReinvest",
+            4_000,
+          ),
+          withMiningRpcTimeout(
+            client.readContract({
+              address: CONTRACT_ADDRESS,
+              abi: GAME_ABI,
+              functionName: "getStandingOrder",
+              args: [actor as `0x${string}`],
+            }),
+            "bet.standingOrderBeforeReinvest",
+            4_000,
+          ),
+        ]);
+        const walletBal = typeof walletBalRaw === "bigint" && walletBalRaw > 0n ? walletBalRaw : 0n;
+        if (autoFundedWei + walletBal >= totalAmountRaw) return null;
+        if (autoFundedWei + walletBal + standingRewardsWei < totalAmountRaw) return null;
+        if (!Array.isArray(soRaw) || soRaw.length < 4) return null;
+        const soEnd = BigInt(soRaw[1] as bigint | number);
+        const soSettled = BigInt(soRaw[2] as bigint | number);
+        const soMask = Number(soRaw[3] ?? 0);
+        if (soMask === 0) return null;
+        const maxStandingEpoch = soEnd < targetEpoch - 1n ? soEnd : targetEpoch - 1n;
+        return maxStandingEpoch > soSettled ? maxStandingEpoch : null;
+      } catch {
+        return null;
       }
     },
     [readPublicClient],
@@ -276,32 +372,82 @@ export function useMiningStandardBetPath({
       if (observedCurrent + 1n !== expected) return false;
       const client = readPublicClient();
       if (!client) return false;
-      const [endBlockRaw, epochData, headBlock] = await Promise.all([
-        withMiningRpcTimeout(
-          client.readContract({
-            address: CONTRACT_ADDRESS,
-            abi: GAME_ABI,
-            functionName: "epochEndBlock",
-          }),
-          "bet.epochEndBlockBeforeSend",
-          8_000,
-        ) as Promise<bigint | number>,
-        withMiningRpcTimeout(
-          client.readContract({
-            address: CONTRACT_ADDRESS,
-            abi: GAME_ABI,
-            functionName: "epochs",
-            args: [observedCurrent],
-          }),
-          "bet.epochStateBeforeSend",
-          8_000,
-        ) as Promise<readonly unknown[]>,
-        withMiningRpcTimeout(
-          client.getBlockNumber(),
-          "bet.blockNumberBeforeSend",
-          8_000,
-        ),
-      ]);
+      let endBlockRaw: bigint | number;
+      let epochData: readonly unknown[];
+      let soloPaused = false;
+      let headBlock: bigint;
+      if (typeof client.multicall === "function") {
+        const [mcResults, blockNum] = await Promise.all([
+          withMiningRpcTimeout(
+            client.multicall({
+              allowFailure: true,
+              contracts: [
+                { address: CONTRACT_ADDRESS, abi: GAME_ABI, functionName: "epochEndBlock" },
+                { address: CONTRACT_ADDRESS, abi: GAME_ABI, functionName: "epochs", args: [observedCurrent] },
+                { address: CONTRACT_ADDRESS, abi: GAME_ABI, functionName: "isSoloStandingPaused" },
+              ],
+            }),
+            "bet.canSettleMulticall",
+            8_000,
+          ),
+          withMiningRpcTimeout(
+            client.getBlockNumber(),
+            "bet.blockNumberBeforeSend",
+            8_000,
+          ),
+        ]);
+        if (mcResults[0]?.status !== "success" || mcResults[1]?.status !== "success") {
+          return false;
+        }
+        endBlockRaw = mcResults[0].result as bigint | number;
+        epochData = mcResults[1].result as readonly unknown[];
+        soloPaused = mcResults[2]?.status === "success" ? Boolean(mcResults[2].result) : false;
+        headBlock = blockNum;
+      } else {
+        const [endBlockRes, epochDataRes, soloRes, blockNum] = await Promise.all([
+          withMiningRpcTimeout(
+            client.readContract({
+              address: CONTRACT_ADDRESS,
+              abi: GAME_ABI,
+              functionName: "epochEndBlock",
+            }),
+            "bet.epochEndBlockBeforeSend",
+            8_000,
+          ) as Promise<bigint | number>,
+          withMiningRpcTimeout(
+            client.readContract({
+              address: CONTRACT_ADDRESS,
+              abi: GAME_ABI,
+              functionName: "epochs",
+              args: [observedCurrent],
+            }),
+            "bet.epochStateBeforeSend",
+            8_000,
+          ) as Promise<readonly unknown[]>,
+          withMiningRpcTimeout(
+            client.readContract({
+              address: CONTRACT_ADDRESS,
+              abi: GAME_ABI,
+              functionName: "isSoloStandingPaused",
+            }),
+            "bet.soloPausedBeforeSend",
+            8_000,
+          )
+            .then((v) => Boolean(v))
+            .catch(() => false),
+          withMiningRpcTimeout(
+            client.getBlockNumber(),
+            "bet.blockNumberBeforeSend",
+            8_000,
+          ),
+        ]);
+        endBlockRaw = endBlockRes;
+        epochData = epochDataRes;
+        soloPaused = soloRes;
+        headBlock = blockNum;
+      }
+      // T-33: Solo-standing paused epochs cannot roll to observedCurrent + 1; bet must land in observedCurrent.
+      if (soloPaused) return false;
       const epochEndBlock = BigInt(endBlockRaw);
       const totalPool = typeof epochData?.[0] === "bigint" ? epochData[0] : 0n;
       const revealBlock = BigInt((epochData?.[4] as bigint | number | undefined) ?? 0);
@@ -483,31 +629,53 @@ export function useMiningStandardBetPath({
         readCanSettleExpiredToExpectedEpoch,
         assertBeforeSend,
       });
-      const targetEpoch = await epochWriteGuard.establish();
+      const [targetEpoch, liquidity] = await Promise.all([
+        epochWriteGuard.establish(),
+        readVaultLiquiditySafe(getActorAddress()),
+      ]);
       const totalAmountRaw = singleAmountRaw * BigInt(normalizedTiles.length);
-      const vaultBalanceWei = await readVaultBalanceSafe(getActorAddress());
-      const walletPullNeeded = totalAmountRaw > vaultBalanceWei ? totalAmountRaw - vaultBalanceWei : 0n;
+      const autoFundedWei = liquidity.vaultBal + liquidity.activeBetRewards;
+      const standingReinvestEpoch = await resolveStandingOrderReinvestEpoch(
+        getActorAddress(),
+        targetEpoch,
+        totalAmountRaw,
+        autoFundedWei,
+        liquidity.standingRewards,
+      );
+      const effectiveSelfFundedWei =
+        standingReinvestEpoch !== null
+          ? autoFundedWei + liquidity.standingRewards
+          : autoFundedWei;
+      const walletPullNeeded =
+        totalAmountRaw > effectiveSelfFundedWei ? totalAmountRaw - effectiveSelfFundedWei : 0n;
       if (walletPullNeeded > 0n) {
         await ensureAllowance(
           walletPullNeeded,
           epochWriteGuard.assertBeforeWalletWrite,
           resolvePreferredApprovalAmount(walletPullNeeded),
         );
-        await assertSufficientAllowance(walletPullNeeded);
       }
       onBetStageChange?.("signing", null);
       const tileMask = tileIdsToMask(normalizedTiles);
-      const packedBetWord = tryEncodePackedBetWord(targetEpoch, tileMask, singleAmountRaw);
+      const packedBetWord =
+        standingReinvestEpoch === null
+          ? tryEncodePackedBetWord(targetEpoch, tileMask, singleAmountRaw)
+          : null;
       const betInvocation =
-        packedBetWord !== null
+        standingReinvestEpoch !== null
           ? {
-              functionName: "betPacked" as const,
-              args: [packedBetWord] as const,
+              functionName: "reinvestBetsBitmapForEpoch" as const,
+              args: [targetEpoch, tileMask, singleAmountRaw, [standingReinvestEpoch]] as const,
             }
-          : {
-              functionName: "placeBatchBetsBitmapForEpoch" as const,
-              args: [targetEpoch, tileMask, singleAmountRaw] as const,
-            };
+          : packedBetWord !== null
+            ? {
+                functionName: "betPacked" as const,
+                args: [packedBetWord] as const,
+              }
+            : {
+                functionName: "placeBatchBetsBitmapForEpoch" as const,
+                args: [targetEpoch, tileMask, singleAmountRaw] as const,
+              };
       const gas = await estimateGas(
         betInvocation.functionName,
         betInvocation.args,
@@ -573,7 +741,6 @@ export function useMiningStandardBetPath({
     [
       agreementClients,
       assertNativeGasBalance,
-      assertSufficientAllowance,
       ensureAllowance,
       ensureContractPreflight,
       ensurePreferredWallet,
@@ -585,7 +752,8 @@ export function useMiningStandardBetPath({
       readWriteContractAsync,
       readCanSettleExpiredToExpectedEpoch,
       readCurrentEpoch,
-      readVaultBalanceSafe,
+      readVaultLiquiditySafe,
+      resolveStandingOrderReinvestEpoch,
       reserveSubmission,
       shouldShortCircuitRecoveredBet,
       waitReceipt,
@@ -652,32 +820,54 @@ export function useMiningStandardBetPath({
         readCanSettleExpiredToExpectedEpoch,
         assertBeforeSend,
       });
-      const targetEpoch = await epochWriteGuard.establish();
+      const [targetEpoch, liquidity] = await Promise.all([
+        epochWriteGuard.establish(),
+        readVaultLiquiditySafe(getActorAddress()),
+      ]);
       const totalAmountRaw = singleAmountRaw * BigInt(normalizedTiles.length);
-      const vaultBalanceWei = await readVaultBalanceSafe(getActorAddress());
-      const walletPullNeeded = totalAmountRaw > vaultBalanceWei ? totalAmountRaw - vaultBalanceWei : 0n;
+      const autoFundedWei = liquidity.vaultBal + liquidity.activeBetRewards;
+      const standingReinvestEpoch = await resolveStandingOrderReinvestEpoch(
+        getActorAddress(),
+        targetEpoch,
+        totalAmountRaw,
+        autoFundedWei,
+        liquidity.standingRewards,
+      );
+      const effectiveSelfFundedWei =
+        standingReinvestEpoch !== null
+          ? autoFundedWei + liquidity.standingRewards
+          : autoFundedWei;
+      const walletPullNeeded =
+        totalAmountRaw > effectiveSelfFundedWei ? totalAmountRaw - effectiveSelfFundedWei : 0n;
       if (walletPullNeeded > 0n) {
         await ensureAllowance(
           walletPullNeeded,
           epochWriteGuard.assertBeforeWalletWrite,
           resolvePreferredApprovalAmount(walletPullNeeded),
         );
-        await assertSufficientAllowance(walletPullNeeded);
       }
       onBetStageChange?.("signing", null);
 
       const tileMask = tileIdsToMask(normalizedTiles);
-      const packedSilentBetWord = tryEncodePackedBetWord(targetEpoch, tileMask, singleAmountRaw);
+      const packedSilentBetWord =
+        standingReinvestEpoch === null
+          ? tryEncodePackedBetWord(targetEpoch, tileMask, singleAmountRaw)
+          : null;
       const silentBetInvocation =
-        packedSilentBetWord !== null
+        standingReinvestEpoch !== null
           ? {
-              functionName: "betPacked" as const,
-              args: [packedSilentBetWord] as const,
+              functionName: "reinvestBetsBitmapForEpoch" as const,
+              args: [targetEpoch, tileMask, singleAmountRaw, [standingReinvestEpoch]] as const,
             }
-          : {
-              functionName: "placeBatchBetsBitmapForEpoch" as const,
-              args: [targetEpoch, tileMask, singleAmountRaw] as const,
-            };
+          : packedSilentBetWord !== null
+            ? {
+                functionName: "betPacked" as const,
+                args: [packedSilentBetWord] as const,
+              }
+            : {
+                functionName: "placeBatchBetsBitmapForEpoch" as const,
+                args: [targetEpoch, tileMask, singleAmountRaw] as const,
+              };
       const gas = await estimateGas(
         silentBetInvocation.functionName,
         silentBetInvocation.args,
@@ -755,7 +945,6 @@ export function useMiningStandardBetPath({
     [
       agreementClients,
       assertNativeGasBalance,
-      assertSufficientAllowance,
       ensureAllowance,
       ensureContractPreflight,
       ensurePreferredWallet,
@@ -766,7 +955,8 @@ export function useMiningStandardBetPath({
       readCanSettleExpiredToExpectedEpoch,
       readCurrentEpoch,
       readSilentSend,
-      readVaultBalanceSafe,
+      readVaultLiquiditySafe,
+      resolveStandingOrderReinvestEpoch,
       recoverTrackedPending,
       reserveSubmission,
       shouldShortCircuitRecoveredBet,

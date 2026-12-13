@@ -47,6 +47,7 @@ import {
 import {
   acquireIndexerLease,
   commitIndexerChunk,
+  getMetaBigInt,
   heartbeatIndexerLease,
   patchJsonPath,
   putJsonPath,
@@ -321,8 +322,29 @@ const {
   runIndexedMaintenance,
 } = indexerMaintenance;
 
+const IDLE_CANONICAL_VERIFY_INTERVAL_MS = 60_000;
+const IDLE_STATUS_HEARTBEAT_INTERVAL_MS = 60_000;
+let lastVerifiedIdleCheckpoint: IndexerBlockCheckpoint | null = null;
+let lastVerifiedIdleAtMs = 0;
+let lastIdleRunStatusSignature = "";
+let lastIdleRunStatusWrittenAtMs = 0;
+
+function writeIdleRunStatusIfNeeded(status: IndexerRunStatus) {
+  const now = Date.now();
+  const signature = `${status.lastProcessedBlock}:${status.targetBlock ?? "null"}:${status.totalLogs}`;
+  if (
+    signature === lastIdleRunStatusSignature &&
+    now - lastIdleRunStatusWrittenAtMs < IDLE_STATUS_HEARTBEAT_INTERVAL_MS
+  ) {
+    return;
+  }
+  setIndexerStatus("indexerRunStatus", status);
+  lastIdleRunStatusSignature = signature;
+  lastIdleRunStatusWrittenAtMs = now;
+}
+
 // Main loop
-async function runOnce(budget: IndexerRpcWorkBudget) {
+async function runOnce(budget: IndexerRpcWorkBudget): Promise<{ totalLogs: number; headBlock: bigint }> {
   assertActiveIndexerLease();
   let lastBlock = await getLastBlock();
   const headBlock = await readAgreedHeadBlockNumber(budget);
@@ -330,9 +352,26 @@ async function runOnce(budget: IndexerRpcWorkBudget) {
 
   let previousCheckpoint: IndexerBlockCheckpoint | null = null;
   if (currentBlock !== null) {
-    const recovered = await recoverCanonicalIndexerState(lastBlock, budget);
-    lastBlock = recovered.lastBlock;
-    previousCheckpoint = recovered.checkpoint;
+    const nowMs = Date.now();
+    const canReuseIdleVerification =
+      currentBlock <= lastBlock &&
+      lastVerifiedIdleCheckpoint !== null &&
+      BigInt(lastVerifiedIdleCheckpoint.blockNumber) === lastBlock &&
+      nowMs - lastVerifiedIdleAtMs < IDLE_CANONICAL_VERIFY_INTERVAL_MS;
+    if (canReuseIdleVerification) {
+      previousCheckpoint = lastVerifiedIdleCheckpoint;
+    } else {
+      const recovered = await recoverCanonicalIndexerState(lastBlock, budget);
+      lastBlock = recovered.lastBlock;
+      previousCheckpoint = recovered.checkpoint;
+      if (recovered.checkpoint !== null && BigInt(recovered.checkpoint.blockNumber) === lastBlock) {
+        lastVerifiedIdleCheckpoint = recovered.checkpoint;
+        lastVerifiedIdleAtMs = Date.now();
+      } else {
+        lastVerifiedIdleCheckpoint = null;
+        lastVerifiedIdleAtMs = 0;
+      }
+    }
   }
 
   const fromBlock = lastBlock + 1n;
@@ -352,9 +391,9 @@ async function runOnce(budget: IndexerRpcWorkBudget) {
       totalChunks: 0,
       lastProcessedBlock: lastBlock.toString(),
     };
-    setIndexerStatus("indexerRunStatus", status);
+    writeIdleRunStatusIfNeeded(status);
     await updateCurrentEpochMeta(headBlock, budget);
-    return 0;
+    return { totalLogs: 0, headBlock };
   }
 
   const catchupChunkBlocks = getIndexerCatchupChunkBlocks();
@@ -386,8 +425,8 @@ async function runOnce(budget: IndexerRpcWorkBudget) {
       totalChunks: 0,
       lastProcessedBlock: lastBlock.toString(),
     };
-    setIndexerStatus("indexerRunStatus", status);
-    return 0;
+    writeIdleRunStatusIfNeeded(status);
+    return { totalLogs: 0, headBlock };
   }
 
   if (runPlan.capped) {
@@ -513,6 +552,13 @@ async function runOnce(budget: IndexerRpcWorkBudget) {
       // vault events, standing orders, reinvests, season claims, governance).
       writeParsedIndexerLogs(parsed);
       appendMiningHourEpochsInTransaction(miningHourEpochsMatched);
+      const currentRepairCursor = getMetaBigInt("repairCursorBlock");
+      if (
+        (currentRepairCursor === null && start <= INDEXER_START_BLOCK) ||
+        (currentRepairCursor !== null && currentRepairCursor >= start && currentRepairCursor <= end)
+      ) {
+        storagePut("gamedata/_meta/repairCursorBlock", (end + 1n).toString());
+      }
       if (end === currentBlock) {
         setMetaJson(INDEXER_CATCHUP_CHUNK_BLOCKS_META_KEY, null);
       }
@@ -525,21 +571,24 @@ async function runOnce(budget: IndexerRpcWorkBudget) {
       blockNumber: end.toString(),
       blockHash: canonicalChunk.blockHash,
     };
+    lastVerifiedIdleCheckpoint = previousCheckpoint;
+    lastVerifiedIdleAtMs = Date.now();
     console.log(`[indexer] Chunk ${chunkIndex}/${chunkCount} committed to local SQLite`);
-    await updateCurrentEpochMeta(end, budget);
-    setIndexerStatus("indexerRunStatus", {
-      startedAt,
-      lastHeartbeatAt: Date.now(),
-      fromBlock: fromBlock.toString(),
-      toBlock: runTargetBlock.toString(),
-      headBlock: headBlock.toString(),
-      finalityBlocks: INDEXER_FINALITY_BLOCKS.toString(),
-      targetBlock: currentBlock.toString(),
-      totalLogs,
-      currentChunk: chunkIndex,
-      totalChunks: chunkCount,
-      lastProcessedBlock: end.toString(),
-    } satisfies IndexerRunStatus);
+    if (chunkIndex < chunkCount) {
+      setIndexerStatus("indexerRunStatus", {
+        startedAt,
+        lastHeartbeatAt: Date.now(),
+        fromBlock: fromBlock.toString(),
+        toBlock: runTargetBlock.toString(),
+        headBlock: headBlock.toString(),
+        finalityBlocks: INDEXER_FINALITY_BLOCKS.toString(),
+        targetBlock: currentBlock.toString(),
+        totalLogs,
+        currentChunk: chunkIndex,
+        totalChunks: chunkCount,
+        lastProcessedBlock: end.toString(),
+      } satisfies IndexerRunStatus);
+    }
   }
 
   console.log(`[indexer] Finished runOnce with ${totalLogs} logs`);
@@ -559,7 +608,9 @@ async function runOnce(budget: IndexerRpcWorkBudget) {
     lastProcessedBlock: runTargetBlock.toString(),
   };
   setIndexerStatus("indexerRunStatus", status);
-  return totalLogs;
+  lastIdleRunStatusSignature = `${status.lastProcessedBlock}:${status.targetBlock ?? "null"}:${status.totalLogs}`;
+  lastIdleRunStatusWrittenAtMs = Date.now();
+  return { totalLogs, headBlock };
 }
 
 async function runIndexerPass() {
@@ -570,8 +621,8 @@ async function runIndexerPass() {
     maxSplitNodes: INDEXER_RUN_MAX_SPLIT_NODES,
     maxElapsedMs: INDEXER_RUN_MAX_ELAPSED_MS,
   });
-  await runOnce(budget);
-  const head = await readAgreedHeadBlockNumber(budget);
+  const passResult = await runOnce(budget);
+  const head = passResult.headBlock ?? (await readAgreedHeadBlockNumber(budget));
   const target = getIndexerFinalityTargetBlock(head, INDEXER_FINALITY_BLOCKS);
   if (target === null) {
     await updateCurrentEpochMeta(head, budget);

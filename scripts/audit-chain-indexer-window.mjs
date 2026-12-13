@@ -9,7 +9,7 @@ import {
   http,
   parseUnits,
 } from "viem";
-import { compareAccountingSnapshot, replayV9Accounting } from "./lib/chain-accounting-model.mjs";
+import { compareAccountingSnapshot, replayV11Accounting } from "./lib/chain-accounting-model.mjs";
 import {
   buildChainAuditBetEventKey,
   buildChainAuditEventId,
@@ -25,7 +25,7 @@ import {
   CHAIN_AUDIT_METADATA_CATEGORIES,
   appendMissingChainAuditMetadataRows,
   assertChainAuditDbFile,
-  isChainAuditDustSettlementEvent,
+  isChainAuditStandingOrderEvent,
   publishChainAuditSummary,
   readChainAuditAccountingSnapshot,
   readChainAuditStoredEventIds,
@@ -148,12 +148,18 @@ const storedIndexerEvents = (category, legacyKey) => {
 const dbEpochs = new Map(epochRows.map((row) => [parseChainAuditDbInteger("scoped_epochs epoch", row.epoch, 1), row]));
 const dbBets = new Map(db.prepare(`
   SELECT id, epoch, total_amount FROM scoped_bets WHERE scope = ? AND epoch BETWEEN ? AND ?
-`).all(scope, startEpoch, endEpoch).map((row) => [String(row.id).toLowerCase(), row]));
+`).all(scope, startEpoch, endEpoch)
+  .filter((row) => !String(row.id).toLowerCase().startsWith("standing_"))
+  .map((row) => [String(row.id).toLowerCase(), row]));
+const dbStandingOrders = new Map(db.prepare(`
+  SELECT id, user, start_epoch, end_epoch, total_cost FROM scoped_standing_orders
+  WHERE scope = ? AND block_number BETWEEN ? AND ?
+`).all(scope, sqlFromBlock, sqlToBlock).map((row) => [String(row.id).toLowerCase(), row]));
 const dbJackpots = new Map(db.prepare(`
   SELECT id, epoch, amount FROM scoped_jackpots WHERE scope = ? AND epoch BETWEEN ? AND ?
 `).all(scope, startEpoch, endEpoch).map((row) => [String(row.id), row]));
 const dbRewards = new Map(db.prepare(`
-  SELECT id, epoch, reward FROM scoped_reward_claims WHERE scope = ? AND epoch BETWEEN ? AND ?
+  SELECT id, epoch, reward, win_amount, near_miss_amount FROM scoped_reward_claims WHERE scope = ? AND epoch BETWEEN ? AND ?
 `).all(scope, startEpoch, endEpoch).map((row) => [String(row.id).toLowerCase(), row]));
 const dbFees = new Map(db.prepare(`
   SELECT id, owner_amount, burn_amount FROM scoped_protocol_fee_flushes
@@ -161,7 +167,7 @@ const dbFees = new Map(db.prepare(`
 `).all(scope, sqlFromBlock, sqlToBlock).map((row) => [String(row.id).toLowerCase(), row]));
 const batchClaims = storedIndexerEvents("batch_claim", "gamedata:batchClaims");
 const resolverRewards = storedIndexerEvents("resolver_reward", "gamedata:resolverRewards");
-const dustSettlements = storedIndexerEvents("dust_settlement", "gamedata:dustSettlements");
+const standingOrders = storedIndexerEvents("standing_order", "gamedata:standingOrders");
 const metadataIdsByCategory = Object.fromEntries(CHAIN_AUDIT_METADATA_CATEGORIES.map(({ category }) => [
   category,
   readChainAuditStoredEventIds({
@@ -175,8 +181,10 @@ const metadataIdsByCategory = Object.fromEntries(CHAIN_AUDIT_METADATA_CATEGORIES
 
 const seen = {
   bets: new Set(), epochs: new Set(), jackpots: new Set(), rewards: new Set(),
-  batchClaims: new Set(), resolverRewards: new Set(), dustSettlements: new Set(), fees: new Set(),
+  batchClaims: new Set(), resolverRewards: new Set(), standingOrders: new Set(),
+  standingOrderPlacements: new Set(), fees: new Set(),
 };
+const jackpotBonusByEpoch = new Map();
 const accountingEvents = [];
 
 for (const log of logs) {
@@ -187,27 +195,35 @@ for (const log of logs) {
   const inEpochWindow = epoch !== null && epoch >= startEpoch && epoch <= endEpoch;
   const id = buildChainAuditEventId(log);
 
-  if (["BetPlaced", "BatchBetPlaced", "BatchBetsPlaced", "BatchBetsSameAmountPlaced", "BatchBetsBitmapPlaced"].includes(decoded.eventName) && inEpochWindow) {
-      const key = buildChainAuditBetEventKey(epoch, log);
+  if (decoded.eventName === "BatchBetPlaced" && inEpochWindow) {
+    const key = buildChainAuditBetEventKey(epoch, log);
     if (!key) {
       addMismatch("bet", `epoch ${epoch} malformed transaction identity`);
       continue;
     }
     seen.bets.add(key);
     const row = dbBets.get(key);
-    const totalAmount = decoded.eventName === "BetPlaced" ? args.amount : args.totalAmount;
-    accountingEvents.push({ kind: "bet", epoch, amount: totalAmount });
     if (!row) addMismatch("bet", `epoch ${epoch} missing index row`);
-    else if (parseStoredWei(row.total_amount) !== totalAmount) addMismatch("bet", `epoch ${epoch} total amount mismatch`);
+    else if (parseStoredWei(row.total_amount) !== args.totalAmount) addMismatch("bet", `epoch ${epoch} total amount mismatch`);
+  } else if (decoded.eventName === "JackpotWon" && inEpochWindow) {
+    const isGrand = Boolean(args.isGrand);
+    const kind = isGrand ? "weekly" : "daily";
+    accountingEvents.push({ kind: isGrand ? "grand-jackpot" : "surge-jackpot", epoch, amount: args.amount });
+    jackpotBonusByEpoch.set(epoch, (jackpotBonusByEpoch.get(epoch) ?? 0n) + args.amount);
+    const key = `${kind}_${epoch}`;
+    seen.jackpots.add(key);
+    const row = dbJackpots.get(key);
+    if (!row) addMismatch("jackpot", `epoch ${epoch} ${kind} missing index row`);
+    else if (parseStoredWei(row.amount) !== args.amount) addMismatch("jackpot", `epoch ${epoch} ${kind} amount mismatch`);
   } else if (decoded.eventName === "EpochResolved" && inEpochWindow) {
     seen.epochs.add(epoch);
     accountingEvents.push({
       kind: "resolve",
       epoch,
       totalPool: args.totalPool,
-      fee: args.fee,
       rewardPool: args.rewardPool,
-      jackpotBonus: args.jackpotBonus,
+      nearMissPool: args.nearMissPool,
+      treasuryFee: args.treasuryFee,
     });
     const row = dbEpochs.get(epoch);
     if (!row) addMismatch("resolve", `epoch ${epoch} missing index row`);
@@ -218,17 +234,21 @@ for (const log of logs) {
       ) addMismatch("resolve", `epoch ${epoch} winning tile mismatch`);
       if (parseStoredWei(row.total_pool) !== args.totalPool) addMismatch("resolve", `epoch ${epoch} total pool mismatch`);
       if (parseStoredWei(row.reward_pool) !== args.rewardPool) addMismatch("resolve", `epoch ${epoch} reward pool mismatch`);
-      if (parseStoredWei(row.fee) !== args.fee) addMismatch("resolve", `epoch ${epoch} fee mismatch`);
-      if (parseStoredWei(row.jackpot_bonus) !== args.jackpotBonus) addMismatch("resolve", `epoch ${epoch} jackpot bonus mismatch`);
+      if (parseStoredWei(row.fee) !== args.treasuryFee) addMismatch("resolve", `epoch ${epoch} treasury fee mismatch`);
+      if (row.near_miss_pool != null && parseStoredWei(row.near_miss_pool) !== args.nearMissPool) {
+        addMismatch("resolve", `epoch ${epoch} near-miss pool mismatch`);
+      }
+      const expectedJackpotBonus = jackpotBonusByEpoch.get(epoch) ?? 0n;
+      if (parseStoredWei(row.jackpot_bonus) !== expectedJackpotBonus) {
+        addMismatch("resolve", `epoch ${epoch} jackpot bonus mismatch`);
+      }
+      if (Boolean(row.is_daily_jackpot) !== Boolean(args.isSurgeJackpot)) {
+        addMismatch("resolve", `epoch ${epoch} surge jackpot flag mismatch`);
+      }
+      if (Boolean(row.is_weekly_jackpot) !== Boolean(args.isGrandJackpot)) {
+        addMismatch("resolve", `epoch ${epoch} grand jackpot flag mismatch`);
+      }
     }
-  } else if (["DailyJackpotAwarded", "WeeklyJackpotAwarded"].includes(decoded.eventName) && inEpochWindow) {
-    const kind = decoded.eventName === "DailyJackpotAwarded" ? "daily" : "weekly";
-    accountingEvents.push({ kind: `${kind}-jackpot`, epoch, amount: args.amount });
-    const key = `${kind}_${epoch}`;
-    seen.jackpots.add(key);
-    const row = dbJackpots.get(key);
-    if (!row) addMismatch("jackpot", `epoch ${epoch} ${kind} missing index row`);
-    else if (parseStoredWei(row.amount) !== args.amount) addMismatch("jackpot", `epoch ${epoch} ${kind} amount mismatch`);
   } else if (decoded.eventName === "RewardClaimed" && inEpochWindow) {
     if (!id) {
       addMismatch("reward", `epoch ${epoch} malformed transaction identity`);
@@ -236,9 +256,10 @@ for (const log of logs) {
     }
     seen.rewards.add(id);
     const row = dbRewards.get(id);
+    const totalReward = (args.winAmount ?? 0n) + (args.nearMissAmount ?? 0n);
     if (!row) addMismatch("reward", `epoch ${epoch} missing index row`);
-    else if (parseStoredWei(row.reward) !== args.reward) addMismatch("reward", `epoch ${epoch} amount mismatch`);
-  } else if (decoded.eventName === "RewardBatchClaimed") {
+    else if (parseStoredWei(row.reward) !== totalReward) addMismatch("reward", `epoch ${epoch} amount mismatch`);
+  } else if (decoded.eventName === "ClaimedAll") {
     if (!id) {
       addMismatch("claim", `${decoded.eventName} malformed transaction identity`);
       continue;
@@ -253,47 +274,48 @@ for (const log of logs) {
     seen.resolverRewards.add(id);
     accountingEvents.push({ kind: "resolver-reward", epoch, amount: args.amount });
     if (!resolverRewards[id]) addMismatch("resolver-reward", `${decoded.eventName} missing index metadata`);
-  } else if (decoded.eventName === "ResolverRewardClaimed") {
+  } else if (isChainAuditStandingOrderEvent(decoded.eventName)) {
     if (!id) {
-      addMismatch("resolver-reward", `${decoded.eventName} malformed transaction identity`);
+      addMismatch("standing-order", `${decoded.eventName} malformed transaction identity`);
       continue;
     }
-    seen.resolverRewards.add(id);
-    if (!resolverRewards[id]) addMismatch("resolver-reward", `${decoded.eventName} missing index metadata`);
-  } else if (isChainAuditDustSettlementEvent(decoded.eventName) && inEpochWindow) {
-    if (!id) {
-      addMismatch("dust-settlement", `${decoded.eventName} malformed transaction identity`);
-      continue;
+    seen.standingOrders.add(id);
+    if (!standingOrders[id]) addMismatch("standing-order", `${decoded.eventName} missing index metadata`);
+    if (decoded.eventName === "StandingOrderPlaced") {
+      seen.standingOrderPlacements.add(id);
+      const row = dbStandingOrders.get(id);
+      if (!row) addMismatch("standing-order", `${decoded.eventName} missing scoped_standing_orders row`);
+      else if (parseStoredWei(row.total_cost) !== args.totalCost) {
+        addMismatch("standing-order", `${decoded.eventName} total cost mismatch`);
+      }
     }
-    seen.dustSettlements.add(id);
-    const row = dustSettlements[id];
-    const expectedKind = "reward";
-    if (!row) addMismatch("dust-settlement", `${decoded.eventName} missing index metadata`);
-    else if (
-      row.kind !== expectedKind ||
-        parseChainAuditDbInteger("dust_settlement epoch", row.epoch, 1) !== epoch ||
-      parseStoredWei(row.amount) !== args.amount
-    ) {
-      addMismatch("dust-settlement", `${decoded.eventName} metadata mismatch`);
-    }
-  } else if (decoded.eventName === "ProtocolFeesFlushed") {
+  } else if (decoded.eventName === "TreasuryClaimed") {
     if (!id) {
       addMismatch("fee-flush", "malformed transaction identity");
       continue;
     }
     seen.fees.add(id);
     if ((log.blockNumber ?? 0n) <= accountingToBlock) {
-      accountingEvents.push({ kind: "fee-flush", ownerAmount: args.ownerAmount, burnAmount: args.burnAmount });
+      accountingEvents.push({ kind: "treasury-claimed", amount: args.amount });
     }
     const row = dbFees.get(id);
     if (!row) addMismatch("fee-flush", "event missing index row");
-    else if (parseStoredWei(row.owner_amount) !== args.ownerAmount || parseStoredWei(row.burn_amount) !== args.burnAmount) {
+    else if (parseStoredWei(row.owner_amount) !== args.amount || parseStoredWei(row.burn_amount) !== 0n) {
       addMismatch("fee-flush", "amount mismatch");
+    }
+  } else if (decoded.eventName === "SeasonMerkleRootPublished") {
+    if ((log.blockNumber ?? 0n) <= accountingToBlock) {
+      accountingEvents.push({ kind: "season-root-published", amount: args.budgetAllocated });
+    }
+  } else if (decoded.eventName === "SeasonBudgetRecycled") {
+    if ((log.blockNumber ?? 0n) <= accountingToBlock) {
+      accountingEvents.push({ kind: "season-budget-recycled", amount: args.amountReturned });
     }
   }
 }
 
 for (const key of dbBets.keys()) if (!seen.bets.has(key)) addMismatch("bet", "index row has no chain event in window");
+for (const key of dbStandingOrders.keys()) if (!seen.standingOrderPlacements.has(key)) addMismatch("standing-order", "standing order row has no chain event in window");
 for (const epoch of dbEpochs.keys()) if (!seen.epochs.has(epoch)) addMismatch("resolve", `epoch ${epoch} index row has no chain event`);
 for (const key of dbJackpots.keys()) if (!seen.jackpots.has(key)) addMismatch("jackpot", `${key} index row has no chain event`);
 for (const key of dbRewards.keys()) if (!seen.rewards.has(key)) addMismatch("reward", "index row has no chain event in window");
@@ -304,7 +326,7 @@ appendMissingChainAuditMetadataRows({
   addMismatch,
 });
 
-const accountingReplay = replayV9Accounting({ initial: accountingStartSnapshot, events: accountingEvents });
+const accountingReplay = replayV11Accounting({ initial: accountingStartSnapshot, events: accountingEvents });
 const accountingSnapshotMismatches = compareAccountingSnapshot(accountingEndSnapshot, accountingReplay.state);
 for (const mismatch of [...accountingReplay.mismatches, ...accountingSnapshotMismatches]) {
   addMismatch("accounting", `${mismatch.kind}${mismatch.epoch ? ` epoch ${mismatch.epoch}` : ""} expected ${mismatch.expected} actual ${mismatch.actual}`);

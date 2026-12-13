@@ -14,6 +14,7 @@ import {
   type JackpotStorageRow,
   type JsonMap,
   MAX_CHAT_MESSAGES,
+  bumpChatProfileRevision,
   bumpPublicReadModelRevision,
   didStatementChangeRow,
   getEpochMap,
@@ -176,7 +177,7 @@ export function upsertChatProfile(wallet: string, profile: ChatProfileRow) {
       profile.customAvatar,
       profile.updatedAt,
     );
-    if (didStatementChangeRow(result)) bumpPublicReadModelRevision();
+    if (didStatementChangeRow(result)) bumpChatProfileRevision();
   }, "chat_profile");
 }
 

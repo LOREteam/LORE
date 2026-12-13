@@ -77,7 +77,7 @@ export async function POST(request: NextRequest) {
 
   let adminSession;
   try {
-    adminSession = await readAdminSession(request);
+    adminSession = await readAdminSession(request, undefined, { throwOnStoreError: true });
   } catch {
     return applyNoStoreHeaders(
       NextResponse.json({ error: "Admin session store unavailable" }, { status: 503 }),

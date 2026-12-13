@@ -261,10 +261,10 @@ async function runWorker() {
 function assertPolicyClamp() {
   const mainnet = getKeeperDailyBudgetPolicy(59_144, {});
   assert.equal(mainnet.maxSignatures, DEFAULT_KEEPER_DAILY_MAX_SIGNATURES);
-  assert.equal(mainnet.maxReservedCostWei, parseEther("0.001"));
+  assert.equal(mainnet.maxReservedCostWei, parseEther("0.02"));
   const sepolia = getKeeperDailyBudgetPolicy(CHAIN_ID, {});
   assert.equal(sepolia.maxSignatures, DEFAULT_KEEPER_DAILY_MAX_SIGNATURES);
-  assert.equal(sepolia.maxReservedCostWei, parseEther("0.002"));
+  assert.equal(sepolia.maxReservedCostWei, parseEther("0.04"));
 
   const tightened = getKeeperDailyBudgetPolicy(CHAIN_ID, {
     KEEPER_DAILY_MAX_SIGNATURES: "3",
@@ -283,7 +283,7 @@ function assertPolicyClamp() {
   );
   assert.throws(
     () => getKeeperDailyBudgetPolicy(CHAIN_ID, {
-      KEEPER_DAILY_MAX_RESERVED_COST_WEI: (parseEther("0.002") + 1n).toString(),
+      KEEPER_DAILY_MAX_RESERVED_COST_WEI: (parseEther("0.04") + 1n).toString(),
     }),
     /cannot exceed/i,
   );

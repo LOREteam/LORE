@@ -2,7 +2,7 @@
 
 import { log } from "../lib/logger";
 import { formatRetryWaitSeconds } from "../lib/mining/networkRetry";
-import { delay, isUserRejection } from "../lib/utils";
+import { delay } from "../lib/utils";
 import type { PublicClient } from "viem";
 import { APP_CHAIN_ID, CONTRACT_ADDRESS, GAME_ABI } from "../lib/constants";
 import { EoaNonceLockError } from "../lib/eoaNonceLock";
@@ -14,8 +14,7 @@ import {
   isInsufficientFundsError,
   isNetworkError,
   isRetryableError,
-  isSessionExpiredError,
-  isWalletUnavailableError,
+  shouldAbortSilentFallback,
   withMiningRpcTimeout,
 } from "./useMining.shared";
 import type { GasOverrides } from "./useMining.types";
@@ -268,16 +267,7 @@ export async function executeAutoMineBetLoop({
         if (isDeterministicBetExecutionError(error)) {
           throw error;
         }
-        if (isWalletUnavailableError(error)) {
-          throw error;
-        }
-        if (
-          isSessionExpiredError(error) ||
-          isUserRejection(error) ||
-          error instanceof EoaNonceLockError ||
-          (error instanceof Error &&
-            (error.name === "PendingMiningTxSafetyError" || error.name === "EoaNonceLockError"))
-        ) {
+        if (shouldAbortSilentFallback(error) || error instanceof EoaNonceLockError) {
           throw error;
         }
         log.warn("AutoMine", "silent send failed, falling back to wallet write", error);

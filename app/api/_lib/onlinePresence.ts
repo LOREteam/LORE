@@ -3,10 +3,13 @@ const MAX_TRACKED_CLIENTS = 2_000;
 
 const MAX_SESSIONS_PER_BASE_CLIENT = 4;
 
+const PRESENCE_PRUNE_INTERVAL_MS = 5_000;
+
 interface PresenceState {
   clients: Map<string, number>;
   sessionsByBase: Map<string, string[]>;
   streamSubscribers: number;
+  lastPrunedAt: number;
 }
 
 const globalForPresence = globalThis as typeof globalThis & {
@@ -19,15 +22,27 @@ function getPresenceState(): PresenceState {
       clients: new Map<string, number>(),
       sessionsByBase: new Map<string, string[]>(),
       streamSubscribers: 0,
+      lastPrunedAt: 0,
     };
   }
   if (!globalForPresence.__loreOnlinePresence.sessionsByBase) {
     globalForPresence.__loreOnlinePresence.sessionsByBase = new Map<string, string[]>();
   }
+  if (typeof globalForPresence.__loreOnlinePresence.lastPrunedAt !== "number") {
+    globalForPresence.__loreOnlinePresence.lastPrunedAt = 0;
+  }
   return globalForPresence.__loreOnlinePresence;
 }
 
-function pruneExpiredClients(state: PresenceState, now: number): void {
+function pruneExpiredClients(state: PresenceState, now: number, force = false): void {
+  if (
+    !force &&
+    state.clients.size <= MAX_TRACKED_CLIENTS &&
+    now - state.lastPrunedAt < PRESENCE_PRUNE_INTERVAL_MS
+  ) {
+    return;
+  }
+  state.lastPrunedAt = now;
   for (const [key, seenAt] of state.clients.entries()) {
     if (now - seenAt > PRESENCE_TTL_MS) {
       state.clients.delete(key);

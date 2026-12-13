@@ -1,5 +1,6 @@
 import { concatHex, encodeAbiParameters, getAddress, keccak256 } from "viem";
 import type { BetStorageRow, EpochStorageRow } from "../../server/storage";
+import { APP_CHAIN_ID, CONTRACT_ADDRESS } from "./constants";
 import { computeWinningAmountWei, parseLineaAmountWei } from "./tokenAmountMath";
 
 export const SEASON_MERKLE_META_KEY = "season:merkle:latest:v1";
@@ -59,16 +60,30 @@ export function getStreakMultiplier(streakDays: number): number {
   return 2.0;
 }
 
+export interface SeasonMerkleDomain {
+  chainId?: bigint | number;
+  contractAddress?: `0x${string}`;
+}
+
 export function computeSeasonXpDoubleLeaf(
   week: bigint,
   userAddress: `0x${string}`,
   amountWei: bigint,
+  domain?: SeasonMerkleDomain,
 ): `0x${string}` {
+  const chainId = BigInt(domain?.chainId ?? APP_CHAIN_ID);
+  const contractAddress = getAddress(domain?.contractAddress ?? CONTRACT_ADDRESS);
   const checksummed = getAddress(userAddress);
   const inner = keccak256(
     encodeAbiParameters(
-      [{ type: "uint256" }, { type: "address" }, { type: "uint256" }],
-      [week, checksummed, amountWei],
+      [
+        { type: "uint256" },
+        { type: "address" },
+        { type: "uint256" },
+        { type: "address" },
+        { type: "uint256" },
+      ],
+      [chainId, contractAddress, week, checksummed, amountWei],
     ),
   );
   return keccak256(concatHex([inner]));
@@ -85,11 +100,15 @@ export function buildSeasonMerkleSnapshot({
   miners,
   totalBudgetWei,
   now = Date.now(),
+  chainId = APP_CHAIN_ID,
+  contractAddress = CONTRACT_ADDRESS,
 }: {
   week: number;
   miners: readonly Pick<SeasonXpMinerSummary, "address" | "xp">[];
   totalBudgetWei: bigint;
   now?: number;
+  chainId?: bigint | number;
+  contractAddress?: `0x${string}`;
 }): SeasonMerkleSnapshot | null {
   if (!Number.isSafeInteger(week) || week < 1 || totalBudgetWei <= 0n) return null;
 
@@ -124,7 +143,10 @@ export function buildSeasonMerkleSnapshot({
     .map((item) => ({
       address: item.address,
       amountWei: item.amountWei,
-      leaf: computeSeasonXpDoubleLeaf(BigInt(week), item.address, item.amountWei),
+      leaf: computeSeasonXpDoubleLeaf(BigInt(week), item.address, item.amountWei, {
+        chainId,
+        contractAddress,
+      }),
     }))
     .sort((a, b) => (BigInt(a.leaf) <= BigInt(b.leaf) ? -1 : 1));
 

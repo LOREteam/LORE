@@ -113,15 +113,15 @@ export async function prepareAutoMineBootstrap({
   waitReceipt,
   writeApprove,
 }: PrepareAutoMineBootstrapOptions) {
-  const [initBalance, vaultBal] = await readWithNetworkRetry({
+  const [initBalance, vaultBal, activeBetRewards, standingRewards] = await readWithNetworkRetry({
     actionLabel: "reading initial balance",
     initialMs: networkInitialMs,
     isActive: autoMineActive,
     maxAttempts: maxNetworkAttempts,
     maxMs: maxNetworkMs,
     onProgress,
-    read: async () =>
-      Promise.all([
+    read: async (): Promise<[bigint, bigint, bigint, bigint]> => {
+      const [bal, rawVault] = await Promise.all([
         withMiningRpcTimeout(publicClient.readContract({
           address: LINEA_TOKEN_ADDRESS,
           abi: TOKEN_ABI,
@@ -134,11 +134,43 @@ export async function prepareAutoMineBootstrap({
           functionName: "vaultBalance",
           args: [actorAddress],
         }), "bootstrap.vaultBalance").catch(() => 0n) as Promise<bigint>,
-      ]),
+      ]);
+      const safeVault = rawVault > 0n ? rawVault : 0n;
+      // T-34: Only fetch `getTotalClaimable` when wallet + vault alone does not already cover
+      // the full run, saving an RPC call in the common case while including unsettled rewards
+      // whenever Auto-Miner needs them to start or avoid redundant approval.
+      if (bal + safeVault >= absoluteTotal && bal + safeVault >= roundCost) {
+        return [bal, safeVault, 0n, 0n];
+      }
+      const claimableRaw = await withMiningRpcTimeout(publicClient.readContract({
+        address: CONTRACT_ADDRESS,
+        abi: GAME_ABI,
+        functionName: "getTotalClaimable",
+        args: [actorAddress],
+      }), "bootstrap.getTotalClaimable").catch(() => null);
+      if (
+        Array.isArray(claimableRaw) &&
+        claimableRaw.length >= 5 &&
+        typeof claimableRaw[0] === "bigint" &&
+        typeof claimableRaw[1] === "bigint" &&
+        typeof claimableRaw[2] === "bigint" &&
+        typeof claimableRaw[3] === "bigint" &&
+        typeof claimableRaw[4] === "bigint"
+      ) {
+        return [
+          bal,
+          claimableRaw[0] > 0n ? claimableRaw[0] : safeVault,
+          (claimableRaw[1] > 0n ? claimableRaw[1] : 0n) + (claimableRaw[2] > 0n ? claimableRaw[2] : 0n),
+          (claimableRaw[3] > 0n ? claimableRaw[3] : 0n) + (claimableRaw[4] > 0n ? claimableRaw[4] : 0n),
+        ];
+      }
+      return [bal, safeVault, 0n, 0n];
+    },
     shouldRetry: isNetworkError,
   });
 
-  const effectiveBalance = initBalance + vaultBal;
+  // T-34: Include Vault + unsettled active-bet & standing-order rewards in 1-round start check.
+  const effectiveBalance = initBalance + vaultBal + activeBetRewards + standingRewards;
   if (effectiveBalance < roundCost) {
     const have = formatLineaWeiOneDecimal(effectiveBalance);
     const need = formatLineaWeiOneDecimal(roundCost);
@@ -146,8 +178,11 @@ export async function prepareAutoMineBootstrap({
     return false;
   }
 
-  // Vault funds are consumed first on-chain; only wallet shortfall requires ERC-20 allowance.
-  const requiredAllowance = absoluteTotal > vaultBal ? absoluteTotal - vaultBal : 0n;
+  // Vault + auto-settled active-bet rewards are consumed first on-chain before pulling wallet tokens.
+  const autoFundedAvail = vaultBal + activeBetRewards;
+  const walletShortfall = absoluteTotal > autoFundedAvail ? absoluteTotal - autoFundedAvail : 0n;
+  // If wallet has 0 LINEA and user is running purely on Vault + rewards, skip upfront wallet approval.
+  const requiredAllowance = initBalance > 0n ? walletShortfall : 0n;
   if (requiredAllowance === 0n) {
     return true;
   }

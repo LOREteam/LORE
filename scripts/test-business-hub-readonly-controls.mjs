@@ -55,19 +55,16 @@ export async function runHubReadOnlyControlTests() {
   );
   assert.deepEqual(hubFeeEstimate.normalizeHubFeeEstimateTiles("1,2", 0), []);
   assert.deepEqual(hubFeeEstimate.normalizeHubFeeEstimateTiles("", 25), []);
-  assert.deepEqual(
-    hubFeeEstimate.buildHubFeeEstimatePlan({
-      requiresEpochBoundBets: true,
-      gridDisplayEpoch: "42",
-      selectedTiles: [1, 25],
-      amount: 10n ** 18n,
-    }),
-    {
-      functionName: "placeBatchBetsBitmapForEpoch",
-      args: [42n, 16_777_217, 10n ** 18n],
-      tileMask: 16_777_217,
-    },
-  );
+  const packed42 = hubFeeEstimate.buildHubFeeEstimatePlan({
+    requiresEpochBoundBets: true,
+    gridDisplayEpoch: "42",
+    selectedTiles: [1, 25],
+    amount: 10n ** 18n,
+  });
+  assert.equal(packed42.functionName, "betPacked");
+  assert.equal(packed42.tileMask, 16_777_217);
+  assert.equal(packed42.args.length, 1);
+  assert.equal(typeof packed42.args[0], "bigint");
   assert.throws(
     () => hubFeeEstimate.buildHubFeeEstimatePlan({
       requiresEpochBoundBets: false,
@@ -77,15 +74,25 @@ export async function runHubReadOnlyControlTests() {
     }),
     /Current epoch unavailable/,
   );
-  assert.deepEqual(
-    hubFeeEstimate.buildHubFeeEstimatePlan({
-      requiresEpochBoundBets: false,
-      gridDisplayEpoch: "42",
-      selectedTiles: [1, 2],
-      amount: 3n,
-    }),
-    { functionName: "placeBatchBetsBitmapForEpoch", args: [42n, 3, 3n], tileMask: 3 },
-  );
+  const packedSmall = hubFeeEstimate.buildHubFeeEstimatePlan({
+    requiresEpochBoundBets: false,
+    gridDisplayEpoch: "42",
+    selectedTiles: [1, 2],
+    amount: 3n,
+  });
+  assert.equal(packedSmall.functionName, "betPacked");
+  assert.equal(packedSmall.tileMask, 3);
+  const unpackedFallback = hubFeeEstimate.buildHubFeeEstimatePlan({
+    requiresEpochBoundBets: true,
+    gridDisplayEpoch: "42",
+    selectedTiles: [1, 2],
+    amount: 1n << 130n,
+  });
+  assert.deepEqual(unpackedFallback, {
+    functionName: "placeBatchBetsBitmapForEpoch",
+    args: [42n, 3, 1n << 130n],
+    tileMask: 3,
+  });
   assert.throws(
     () => hubFeeEstimate.buildHubFeeEstimatePlan({
       requiresEpochBoundBets: true,

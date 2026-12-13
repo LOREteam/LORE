@@ -404,21 +404,9 @@ export function useWalletActions({
     normalizedConnectedWalletAddress.toLowerCase() === normalizedEmbeddedWalletAddress.toLowerCase(),
   );
 
-  const {
-    data: connectedResolverRewardsRaw,
-    refetch: refetchConnectedResolverRewards,
-  } = useReadContract({
-    address: CONTRACT_ADDRESS,
-    abi: GAME_ABI,
-    functionName: "vaultBalance",
-    args: normalizedConnectedWalletAddress ? [normalizedConnectedWalletAddress] : undefined,
-    chainId: APP_CHAIN_ID,
-    query: {
-      enabled: Boolean(normalizedConnectedWalletAddress),
-      refetchInterval: isPageVisible ? 30_000 : 120_000,
-    },
-  });
-
+  // T-41: `getTotalClaimable` already includes `vaultBalance[user]` at index 0.
+  // Only poll the legacy `vaultBalance` fallback when `getTotalClaimable` hasn't returned a tuple,
+  // and disable background polling completely when the tab is hidden.
   const {
     data: connectedTotalClaimableRaw,
     refetch: refetchConnectedTotalClaimable,
@@ -430,22 +418,22 @@ export function useWalletActions({
     chainId: APP_CHAIN_ID,
     query: {
       enabled: Boolean(normalizedConnectedWalletAddress),
-      refetchInterval: isPageVisible ? 30_000 : 120_000,
+      refetchInterval: isPageVisible ? 60_000 : false,
     },
   });
 
   const {
-    data: embeddedResolverRewardsRaw,
-    refetch: refetchEmbeddedResolverRewards,
+    data: connectedResolverRewardsRaw,
+    refetch: refetchConnectedResolverRewards,
   } = useReadContract({
     address: CONTRACT_ADDRESS,
     abi: GAME_ABI,
     functionName: "vaultBalance",
-    args: normalizedEmbeddedWalletAddress ? [normalizedEmbeddedWalletAddress] : undefined,
+    args: normalizedConnectedWalletAddress ? [normalizedConnectedWalletAddress] : undefined,
     chainId: APP_CHAIN_ID,
     query: {
-      enabled: Boolean(normalizedEmbeddedWalletAddress) && !sameConnectedAndEmbeddedWallet,
-      refetchInterval: isPageVisible ? 30_000 : 120_000,
+      enabled: Boolean(normalizedConnectedWalletAddress) && !Array.isArray(connectedTotalClaimableRaw),
+      refetchInterval: isPageVisible ? 60_000 : false,
     },
   });
 
@@ -460,7 +448,25 @@ export function useWalletActions({
     chainId: APP_CHAIN_ID,
     query: {
       enabled: Boolean(normalizedEmbeddedWalletAddress) && !sameConnectedAndEmbeddedWallet,
-      refetchInterval: isPageVisible ? 30_000 : 120_000,
+      refetchInterval: isPageVisible ? 60_000 : false,
+    },
+  });
+
+  const {
+    data: embeddedResolverRewardsRaw,
+    refetch: refetchEmbeddedResolverRewards,
+  } = useReadContract({
+    address: CONTRACT_ADDRESS,
+    abi: GAME_ABI,
+    functionName: "vaultBalance",
+    args: normalizedEmbeddedWalletAddress ? [normalizedEmbeddedWalletAddress] : undefined,
+    chainId: APP_CHAIN_ID,
+    query: {
+      enabled:
+        Boolean(normalizedEmbeddedWalletAddress) &&
+        !sameConnectedAndEmbeddedWallet &&
+        !Array.isArray(embeddedTotalClaimableRaw),
+      refetchInterval: isPageVisible ? 60_000 : false,
     },
   });
 

@@ -305,6 +305,7 @@ async function fetchDepositsFromChain(
   const normalizedUser = checksumUser.toLowerCase();
   const betLogs = betSig ? await getLogsByTopicAndUser(checksumUser, fromBlock, toBlock) : [];
   const byKey = new Map<string, DepositRow>();
+  const seenLogKeys = new Set<string>();
   const all = [...betLogs];
   all.sort((a, b) => {
     const aBlock = a.blockNumber ?? 0n;
@@ -339,6 +340,9 @@ async function fetchDepositsFromChain(
           log.logIndex,
         );
         if (identity === null) continue;
+        const logDedupeKey = `${txHash}:${identity.logIndex}`;
+        if (seenLogKeys.has(logDedupeKey)) continue;
+        seenLogKeys.add(logDedupeKey);
         const key = identity.id;
         const perTileStr = formatUnits(args.amountPerTile, 18);
         const amounts = tileIds.map(() => perTileStr);
@@ -608,8 +612,14 @@ async function buildDepositsPayload(
       recoveryNeeded: shouldAttemptRecovery,
     };
   }
+  let slotReleased = false;
+  const releaseSlotOnce = () => {
+    if (slotReleased) return;
+    slotReleased = true;
+    releaseRewardSlot();
+  };
   try {
-    const rewardSummaryPromise = loadRewardMapsForUserEpochs(user, epochs);
+    const rewardSummaryPromise = loadRewardMapsForUserEpochs(user, epochs).finally(releaseSlotOnce);
     // Avoid unhandled rejection if the timeout wins while reward enrichment finishes warming cache in the background.
     void rewardSummaryPromise.catch(() => {});
     let timeoutHandle: ReturnType<typeof setTimeout> | null = null;
@@ -646,6 +656,7 @@ async function buildDepositsPayload(
       recoveryNeeded: shouldAttemptRecovery,
     };
   } catch (error) {
+    releaseSlotOnce();
     logRouteError(ROUTE_METRIC_KEY, error, { user, includeRewards, phase: "reward-enrichment" });
     return {
       payload: {
@@ -658,8 +669,6 @@ async function buildDepositsPayload(
       },
       recoveryNeeded: shouldAttemptRecovery,
     };
-  } finally {
-    releaseRewardSlot();
   }
 }
 
@@ -724,12 +733,13 @@ export async function GET(request: NextRequest) {
   }
   const now = Date.now();
   const cached = depositsRouteCache.getFresh(cacheKey, now);
-  if (cached) {
+  const cachedWatermark = depositsCacheWatermarks.getFresh(cacheKey, now);
+  if (cached && cachedWatermark === currentWatermark) {
     markRouteCacheHit(ROUTE_METRIC_KEY);
     finishRouteMetric(metric, 200);
     return jsonNoStore(cached);
   }
-  const staleCache = depositsRouteCache.getStale(cacheKey);
+  const staleCache = cached ?? depositsRouteCache.getStale(cacheKey);
   if (staleCache) {
     markRouteStaleServed(ROUTE_METRIC_KEY);
     startDepositsRefresh(cacheKey, user, includeRewards);

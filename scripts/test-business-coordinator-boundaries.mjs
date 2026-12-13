@@ -143,13 +143,13 @@ export async function runBusinessCoordinatorBoundaryTests() {
       epochWindow: [...chainIndexerAuditSource.matchAll(/selectChainAuditResolvedEpochRows\(\{/g)].length,
       accountingSnapshot: [...chainIndexerAuditSource.matchAll(/readChainAuditAccountingSnapshot\(\{/g)].length,
       metadataIds: [...chainIndexerAuditSource.matchAll(/readChainAuditStoredEventIds\(\{/g)].length,
-      dustPolicy: [...chainIndexerAuditSource.matchAll(/isChainAuditDustSettlementEvent\(decoded\.eventName\)/g)].length,
+      standingOrderPolicy: [...chainIndexerAuditSource.matchAll(/isChainAuditStandingOrderEvent\(decoded\.eventName\)/g)].length,
       staleMetadata: [...chainIndexerAuditSource.matchAll(/appendMissingChainAuditMetadataRows\(\{/g)].length,
       atomicPublication: [...chainIndexerAuditSource.matchAll(/publishChainAuditSummary\(\{/g)].length,
       localReimplementations: [...chainIndexerAuditSource.matchAll(/function (?:parseBoundedInteger|parseDbInteger|parseDbTileId|parseChainTileId|parseChainEpoch|toSqlBlockNumber|eventId|betEventKey)\(/g)].length,
     },
-    { endEpochParser: 1, blockPlanner: 1, eventIdentity: 1, betIdentity: 1, dbFileBoundary: 1, epochWindow: 1, accountingSnapshot: 1, metadataIds: 1, dustPolicy: 1, staleMetadata: 1, atomicPublication: 1, localReimplementations: 0 },
-    "chain/indexer audit must bind every tested parser, identity, DB, accounting, metadata, dust, and publication boundary exactly once",
+    { endEpochParser: 1, blockPlanner: 1, eventIdentity: 1, betIdentity: 1, dbFileBoundary: 1, epochWindow: 1, accountingSnapshot: 1, metadataIds: 1, standingOrderPolicy: 1, staleMetadata: 1, atomicPublication: 1, localReimplementations: 0 },
+    "chain/indexer audit must bind every tested parser, identity, DB, accounting, metadata, standing-order, and publication boundary exactly once",
   );
 
   const browserAutomationSource = readFileSync("docs/browser_automation.md", "utf8");

@@ -182,17 +182,32 @@ export async function ensureExpiredEpochReadyForBet({
     }
   };
 
+  const readIsSoloStandingPaused = () =>
+    withMiningRpcTimeout(
+      client.readContract({
+        address: CONTRACT_ADDRESS,
+        abi: GAME_ABI,
+        functionName: "isSoloStandingPaused",
+      }),
+      "wakeup.isSoloStandingPaused",
+      RPC_READ_TIMEOUT_MS,
+    ).catch(() => false) as Promise<boolean>;
+
   const observedCurrentRaw = await readCurrentEpoch();
   if (typeof observedCurrentRaw !== "bigint" || observedCurrentRaw < 1n) return;
   if (observedCurrentRaw === expectedEpoch) return;
   if (observedCurrentRaw + 1n !== expectedEpoch) return;
 
   const observedCurrent = observedCurrentRaw;
-  const [endBlockRaw, epochDataRaw, initialHeadRaw] = await Promise.all([
+  const [endBlockRaw, epochDataRaw, initialHeadRaw, soloStandingPaused] = await Promise.all([
     readEpochEndBlock(),
     readEpochTuple(observedCurrent),
     readHeadBlock(),
+    readIsSoloStandingPaused(),
   ]);
+
+  // T-33: Solo standing-order epoch cannot be resolved until another player bets in currentEpoch.
+  if (Boolean(soloStandingPaused)) return;
 
   let epochEndBlock = BigInt(endBlockRaw);
   let { totalPool, revealBlock, resolveCommitted, resolved } = parseEpochWakeupState(epochDataRaw);

@@ -9,7 +9,7 @@ import {
   GRID_SIZE,
 } from "../lib/constants";
 import { isLineaFeePolicyError } from "../lib/lineaFees";
-import { normalizeDecimalInput, validateBetAmount } from "../lib/utils";
+import { isUserRejection, normalizeDecimalInput, validateBetAmount } from "../lib/utils";
 
 export interface PersistedAutoMinerSession {
   active: boolean;
@@ -504,6 +504,23 @@ export function isDeterministicBetExecutionError(err: unknown): boolean {
     msg.includes("invalidtilemask") ||
     msg.includes("invalid tile mask") ||
     msg.includes("invalidtile")
+  );
+}
+
+/**
+ * T-38: Shared silent-send fallback abort guard for both manual bets and Auto-Miner.
+ * Prevents deterministic reverts, Privy session/balance errors, nonce lock contention,
+ * wallet unavailability, or user rejections from falling back to an external wallet popup.
+ */
+export function shouldAbortSilentFallback(err: unknown): boolean {
+  return (
+    isDeterministicBetExecutionError(err) ||
+    isWalletUnavailableError(err) ||
+    isInsufficientFundsError(err) ||
+    isSessionExpiredError(err) ||
+    isUserRejection(err) ||
+    (err instanceof Error &&
+      (err.name === "PendingMiningTxSafetyError" || err.name === "EoaNonceLockError"))
   );
 }
 

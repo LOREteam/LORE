@@ -382,20 +382,22 @@ export const ManualBetPanelBody = React.memo(function ManualBetPanelBody({
               title={
                 demoMode
                   ? "Simulated off-chain demo bet — no gas fee required."
-                  : feeEstimateUnavailable && needsApproval
+                  : needsApproval
                     ? "First bet approves LINEA spending (step 1/2), then places your bet (step 2/2)."
                     : undefined
               }
             >
               {demoMode
                 ? "Simulated (no gas)"
-                : feeEstimate
-                  ? `~${feeEstimate} ETH`
-                  : feeEstimateUnavailable
-                    ? needsApproval
-                      ? "Approve + bet (2 steps)"
-                      : "Unavailable"
-                    : "Calculating..."}
+                : needsApproval
+                  ? "Approve + bet (2 steps)"
+                  : feeEstimate
+                    ? `~${feeEstimate} ETH`
+                    : manualInsufficient || Boolean(betAmountError)
+                      ? "—"
+                      : feeEstimateUnavailable
+                        ? "Unavailable"
+                        : "Calculating..."}
             </span>
           </div>
         )}

@@ -212,6 +212,24 @@ export const VaultCompactBar = React.memo(function VaultCompactBar({
           >
             Withdraw
           </button>
+          {(vaultProps.totalClaimable?.unsettledStandingEpochs ?? 0) > 0 && (
+            <button
+              type="button"
+              disabled={disabled || vaultProps.isBusy}
+              onClick={() =>
+                void vaultProps.onSettleStandingOrder(
+                  Math.min(250, vaultProps.totalClaimable?.unsettledStandingEpochs ?? 250),
+                )
+              }
+              title="Compound settled Batch rewards directly into Vault for Auto-Miner (keeps Vault slot warm)"
+              className={cn(
+                "rounded border border-cyan-400/45 bg-cyan-500/15 px-2 py-0.5 text-xs font-bold uppercase text-cyan-200 transition-colors duration-150 hover:bg-cyan-500/25 disabled:opacity-45 touch-manipulation select-none max-[899px]:min-h-11 max-[899px]:px-3",
+                uiTokens.focusRing,
+              )}
+            >
+              To Vault
+            </button>
+          )}
           {claimableBonus > 0n && (
             <button
               type="button"
@@ -374,6 +392,7 @@ export const BatchOrderPanel = React.memo(function BatchOrderPanel({
   const roundPresets = maxEpochs >= 1000 ? BATCH_ROUND_PRESETS_1000 : BATCH_ROUND_PRESETS_100;
   const [amountPerTileStr, setAmountPerTileStr] = React.useState("1");
   const [numEpochs, setNumEpochs] = React.useState(10);
+  const [numEpochsInput, setNumEpochsInput] = React.useState("10");
   const [startNextRound, setStartNextRound] = React.useState(false);
   const [placeStage, setPlaceStage] = React.useState<"signing" | "confirming" | null>(null);
   const [lastOrderConfirmed, setLastOrderConfirmed] = React.useState(false);
@@ -383,6 +402,16 @@ export const BatchOrderPanel = React.memo(function BatchOrderPanel({
   const isPlacingOrder = vaultProps?.activeAction === "place-order";
   const isSettlingOrder = vaultProps?.activeAction === "settle-order";
   const isCancellingOrder = vaultProps?.activeAction === "cancel-order";
+
+  const commitNumEpochs = React.useCallback(
+    (nextValue: number) => {
+      const clamped = Math.max(2, Math.min(maxEpochs, Math.trunc(nextValue)));
+      setNumEpochs(clamped);
+      setNumEpochsInput(String(clamped));
+      return clamped;
+    },
+    [maxEpochs],
+  );
 
   React.useEffect(() => {
     if (!isPlacingOrder) {
@@ -403,7 +432,11 @@ export const BatchOrderPanel = React.memo(function BatchOrderPanel({
   }, [alreadyBetInCurrentRound]);
 
   React.useEffect(() => {
-    setNumEpochs((prev) => Math.max(2, Math.min(maxEpochs, prev)));
+    setNumEpochs((prev) => {
+      const clamped = Math.max(2, Math.min(maxEpochs, prev));
+      setNumEpochsInput(String(clamped));
+      return clamped;
+    });
   }, [maxEpochs]);
 
   const amountError = validateBetAmount(amountPerTileStr, MIN_BET_PER_TILE_LINEA);
@@ -458,6 +491,8 @@ export const BatchOrderPanel = React.memo(function BatchOrderPanel({
     (vaultProps?.totalClaimable?.standingWin ?? 0n) +
     (vaultProps?.totalClaimable?.standingNearMiss ?? 0n);
   const unsettledCount = vaultProps?.totalClaimable?.unsettledStandingEpochs ?? 0;
+  // T-43: Contract reverts with UnsettledStandingOrder() if >250 prior rounds remain unsettled.
+  const needsSettleBeforeNewOrder = !hasOngoingOrder && unsettledCount > 250;
 
   const walletCta = deriveWalletCta({
     walletConnected,
@@ -477,6 +512,7 @@ export const BatchOrderPanel = React.memo(function BatchOrderPanel({
     !isAutoMining &&
     !vaultProps?.isBusy &&
     !hasOngoingOrder &&
+    !needsSettleBeforeNewOrder &&
     tileCount > 0 &&
     perTileWei > 0n &&
     numEpochs >= 2 &&
@@ -509,15 +545,17 @@ export const BatchOrderPanel = React.memo(function BatchOrderPanel({
                       ? "Low ETH for gas — top up ETH in Wallet Settings"
                       : hasOngoingOrder
                         ? "An active Batch order is already running"
-                        : tileCount === 0
-                          ? "Select at least 1 tile on the 5×5 grid (or tap Shuffle)"
-                          : amountError
-                            ? amountError
-                            : insufficientTotal
-                              ? `Insufficient LINEA — need ${fmtWei(totalPrepaidWei)} LINEA across Vault + Wallet`
-                              : !vaultProps
-                                ? "Batch contract controls are loading..."
-                                : null;
+                        : needsSettleBeforeNewOrder
+                          ? `Previous Batch order has ${unsettledCount} unsettled rounds (>250). Click 'Settle to Vault' first.`
+                          : tileCount === 0
+                            ? "Select at least 1 tile on the 5×5 grid (or tap Shuffle)"
+                            : amountError
+                              ? amountError
+                              : insufficientTotal
+                                ? `Insufficient LINEA — need ${fmtWei(totalPrepaidWei)} LINEA across Vault + Wallet`
+                                : !vaultProps
+                                  ? "Batch contract controls are loading..."
+                                  : null;
 
   const handleSettleClick = React.useCallback(
     async (explicitCap?: number) => {
@@ -553,16 +591,20 @@ export const BatchOrderPanel = React.memo(function BatchOrderPanel({
     }
     if (!canPlace || !vaultProps) return;
     setLastOrderConfirmed(false);
+    const parsedDraft = Number.parseInt(numEpochsInput, 10);
+    const committedEpochs = commitNumEpochs(Number.isFinite(parsedDraft) ? parsedDraft : numEpochs);
     const targetEp = startNextRound && currentEp > 0n ? currentEp + 1n : undefined;
-    const ok = await vaultProps.onPlaceStandingOrder(selectedTiles, perTileWei, numEpochs, targetEp);
+    const ok = await vaultProps.onPlaceStandingOrder(selectedTiles, perTileWei, committedEpochs, targetEp);
     if (ok) {
       setLastOrderConfirmed(true);
     }
   }, [
     canPlace,
+    commitNumEpochs,
     currentEp,
     demoMode,
     numEpochs,
+    numEpochsInput,
     onWalletSetup,
     perTileWei,
     selectedTiles,
@@ -704,6 +746,67 @@ export const BatchOrderPanel = React.memo(function BatchOrderPanel({
       ) : (
         <div className="flex flex-1 flex-col justify-between gap-2">
           <div>
+            {(unsettledCount > 0 || unsettledWin > 0n) && (
+              <div
+                data-testid="batch-unsettled-banner"
+                className={cn(
+                  "mb-2 flex flex-col gap-1.5 rounded-lg border px-2.5 py-2 text-xs",
+                  needsSettleBeforeNewOrder
+                    ? "border-amber-400/55 bg-amber-500/15"
+                    : "border-emerald-400/35 bg-emerald-500/10",
+                )}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className={cn("font-semibold", needsSettleBeforeNewOrder ? "text-amber-100" : "text-emerald-200")}>
+                    {needsSettleBeforeNewOrder
+                      ? `Settle required (${unsettledCount} unsettled rounds > 250)`
+                      : `Previous Batch (${unsettledCount} rnd): `}
+                    {!needsSettleBeforeNewOrder && (
+                      <strong className="lore-nums">{fmtWei(unsettledWin)} LINEA</strong>
+                    )}
+                  </span>
+                  <button
+                    type="button"
+                    data-testid="batch-settle-before-new"
+                    aria-busy={isSettlingOrder || undefined}
+                    disabled={vaultProps?.isBusy}
+                    onClick={() => void handleSettleClick()}
+                    className={cn(
+                      "shrink-0 rounded border px-2 py-0.5 text-xs font-bold uppercase transition-colors duration-150 disabled:opacity-45 touch-manipulation select-none max-[899px]:min-h-11 max-[899px]:px-3",
+                      uiTokens.focusRing,
+                      needsSettleBeforeNewOrder
+                        ? "border-amber-300/60 bg-amber-500/25 text-amber-50 hover:bg-amber-500/35"
+                        : "border-emerald-400/50 bg-emerald-500/20 text-emerald-100 hover:bg-emerald-500/30",
+                    )}
+                  >
+                    {isSettlingOrder ? "Settling..." : "Settle to Vault"}
+                  </button>
+                </div>
+                {settleProgressNote && (
+                  <p role="status" aria-live="polite" className="text-[11px] font-medium text-amber-100/90">
+                    {settleProgressNote}
+                  </p>
+                )}
+                {showSmallerChunkFallback && !vaultProps?.isBusy && (
+                  <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                    <span className="text-[11px] text-amber-200">Fee cap hit? Try smaller chunk:</span>
+                    {[100, 50].map((cap) => (
+                      <button
+                        key={cap}
+                        type="button"
+                        onClick={() => void handleSettleClick(cap)}
+                        className={cn(
+                          "rounded border border-amber-300/45 bg-amber-500/15 px-2 py-0.5 text-[11px] font-bold text-amber-100 hover:bg-amber-500/25 max-[899px]:min-h-11 max-[899px]:px-2.5",
+                          uiTokens.focusRing,
+                        )}
+                      >
+                        Settle {cap}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
             <div className="mb-1 flex items-center justify-between gap-2 px-0.5 text-xs font-semibold text-[#cbbda9]">
               <span className="flex items-center gap-1.5">
                 <span>Tiles ({tileCount}/{GRID_SIZE})</span>
@@ -769,7 +872,7 @@ export const BatchOrderPanel = React.memo(function BatchOrderPanel({
               ))}
             </div>
 
-            <div className="grid grid-cols-2 items-end gap-2">
+            <div className="grid grid-cols-2 items-start gap-2">
               <div className="min-w-0">
                 <label htmlFor="batch-bet-per-tile" className="mb-0.5 block whitespace-nowrap px-0.5 text-xs font-semibold text-[#cbbda9]">
                   Per Tile (LINEA)
@@ -796,13 +899,23 @@ export const BatchOrderPanel = React.memo(function BatchOrderPanel({
                 </label>
                 <UiInput
                   id="batch-num-epochs"
-                  type="number"
-                  min={2}
-                  max={maxEpochs}
-                  value={numEpochs}
+                  type="text"
+                  inputMode="numeric"
+                  value={numEpochsInput}
                   onChange={(e) => {
-                    const v = Number.parseInt(e.target.value, 10);
-                    if (Number.isFinite(v)) setNumEpochs(Math.max(2, Math.min(maxEpochs, v)));
+                    // T-43: Allow typing multi-digit values (`10`, `100`, `1000`) freely; clamp >=2 on blur.
+                    const digits = e.target.value.replace(/\D/g, "").slice(0, 4);
+                    setNumEpochsInput(digits);
+                    const v = Number.parseInt(digits, 10);
+                    if (Number.isFinite(v) && v >= 2) {
+                      const clamped = Math.min(maxEpochs, v);
+                      setNumEpochs(clamped);
+                      if (v > maxEpochs) setNumEpochsInput(String(clamped));
+                    }
+                  }}
+                  onBlur={() => {
+                    const v = Number.parseInt(numEpochsInput, 10);
+                    commitNumEpochs(Number.isFinite(v) ? v : 2);
                   }}
                   className="console-input lore-nums h-8.5 max-[899px]:h-11 w-full rounded-lg border-[#454a54]/50 px-2.5 text-sm font-bold text-[#f3ece1]"
                 />
@@ -828,7 +941,7 @@ export const BatchOrderPanel = React.memo(function BatchOrderPanel({
                 value={numEpochs}
                 onChange={(e) => {
                   const v = Number.parseInt(e.target.value, 10);
-                  if (Number.isFinite(v)) setNumEpochs(Math.max(2, Math.min(maxEpochs, v)));
+                  if (Number.isFinite(v)) commitNumEpochs(v);
                 }}
                 className="lore-slider relative z-10 w-full"
               />
@@ -839,7 +952,7 @@ export const BatchOrderPanel = React.memo(function BatchOrderPanel({
                 <button
                   key={rnd}
                   type="button"
-                  onClick={() => setNumEpochs(rnd)}
+                  onClick={() => commitNumEpochs(rnd)}
                   className={cn(
                     "lore-nums flex-1 rounded-md border py-1 max-[899px]:min-h-11 text-xs font-bold transition-colors duration-150 touch-manipulation select-none",
                     uiTokens.focusRing,

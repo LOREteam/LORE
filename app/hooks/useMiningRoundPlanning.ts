@@ -56,26 +56,67 @@ export async function planAutoMineRound({
   let epochNeedsResolve = lastPlacedEpoch !== null && liveEpoch <= lastPlacedEpoch;
   if (!epochNeedsResolve && lastPlacedEpoch === null && typeof client.getBlockNumber === "function") {
     try {
-      const [endBlockRaw, epochData, headBlock] = await Promise.all([
-        withMiningRpcTimeout(client.readContract({
-          address: CONTRACT_ADDRESS,
-          abi: GAME_ABI,
-          functionName: "epochEndBlock",
-        }), "plan.epochEndBlock", 8_000) as Promise<bigint | number>,
-        withMiningRpcTimeout(client.readContract({
-          address: CONTRACT_ADDRESS,
-          abi: GAME_ABI,
-          functionName: "epochs",
-          args: [liveEpoch],
-        }), "plan.epochState", 8_000) as Promise<readonly unknown[]>,
-        withMiningRpcTimeout(client.getBlockNumber(), "plan.blockNumber", 8_000),
-      ]);
-      const epochEndBlock = BigInt(endBlockRaw);
-      const resolved = Array.isArray(epochData) && epochData.length >= 8
-        ? Boolean(epochData[7])
-        : Boolean(epochData?.[3]);
-      if (headBlock >= epochEndBlock && !resolved) {
-        epochNeedsResolve = true;
+      let endBlockRaw: bigint | number | undefined;
+      let epochData: readonly unknown[] | undefined;
+      let soloPaused = false;
+      let headBlock: bigint;
+      if (typeof client.multicall === "function") {
+        const [mcResults, blockNum] = await Promise.all([
+          withMiningRpcTimeout(
+            client.multicall({
+              allowFailure: true,
+              contracts: [
+                { address: CONTRACT_ADDRESS, abi: GAME_ABI, functionName: "epochEndBlock" },
+                { address: CONTRACT_ADDRESS, abi: GAME_ABI, functionName: "epochs", args: [liveEpoch] },
+                { address: CONTRACT_ADDRESS, abi: GAME_ABI, functionName: "isSoloStandingPaused" },
+              ],
+            }),
+            "plan.epochStateMulticall",
+            8_000,
+          ),
+          withMiningRpcTimeout(client.getBlockNumber(), "plan.blockNumber", 8_000),
+        ]);
+        endBlockRaw = mcResults[0]?.status === "success" ? (mcResults[0].result as bigint | number) : undefined;
+        epochData = mcResults[1]?.status === "success" ? (mcResults[1].result as readonly unknown[]) : undefined;
+        soloPaused = mcResults[2]?.status === "success" ? Boolean(mcResults[2].result) : false;
+        headBlock = blockNum;
+      } else {
+        const [endBlockRes, epochDataRes, soloRes, blockNum] = await Promise.all([
+          withMiningRpcTimeout(client.readContract({
+            address: CONTRACT_ADDRESS,
+            abi: GAME_ABI,
+            functionName: "epochEndBlock",
+          }), "plan.epochEndBlock", 8_000) as Promise<bigint | number>,
+          withMiningRpcTimeout(client.readContract({
+            address: CONTRACT_ADDRESS,
+            abi: GAME_ABI,
+            functionName: "epochs",
+            args: [liveEpoch],
+          }), "plan.epochState", 8_000) as Promise<readonly unknown[]>,
+          withMiningRpcTimeout(client.readContract({
+            address: CONTRACT_ADDRESS,
+            abi: GAME_ABI,
+            functionName: "isSoloStandingPaused",
+          }), "plan.isSoloStandingPaused", 8_000)
+            .then((v) => Boolean(v))
+            .catch(() => false),
+          withMiningRpcTimeout(client.getBlockNumber(), "plan.blockNumber", 8_000),
+        ]);
+        endBlockRaw = endBlockRes;
+        epochData = epochDataRes;
+        soloPaused = soloRes;
+        headBlock = blockNum;
+      }
+      if (endBlockRaw !== undefined) {
+        const epochEndBlock = BigInt(endBlockRaw);
+        const resolved = Array.isArray(epochData) && epochData.length >= 8
+          ? Boolean(epochData[7])
+          : Boolean(epochData?.[3]);
+        // T-33: Solo-standing paused epochs accept bets directly in liveEpoch (resetting window),
+        // whereas targeting liveEpoch + 1 would revert with SoloStandingEpochCannotResolve().
+        if (headBlock >= epochEndBlock && !resolved && !soloPaused) {
+          epochNeedsResolve = true;
+        }
       }
     } catch {
       // Keep liveEpoch fallback if optional block-expiry check fails.
@@ -117,12 +158,44 @@ export async function planAutoMineRound({
     args: [actorAddress],
   }), "plan.balanceOf")) as bigint;
 
-  if (tokenBalance < roundCostActual) {
+  let effectiveBalance = tokenBalance > 0n ? tokenBalance : 0n;
+  // T-34: Account for Vault balance + auto-settled active-bet & standing-order rewards
+  // so Auto-Miner keeps compounding winnings without false insufficient-balance stops.
+  if (effectiveBalance < roundCostActual) {
+    try {
+      const claimableRaw = await withMiningRpcTimeout(client.readContract({
+        address: CONTRACT_ADDRESS,
+        abi: GAME_ABI,
+        functionName: "getTotalClaimable",
+        args: [actorAddress],
+      }), "plan.getTotalClaimable", 8_000);
+      if (
+        Array.isArray(claimableRaw) &&
+        claimableRaw.length >= 5 &&
+        typeof claimableRaw[0] === "bigint" &&
+        typeof claimableRaw[1] === "bigint" &&
+        typeof claimableRaw[2] === "bigint" &&
+        typeof claimableRaw[3] === "bigint" &&
+        typeof claimableRaw[4] === "bigint"
+      ) {
+        effectiveBalance +=
+          (claimableRaw[0] > 0n ? claimableRaw[0] : 0n) +
+          (claimableRaw[1] > 0n ? claimableRaw[1] : 0n) +
+          (claimableRaw[2] > 0n ? claimableRaw[2] : 0n) +
+          (claimableRaw[3] > 0n ? claimableRaw[3] : 0n) +
+          (claimableRaw[4] > 0n ? claimableRaw[4] : 0n);
+      }
+    } catch {
+      // Fallback safely to tokenBalance when getTotalClaimable is unavailable.
+    }
+  }
+
+  if (effectiveBalance < roundCostActual) {
     return {
       kind: "stop-insufficient-balance",
       liveEpoch,
       neededAmount: formatLineaAmountFixed(roundCostActual < 0n ? 0n : roundCostActual, 1),
-      currentAmount: formatLineaAmountFixed(tokenBalance < 0n ? 0n : tokenBalance, 1),
+      currentAmount: formatLineaAmountFixed(effectiveBalance < 0n ? 0n : effectiveBalance, 1),
     };
   }
 

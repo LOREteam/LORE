@@ -392,7 +392,23 @@ export function runIndexerStorageTransaction<T>(
     }
     if (getDeferStandingOrderSyncDepth() === 0 && getDeferredStandingOrderSyncNeeded()) {
       setDeferredStandingOrderSyncNeeded(false);
-      syncStandingOrderBetsInTransaction({ deferModelSync: true });
+      adjustDeferLeaderboardRebuildDepth(1);
+      adjustDeferRevisionBumpDepth(1);
+      let syncSucceeded = false;
+      try {
+        syncStandingOrderBetsInTransaction();
+        syncSucceeded = true;
+      } finally {
+        adjustDeferLeaderboardRebuildDepth(-1);
+        adjustDeferRevisionBumpDepth(-1);
+        if (!syncSucceeded && getDeferLeaderboardRebuildDepth() === 0) {
+          setDeferredLeaderboardRebuildNeeded(false);
+        }
+        if (!syncSucceeded && getDeferRevisionBumpDepth() === 0) {
+          setDeferredPublicRevisionBumpNeeded(false);
+          setDeferredSeasonXpRevisionBumpNeeded(false);
+        }
+      }
     }
     if (getDeferLeaderboardRebuildDepth() === 0 && getDeferredLeaderboardRebuildNeeded()) {
       setDeferredLeaderboardRebuildNeeded(false);
@@ -473,7 +489,23 @@ export function commitIndexerChunk(commit: IndexerChunkCommit, action: () => voi
     }
     if (getDeferStandingOrderSyncDepth() === 0 && getDeferredStandingOrderSyncNeeded()) {
       setDeferredStandingOrderSyncNeeded(false);
-      syncStandingOrderBetsInTransaction({ deferModelSync: true });
+      adjustDeferLeaderboardRebuildDepth(1);
+      adjustDeferRevisionBumpDepth(1);
+      let syncSucceeded = false;
+      try {
+        syncStandingOrderBetsInTransaction();
+        syncSucceeded = true;
+      } finally {
+        adjustDeferLeaderboardRebuildDepth(-1);
+        adjustDeferRevisionBumpDepth(-1);
+        if (!syncSucceeded && getDeferLeaderboardRebuildDepth() === 0) {
+          setDeferredLeaderboardRebuildNeeded(false);
+        }
+        if (!syncSucceeded && getDeferRevisionBumpDepth() === 0) {
+          setDeferredPublicRevisionBumpNeeded(false);
+          setDeferredSeasonXpRevisionBumpNeeded(false);
+        }
+      }
     }
     if (getDeferLeaderboardRebuildDepth() === 0 && getDeferredLeaderboardRebuildNeeded()) {
       setDeferredLeaderboardRebuildNeeded(false);

@@ -14,7 +14,7 @@ import { usePageEpochPresentation } from "./usePageEpochPresentation";
 import { usePageMiningOptions } from "./usePageMiningOptions";
 import { usePageRuntimeEffects } from "./usePageRuntimeEffects";
 import { useRewardScanner } from "./useRewardScanner";
-import { useVaultAndStandingOrder } from "./useVaultAndStandingOrder";
+import { useVaultAndStandingOrder, type VaultActionKind } from "./useVaultAndStandingOrder";
 
 type NotifyFn = (message: string, tone?: "info" | "success" | "warning" | "danger") => void;
 type PlaySoundFn = (name: SoundName) => void;
@@ -62,6 +62,7 @@ interface UseLineaOreHubRuntimeOptions {
   readOnlyReason?: string | null;
   wrongNetwork?: boolean;
   getExternalWalletProvider?: () => Promise<ExternalWalletEip1193Provider | null>;
+  getEmbeddedWalletProvider?: () => Promise<ExternalWalletEip1193Provider | null>;
 }
 
 export function useLineaOreHubRuntime({
@@ -103,6 +104,7 @@ export function useLineaOreHubRuntime({
   readOnlyReason = null,
   wrongNetwork = false,
   getExternalWalletProvider,
+  getEmbeddedWalletProvider,
 }: UseLineaOreHubRuntimeOptions) {
   const miningEmbeddedWalletAddress = embeddedWalletReady ? embeddedWalletAddress : null;
   const miningSendTransactionSilent = embeddedWalletReady ? sendTransactionSilent : undefined;
@@ -175,6 +177,7 @@ export function useLineaOreHubRuntime({
 
   const { handleManualMine, handleDirectMine } = mining;
   const { scanRewards } = rewardScanner;
+  const isSoloStandingPausedRef = useRef(false);
   const latestRoundRef = useRef({ timeLeft, blocksLeft, actualCurrentEpoch });
   latestRoundRef.current = { timeLeft, blocksLeft, actualCurrentEpoch };
 
@@ -189,10 +192,11 @@ export function useLineaOreHubRuntime({
         currentBlocksLeft !== null && currentBlocksLeft !== undefined
           ? currentBlocksLeft <= 0
           : currentLeft === 0;
-      return handleManualMine(
-        amount,
-        roundEnded && currentEpoch != null ? currentEpoch + 1n : currentEpoch,
-      );
+      const targetEpoch =
+        roundEnded && currentEpoch != null && !isSoloStandingPausedRef.current
+          ? currentEpoch + 1n
+          : currentEpoch;
+      return handleManualMine(amount, targetEpoch);
     },
     [handleManualMine],
   );
@@ -208,11 +212,11 @@ export function useLineaOreHubRuntime({
         currentBlocksLeft !== null && currentBlocksLeft !== undefined
           ? currentBlocksLeft <= 0
           : currentLeft === 0;
-      return handleDirectMine(
-        tiles,
-        amount,
-        roundEnded && currentEpoch != null ? currentEpoch + 1n : currentEpoch,
-      );
+      const targetEpoch =
+        roundEnded && currentEpoch != null && !isSoloStandingPausedRef.current
+          ? currentEpoch + 1n
+          : currentEpoch;
+      return handleDirectMine(tiles, amount, targetEpoch);
     },
     [handleDirectMine],
   );
@@ -243,6 +247,37 @@ export function useLineaOreHubRuntime({
     setTiles,
   ]);
 
+  // T-41: Split Vault state mutations from bet/reinvest success so withdrawing,
+  // depositing, claiming, or settling Vault funds never wipes selected tiles or plays a bet sound.
+  const handleVaultStateMutated = useCallback(
+    (action: VaultActionKind) => {
+      refetchAllowance();
+      void refetchTokenBalance?.();
+      if (action === "place-order" || action === "cancel-order") {
+        refetchEpoch();
+        refetchGridEpochData();
+        refetchTileData();
+        refetchUserBets();
+      }
+      if (action === "place-order") {
+        setTiles([]);
+        playSound("bet");
+      }
+      void scanRewards();
+    },
+    [
+      playSound,
+      refetchAllowance,
+      refetchEpoch,
+      refetchGridEpochData,
+      refetchTileData,
+      refetchTokenBalance,
+      refetchUserBets,
+      scanRewards,
+      setTiles,
+    ],
+  );
+
   const isRoundEnded =
     blocksLeft !== null && blocksLeft !== undefined ? blocksLeft <= 0 : timeLeft === 0;
 
@@ -253,12 +288,14 @@ export function useLineaOreHubRuntime({
     isPageVisible,
     roundEnded: isRoundEnded,
     getExternalWalletProvider,
+    getEmbeddedWalletProvider,
     sendTransactionSilent: miningSendTransactionSilent,
     writeContractAsync,
     ensureAllowance: mining.ensureAllowance,
     notify,
-    onStateMutated: handleReinvestSuccess,
+    onStateMutated: handleVaultStateMutated,
   });
+  isSoloStandingPausedRef.current = vaultState.isSoloStandingPaused;
   refreshVaultStateRef.current = vaultState.refreshVaultState;
 
   const vaultProps = useMemo(

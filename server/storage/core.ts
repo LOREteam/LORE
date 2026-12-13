@@ -1,4 +1,5 @@
 import { parseUnits } from "viem";
+import { MINING_HOUR_EPOCHS_META_KEY } from "../../app/lib/miningHour";
 import { sanitizeSentryPayload } from "../../app/lib/sentrySanitize";
 import { getConfiguredContractAddress, getConfiguredLineaNetwork } from "../../config/publicConfig";
 import { db, prepareCached } from "../db";
@@ -29,6 +30,7 @@ export const SCOPED_STANDING_ORDERS_TABLE = "scoped_standing_orders";
 export const ACTIVE_CONTRACT_SCOPE_META_KEY = "__storage_active_contract_scope";
 export const PUBLIC_READ_MODEL_REVISION_META_KEY = "publicReadModelRevision";
 export const SEASON_XP_READ_MODEL_REVISION_META_KEY = "seasonXpReadModelRevision";
+export const CHAT_PROFILE_REVISION_META_KEY = "chatProfileRevision";
 export const PRUNED_THROUGH_EPOCH_META_KEY = "prunedThroughEpoch";
 export const GLOBAL_STATS_ARCHIVE_BASELINE_META_KEY = "globalStatsArchiveBaseline:v1";
 export const GLOBAL_STATS_MODEL_VERSION = 3;
@@ -468,6 +470,18 @@ export function bumpSeasonXpDataRevision() {
   return commitSeasonXpDataRevisionBumpNow();
 }
 
+export function getChatProfileRevision(): string {
+  const revision = getMetaBigInt(CHAT_PROFILE_REVISION_META_KEY);
+  return revision !== null && revision >= 0n ? revision.toString() : "0";
+}
+
+export function bumpChatProfileRevision(): string {
+  const current = getMetaBigInt(CHAT_PROFILE_REVISION_META_KEY);
+  const next = current !== null && current >= 0n ? current + 1n : 1n;
+  setMetaValue(CHAT_PROFILE_REVISION_META_KEY, next.toString());
+  return next.toString();
+}
+
 export function readRawPublicReadModelRevision(): string {
   const revision = getMetaBigInt(PUBLIC_READ_MODEL_REVISION_META_KEY);
   return revision !== null && revision >= 0n ? revision.toString() : "0";
@@ -526,7 +540,7 @@ export function setMetaJson(key: string, value: unknown) {
   const serialized = JSON.stringify(value);
   if (getMetaValue(key) === serialized) return;
   setMetaValue(key, serialized);
-  if (key === "mining-hour:epochs") {
+  if (key === MINING_HOUR_EPOCHS_META_KEY) {
     bumpSeasonXpDataRevision();
   }
 }

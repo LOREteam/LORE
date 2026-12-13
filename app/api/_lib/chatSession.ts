@@ -9,6 +9,7 @@ const SIGNING_CONTEXT = "lore-chat-session-v2\0";
 const SESSION_COOKIE_MAX_LENGTH = 1024;
 const SESSION_COOKIE_PART_RE = /^[A-Za-z0-9_-]+$/;
 const SESSION_MAX_FUTURE_SKEW_MS = 60_000;
+const MIN_SESSION_SECRET_LENGTH = 32;
 export const CHAT_AUTH_SESSION_ABSOLUTE_TTL_MS = 7 * 24 * 60 * 60 * 1_000;
 let missingSecretWarningShown = false;
 let developmentSessionSecret: string | null = null;
@@ -17,7 +18,14 @@ function getSessionSecret() {
   const configured =
     process.env.CHAT_AUTH_SECRET?.trim() ||
     process.env.NEXTAUTH_SECRET?.trim();
-  if (configured) return configured;
+  if (configured) {
+    if (process.env.NODE_ENV === "production" && configured.length < MIN_SESSION_SECRET_LENGTH) {
+      throw new Error(
+        `CHAT_AUTH_SECRET or NEXTAUTH_SECRET must be at least ${MIN_SESSION_SECRET_LENGTH} characters in production.`,
+      );
+    }
+    return configured;
+  }
 
   if (process.env.NODE_ENV === "production") {
     throw new Error("CHAT_AUTH_SECRET or NEXTAUTH_SECRET must be configured in production.");

@@ -413,14 +413,22 @@ export const HubContent = React.memo(function HubContent({
       !walletAddress ||
       !walletConnected ||
       !liveStateReady ||
-      selectedTilesForEstimate.length === 0 ||
+      selectedTilesForEstimate.length === 0
+    ) {
+      setFeeEstimate(null);
+      setFeeEstimateUnavailable(false);
+      return;
+    }
+    // T-42: Mark fee estimate unavailable (not perpetually "Calculating...") when estimation is
+    // skipped for 2-step approval, insufficient balance, already-bet round, or invalid amount.
+    if (
       needsFirstApproval ||
       manualBetForm.manualInsufficient ||
       alreadyBetInCurrentRound ||
       Boolean(manualBetForm.betAmountError)
     ) {
       setFeeEstimate(null);
-      setFeeEstimateUnavailable(false);
+      setFeeEstimateUnavailable(true);
       return;
     }
 
