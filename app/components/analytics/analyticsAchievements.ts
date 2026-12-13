@@ -88,6 +88,45 @@ export function fmtK(n: number): string {
   return n.toFixed(0);
 }
 
+export function fmtKFloor(n: number): string {
+  if (!Number.isFinite(n) || n <= 0) return "0";
+  if (n >= 1_000_000) {
+    const m = Math.floor((n / 1_000_000) * 10) / 10;
+    return m % 1 === 0 ? `${m}M` : `${m.toFixed(1)}M`;
+  }
+  if (n >= 1000) {
+    const k = Math.floor((n / 1000) * 10) / 10;
+    return k % 1 === 0 ? `${k}k` : `${k.toFixed(1)}k`;
+  }
+  return Math.floor(n).toFixed(0);
+}
+
+function fmtTargetComparison(current: number, target: number, unlocked: boolean): string {
+  if (target <= 0) return "0/1";
+  if (unlocked) {
+    const label = target < 1 ? target.toFixed(2) : fmtK(target);
+    return `${label}/${label}`;
+  }
+  const clamped = Math.max(0, Math.min(current, target));
+  if (target < 1) {
+    const curFixed = Math.min(clamped, Math.max(0, target - 0.01)).toFixed(2);
+    return `${curFixed}/${target.toFixed(2)}`;
+  }
+  const targetStr = fmtK(target);
+  let curStr = fmtKFloor(clamped);
+  if (curStr === targetStr && !unlocked) {
+    curStr = fmtKFloor(Math.max(0, target - 1));
+  }
+  return `${curStr}/${targetStr}`;
+}
+
+function fmtMultiplierProgress(ratio: number, target: number): string {
+  if (!Number.isFinite(ratio) || ratio <= 0) return `0.0/${target}`;
+  if (ratio >= target) return `${target}.0/${target}`;
+  const floored = Math.min(target - 0.1, Math.floor(ratio * 10) / 10);
+  return `${floored.toFixed(1)}/${target}`;
+}
+
 export const achievementDefs: AchievementDef[] = [
   { id: "first_pickaxe", title: "First Pickaxe", description: "Play your first round", icon: "PK", iconSrc: ACHIEVEMENT_ICON_PATHS.pickaxe, progress: (s) => `${Math.min(s.uniqueEpochsCount, 1)}/1`, unlocked: (s) => s.uniqueEpochsCount >= 1 },
   { id: "first_blood", title: "First Blood", description: "Win your first recorded bet", icon: "CH", iconSrc: ACHIEVEMENT_ICON_PATHS.crosshair, progress: (s) => (s.firstBetWon ? "1/1" : "0/1"), unlocked: (s) => s.firstBetWon },
@@ -96,40 +135,40 @@ export const achievementDefs: AchievementDef[] = [
   { id: "multi_tile_10", title: "Grid Explorer", description: "Place 10 multi-tile bets", icon: "LT", iconSrc: ACHIEVEMENT_ICON_PATHS.lattice, progress: (s) => `${Math.min(s.multiTileBets, 10)}/10`, unlocked: (s) => s.multiTileBets >= 10 },
   { id: "wins_5", title: "Lucky Strike", description: "Win 5 rounds", icon: "CG", iconSrc: ACHIEVEMENT_ICON_PATHS.cloverGem, progress: (s) => `${Math.min(s.winsCount, 5)}/5`, unlocked: (s) => s.winsCount >= 5 },
   { id: "epochs_25", title: "Regular Miner", description: "Participate in 25 epochs", icon: "PK", iconSrc: ACHIEVEMENT_ICON_PATHS.pickaxe, progress: (s) => `${Math.min(s.uniqueEpochsCount, 25)}/25`, unlocked: (s) => s.uniqueEpochsCount >= 25 },
-  { id: "single_100", title: "Spark", description: "Place 100 LINEA on a single tile in one bet", icon: "SP", iconSrc: ACHIEVEMENT_ICON_PATHS.spark, progress: (s) => `${fmtK(Math.min(s.maxSingleBet, 100))}/${fmtK(100)}`, unlocked: (s) => s.maxSingleBet >= 100 },
-  { id: "single_1k", title: "Arc Flash", description: "Place 1k LINEA on a single tile in one bet", icon: "LN", iconSrc: ACHIEVEMENT_ICON_PATHS.lightning, progress: (s) => `${fmtK(Math.min(s.maxSingleBet, 1000))}/${fmtK(1000)}`, unlocked: (s) => s.maxSingleBet >= 1000 },
-  { id: "single_10k", title: "High Roller", description: "Place 10k LINEA on a single tile in one bet", icon: "LV", iconSrc: ACHIEVEMENT_ICON_PATHS.leviathan, progress: (s) => `${fmtK(Math.min(s.maxSingleBet, 10000))}/${fmtK(10000)}`, unlocked: (s) => s.maxSingleBet >= 10000 },
-  { id: "single_50k", title: "Whale Strike", description: "Place 50k LINEA on a single tile in one bet", icon: "LV", iconSrc: ACHIEVEMENT_ICON_PATHS.leviathan, progress: (s) => `${fmtK(Math.min(s.maxSingleBet, 50000))}/${fmtK(50000)}`, unlocked: (s) => s.maxSingleBet >= 50000 },
-  { id: "single_300k", title: "Leviathan", description: "Place 300k LINEA on a single tile in one bet", icon: "LV", iconSrc: ACHIEVEMENT_ICON_PATHS.leviathan, progress: (s) => `${fmtK(Math.min(s.maxSingleBet, 300000))}/${fmtK(300000)}`, unlocked: (s) => s.maxSingleBet >= 300000 },
-  { id: "round_300k", title: "Epoch Breaker", description: "Wager 300k LINEA in a single epoch", icon: "LN", iconSrc: ACHIEVEMENT_ICON_PATHS.lightning, progress: (s) => `${fmtK(Math.min(s.maxEpochSpend, 300000))}/${fmtK(300000)}`, unlocked: (s) => s.maxEpochSpend >= 300000 },
-  { id: "bankroll_1k", title: "Capital I", description: "Wager 1k LINEA total", icon: "VC", iconSrc: ACHIEVEMENT_ICON_PATHS.vaultCoins, progress: (s) => `${fmtK(Math.min(s.totalDeposited, 1000))}/${fmtK(1000)}`, unlocked: (s) => s.totalDeposited >= 1000 },
-  { id: "bankroll_10k", title: "Capital II", description: "Wager 10k LINEA total", icon: "VC", iconSrc: ACHIEVEMENT_ICON_PATHS.vaultCoins, progress: (s) => `${fmtK(Math.min(s.totalDeposited, 10000))}/${fmtK(10000)}`, unlocked: (s) => s.totalDeposited >= 10000 },
-  { id: "bankroll_100k", title: "Capital III", description: "Wager 100k LINEA total", icon: "VC", iconSrc: ACHIEVEMENT_ICON_PATHS.vaultCoins, progress: (s) => `${fmtK(Math.min(s.totalDeposited, 100000))}/${fmtK(100000)}`, unlocked: (s) => s.totalDeposited >= 100000 },
-  { id: "bankroll_1m", title: "Capital IV", description: "Wager 1M LINEA total", icon: "DC", iconSrc: ACHIEVEMENT_ICON_PATHS.diamondCore, progress: (s) => `${fmtK(Math.min(s.totalDeposited, 1000000))}/${fmtK(1000000)}`, unlocked: (s) => s.totalDeposited >= 1000000 },
+  { id: "single_100", title: "Spark", description: "Place 100 LINEA on a single tile in one bet", icon: "SP", iconSrc: ACHIEVEMENT_ICON_PATHS.spark, progress: (s) => `${fmtKFloor(Math.min(s.maxSingleBet, 100))}/${fmtK(100)}`, unlocked: (s) => s.maxSingleBet >= 100 },
+  { id: "single_1k", title: "Arc Flash", description: "Place 1k LINEA on a single tile in one bet", icon: "LN", iconSrc: ACHIEVEMENT_ICON_PATHS.lightning, progress: (s) => `${fmtKFloor(Math.min(s.maxSingleBet, 1000))}/${fmtK(1000)}`, unlocked: (s) => s.maxSingleBet >= 1000 },
+  { id: "single_10k", title: "High Roller", description: "Place 10k LINEA on a single tile in one bet", icon: "LV", iconSrc: ACHIEVEMENT_ICON_PATHS.leviathan, progress: (s) => `${fmtKFloor(Math.min(s.maxSingleBet, 10000))}/${fmtK(10000)}`, unlocked: (s) => s.maxSingleBet >= 10000 },
+  { id: "single_50k", title: "Whale Strike", description: "Place 50k LINEA on a single tile in one bet", icon: "LV", iconSrc: ACHIEVEMENT_ICON_PATHS.leviathan, progress: (s) => `${fmtKFloor(Math.min(s.maxSingleBet, 50000))}/${fmtK(50000)}`, unlocked: (s) => s.maxSingleBet >= 50000 },
+  { id: "single_300k", title: "Leviathan", description: "Place 300k LINEA on a single tile in one bet", icon: "LV", iconSrc: ACHIEVEMENT_ICON_PATHS.leviathan, progress: (s) => `${fmtKFloor(Math.min(s.maxSingleBet, 300000))}/${fmtK(300000)}`, unlocked: (s) => s.maxSingleBet >= 300000 },
+  { id: "round_300k", title: "Epoch Breaker", description: "Wager 300k LINEA in a single epoch", icon: "LN", iconSrc: ACHIEVEMENT_ICON_PATHS.lightning, progress: (s) => `${fmtKFloor(Math.min(s.maxEpochSpend, 300000))}/${fmtK(300000)}`, unlocked: (s) => s.maxEpochSpend >= 300000 },
+  { id: "bankroll_1k", title: "Capital I", description: "Wager 1k LINEA total", icon: "VC", iconSrc: ACHIEVEMENT_ICON_PATHS.vaultCoins, progress: (s) => `${fmtKFloor(Math.min(s.totalDeposited, 1000))}/${fmtK(1000)}`, unlocked: (s) => s.totalDeposited >= 1000 },
+  { id: "bankroll_10k", title: "Capital II", description: "Wager 10k LINEA total", icon: "VC", iconSrc: ACHIEVEMENT_ICON_PATHS.vaultCoins, progress: (s) => `${fmtKFloor(Math.min(s.totalDeposited, 10000))}/${fmtK(10000)}`, unlocked: (s) => s.totalDeposited >= 10000 },
+  { id: "bankroll_100k", title: "Capital III", description: "Wager 100k LINEA total", icon: "VC", iconSrc: ACHIEVEMENT_ICON_PATHS.vaultCoins, progress: (s) => `${fmtKFloor(Math.min(s.totalDeposited, 100000))}/${fmtK(100000)}`, unlocked: (s) => s.totalDeposited >= 100000 },
+  { id: "bankroll_1m", title: "Capital IV", description: "Wager 1M LINEA total", icon: "DC", iconSrc: ACHIEVEMENT_ICON_PATHS.diamondCore, progress: (s) => `${fmtKFloor(Math.min(s.totalDeposited, 1000000))}/${fmtK(1000000)}`, unlocked: (s) => s.totalDeposited >= 1000000 },
   { id: "wins_25", title: "Vein Finder", description: "Win 25 rounds", icon: "CG", iconSrc: ACHIEVEMENT_ICON_PATHS.cloverGem, progress: (s) => `${Math.min(s.winsCount, 25)}/25`, unlocked: (s) => s.winsCount >= 25 },
   { id: "wins_100", title: "Century Crown", description: "Win 100 rounds", icon: "CR", iconSrc: ACHIEVEMENT_ICON_PATHS.crown, progress: (s) => `${Math.min(s.winsCount, 100)}/100`, unlocked: (s) => s.winsCount >= 100 },
   { id: "wins_250", title: "Quarter Crown", description: "Win 250 rounds", icon: "CR", iconSrc: ACHIEVEMENT_ICON_PATHS.crown, progress: (s) => `${Math.min(s.winsCount, 250)}/250`, unlocked: (s) => s.winsCount >= 250 },
   { id: "wins_500", title: "Storm Banner", description: "Win 500 rounds", icon: "CR", iconSrc: ACHIEVEMENT_ICON_PATHS.crown, progress: (s) => `${Math.min(s.winsCount, 500)}/500`, unlocked: (s) => s.winsCount >= 500 },
-  { id: "wins_1000", title: "Thousand Crown", description: "Win 1k rounds", icon: "CR", iconSrc: ACHIEVEMENT_ICON_PATHS.crown, progress: (s) => `${fmtK(Math.min(s.winsCount, 1000))}/${fmtK(1000)}`, unlocked: (s) => s.winsCount >= 1000 },
-  { id: "wins_1500", title: "Victory Lord", description: "Win 1.5k rounds", icon: "CR", iconSrc: ACHIEVEMENT_ICON_PATHS.crown, progress: (s) => `${fmtK(Math.min(s.winsCount, 1500))}/${fmtK(1500)}`, unlocked: (s) => s.winsCount >= 1500 },
-  { id: "jackpot_5k", title: "Lucky Vein", description: "Win 5k LINEA from one epoch", icon: "CG", iconSrc: ACHIEVEMENT_ICON_PATHS.cloverGem, progress: (s) => `${fmtK(Math.min(s.maxReward, 5000))}/${fmtK(5000)}`, unlocked: (s) => s.maxReward >= 5000 },
-  { id: "jackpot_10k", title: "Gold Rush", description: "Win 10k LINEA from one epoch", icon: "VC", iconSrc: ACHIEVEMENT_ICON_PATHS.vaultCoins, progress: (s) => `${fmtK(Math.min(s.maxReward, 10000))}/${fmtK(10000)}`, unlocked: (s) => s.maxReward >= 10000 },
-  { id: "jackpot_50k", title: "Deep Vein", description: "Win 50k LINEA from one epoch", icon: "VC", iconSrc: ACHIEVEMENT_ICON_PATHS.vaultCoins, progress: (s) => `${fmtK(Math.min(s.maxReward, 50000))}/${fmtK(50000)}`, unlocked: (s) => s.maxReward >= 50000 },
-  { id: "jackpot_100k", title: "Motherlode", description: "Win 100k LINEA from one epoch", icon: "CR", iconSrc: ACHIEVEMENT_ICON_PATHS.crown, progress: (s) => `${fmtK(Math.min(s.maxReward, 100000))}/${fmtK(100000)}`, unlocked: (s) => s.maxReward >= 100000 },
+  { id: "wins_1000", title: "Thousand Crown", description: "Win 1k rounds", icon: "CR", iconSrc: ACHIEVEMENT_ICON_PATHS.crown, progress: (s) => `${fmtKFloor(Math.min(s.winsCount, 1000))}/${fmtK(1000)}`, unlocked: (s) => s.winsCount >= 1000 },
+  { id: "wins_1500", title: "Victory Lord", description: "Win 1.5k rounds", icon: "CR", iconSrc: ACHIEVEMENT_ICON_PATHS.crown, progress: (s) => `${fmtKFloor(Math.min(s.winsCount, 1500))}/${fmtK(1500)}`, unlocked: (s) => s.winsCount >= 1500 },
+  { id: "jackpot_5k", title: "Lucky Vein", description: "Win 5k LINEA from one epoch", icon: "CG", iconSrc: ACHIEVEMENT_ICON_PATHS.cloverGem, progress: (s) => `${fmtKFloor(Math.min(s.maxReward, 5000))}/${fmtK(5000)}`, unlocked: (s) => s.maxReward >= 5000 },
+  { id: "jackpot_10k", title: "Gold Rush", description: "Win 10k LINEA from one epoch", icon: "VC", iconSrc: ACHIEVEMENT_ICON_PATHS.vaultCoins, progress: (s) => `${fmtKFloor(Math.min(s.maxReward, 10000))}/${fmtK(10000)}`, unlocked: (s) => s.maxReward >= 10000 },
+  { id: "jackpot_50k", title: "Deep Vein", description: "Win 50k LINEA from one epoch", icon: "VC", iconSrc: ACHIEVEMENT_ICON_PATHS.vaultCoins, progress: (s) => `${fmtKFloor(Math.min(s.maxReward, 50000))}/${fmtK(50000)}`, unlocked: (s) => s.maxReward >= 50000 },
+  { id: "jackpot_100k", title: "Motherlode", description: "Win 100k LINEA from one epoch", icon: "CR", iconSrc: ACHIEVEMENT_ICON_PATHS.crown, progress: (s) => `${fmtKFloor(Math.min(s.maxReward, 100000))}/${fmtK(100000)}`, unlocked: (s) => s.maxReward >= 100000 },
   { id: "epochs_100", title: "Epoch Centurion", description: "Participate in 100 epochs", icon: "HS", iconSrc: ACHIEVEMENT_ICON_PATHS.hourglassShield, progress: (s) => `${Math.min(s.uniqueEpochsCount, 100)}/100`, unlocked: (s) => s.uniqueEpochsCount >= 100 },
-  { id: "epochs_1000", title: "Epoch Veteran", description: "Participate in 1k epochs", icon: "HS", iconSrc: ACHIEVEMENT_ICON_PATHS.hourglassShield, progress: (s) => `${fmtK(Math.min(s.uniqueEpochsCount, 1000))}/${fmtK(1000)}`, unlocked: (s) => s.uniqueEpochsCount >= 1000 },
-  { id: "epochs_10k", title: "Time Lord", description: "Participate in 10k epochs", icon: "HS", iconSrc: ACHIEVEMENT_ICON_PATHS.hourglassShield, progress: (s) => `${fmtK(Math.min(s.uniqueEpochsCount, 10000))}/${fmtK(10000)}`, unlocked: (s) => s.uniqueEpochsCount >= 10000 },
+  { id: "epochs_1000", title: "Epoch Veteran", description: "Participate in 1k epochs", icon: "HS", iconSrc: ACHIEVEMENT_ICON_PATHS.hourglassShield, progress: (s) => `${fmtKFloor(Math.min(s.uniqueEpochsCount, 1000))}/${fmtK(1000)}`, unlocked: (s) => s.uniqueEpochsCount >= 1000 },
+  { id: "epochs_10k", title: "Time Lord", description: "Participate in 10k epochs", icon: "HS", iconSrc: ACHIEVEMENT_ICON_PATHS.hourglassShield, progress: (s) => `${fmtKFloor(Math.min(s.uniqueEpochsCount, 10000))}/${fmtK(10000)}`, unlocked: (s) => s.uniqueEpochsCount >= 10000 },
   { id: "deposits_100", title: "Steady Hand", description: "Place 100 tile bets total", icon: "VC", iconSrc: ACHIEVEMENT_ICON_PATHS.vaultCoins, progress: (s) => `${Math.min(s.depositsCount, 100)}/100`, unlocked: (s) => s.depositsCount >= 100 },
-  { id: "deposits_1000", title: "Bet Master", description: "Place 1k tile bets total", icon: "VC", iconSrc: ACHIEVEMENT_ICON_PATHS.vaultCoins, progress: (s) => `${fmtK(Math.min(s.depositsCount, 1000))}/${fmtK(1000)}`, unlocked: (s) => s.depositsCount >= 1000 },
-  { id: "deposits_3000", title: "Legendary Grinder", description: "Place 3k tile bets total", icon: "VC", iconSrc: ACHIEVEMENT_ICON_PATHS.vaultCoins, progress: (s) => `${fmtK(Math.min(s.depositsCount, 3000))}/${fmtK(3000)}`, unlocked: (s) => s.depositsCount >= 3000 },
+  { id: "deposits_1000", title: "Bet Master", description: "Place 1k tile bets total", icon: "VC", iconSrc: ACHIEVEMENT_ICON_PATHS.vaultCoins, progress: (s) => `${fmtKFloor(Math.min(s.depositsCount, 1000))}/${fmtK(1000)}`, unlocked: (s) => s.depositsCount >= 1000 },
+  { id: "deposits_3000", title: "Legendary Grinder", description: "Place 3k tile bets total", icon: "VC", iconSrc: ACHIEVEMENT_ICON_PATHS.vaultCoins, progress: (s) => `${fmtKFloor(Math.min(s.depositsCount, 3000))}/${fmtK(3000)}`, unlocked: (s) => s.depositsCount >= 3000 },
   { id: "winstreak_2", title: "Double Hit", description: "Win 2 rounds in a row (max 4 unique tiles per round)", icon: "CH", iconSrc: ACHIEVEMENT_ICON_PATHS.crosshair, progress: (s) => `${Math.min(s.maxWinStreak, 2)}/2`, unlocked: (s) => s.maxWinStreak >= 2 },
   { id: "winstreak_3", title: "On Fire", description: "Win 3 rounds in a row (max 4 unique tiles per round)", icon: "FL", iconSrc: ACHIEVEMENT_ICON_PATHS.flame, progress: (s) => `${Math.min(s.maxWinStreak, 3)}/3`, unlocked: (s) => s.maxWinStreak >= 3 },
   { id: "winstreak_4", title: "Fourfold Crown", description: "Win 4 rounds in a row (max 4 unique tiles per round)", icon: "CR", iconSrc: ACHIEVEMENT_ICON_PATHS.crown, progress: (s) => `${Math.min(s.maxWinStreak, 4)}/4`, unlocked: (s) => s.maxWinStreak >= 4 },
   { id: "winstreak_5", title: "Unstoppable", description: "Win 5 rounds in a row (max 4 unique tiles per round)", icon: "LN", iconSrc: ACHIEVEMENT_ICON_PATHS.lightning, progress: (s) => `${Math.min(s.maxWinStreak, 5)}/5`, unlocked: (s) => s.maxWinStreak >= 5 },
-  { id: "multiplier_5x", title: "5x Multiplier", description: "Win an epoch with reward >= 5x your bet in that epoch", icon: "DC", iconSrc: ACHIEVEMENT_ICON_PATHS.diamondCore, progress: (s) => `${Math.min(s.maxRewardToEpochBetRatio, 5).toFixed(1)}/5`, unlocked: (s) => s.maxRewardToEpochBetRatio >= 5 },
-  { id: "multiplier_10x", title: "10x Multiplier", description: "Win an epoch with reward >= 10x your bet in that epoch", icon: "DC", iconSrc: ACHIEVEMENT_ICON_PATHS.diamondCore, progress: (s) => `${Math.min(s.maxRewardToEpochBetRatio, 10).toFixed(1)}/10`, unlocked: (s) => s.maxRewardToEpochBetRatio >= 10 },
-  { id: "life_changer", title: "Life Changer", description: "Get a reward bigger than your total wagered", icon: "DC", iconSrc: ACHIEVEMENT_ICON_PATHS.diamondCore, progress: (s) => (s.totalDeposited > 0 ? `${fmtK(Math.min(s.maxReward, s.totalDeposited * 2))}/${fmtK(s.totalDeposited)}` : "0/1"), unlocked: (s) => s.totalDeposited > 0 && s.maxReward > s.totalDeposited },
-  { id: "snowball", title: "Snowball", description: "Get a reward bigger than your largest single bet", icon: "SP", iconSrc: ACHIEVEMENT_ICON_PATHS.spark, progress: (s) => (s.maxSingleBet > 0 ? `${fmtK(s.maxReward)}/${fmtK(s.maxSingleBet)}` : "0/1"), unlocked: (s) => s.maxSingleBet > 0 && s.maxReward > s.maxSingleBet },
+  { id: "multiplier_5x", title: "5x Multiplier", description: "Win an epoch with reward >= 5x your bet in that epoch", icon: "DC", iconSrc: ACHIEVEMENT_ICON_PATHS.diamondCore, progress: (s) => fmtMultiplierProgress(s.maxRewardToEpochBetRatio, 5), unlocked: (s) => s.maxRewardToEpochBetRatio >= 5 },
+  { id: "multiplier_10x", title: "10x Multiplier", description: "Win an epoch with reward >= 10x your bet in that epoch", icon: "DC", iconSrc: ACHIEVEMENT_ICON_PATHS.diamondCore, progress: (s) => fmtMultiplierProgress(s.maxRewardToEpochBetRatio, 10), unlocked: (s) => s.maxRewardToEpochBetRatio >= 10 },
+  { id: "life_changer", title: "Life Changer", description: "Get a reward bigger than your total wagered", icon: "DC", iconSrc: ACHIEVEMENT_ICON_PATHS.diamondCore, progress: (s) => fmtTargetComparison(s.maxReward, s.totalDeposited, s.totalDeposited > 0 && s.maxReward > s.totalDeposited), unlocked: (s) => s.totalDeposited > 0 && s.maxReward > s.totalDeposited },
+  { id: "snowball", title: "Snowball", description: "Get a reward bigger than your largest single bet", icon: "SP", iconSrc: ACHIEVEMENT_ICON_PATHS.spark, progress: (s) => fmtTargetComparison(s.maxReward, s.maxSingleBet, s.maxSingleBet > 0 && s.maxReward > s.maxSingleBet), unlocked: (s) => s.maxSingleBet > 0 && s.maxReward > s.maxSingleBet },
   { id: "grid_master", title: "Grid Master", description: "Bet on all 25 tiles at least once", icon: "LT", iconSrc: ACHIEVEMENT_ICON_PATHS.lattice, progress: (s) => `${Math.min(s.uniqueTilesCount, 25)}/25`, unlocked: (s) => s.uniqueTilesCount >= 25 },
   { id: "never_give_up", title: "Iron Nerves", description: "Play through 100 losing rounds and keep mining", icon: "HS", iconSrc: ACHIEVEMENT_ICON_PATHS.hourglassShield, progress: (s) => `${Math.min(s.lossesCount, 100)}/100`, unlocked: (s) => s.lossesCount >= 100 },
 ];

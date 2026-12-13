@@ -1,4 +1,6 @@
 import "dotenv/config";
+import { resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   createPublicClient,
   createWalletClient,
@@ -10,9 +12,15 @@ import {
   keccak256,
   parseTransaction,
   toHex,
+  webSocket,
 } from "viem";
 import type { Abi, Hex, PublicClient } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
+import {
+  LEGACY_BLOCKHASH_WINDOW,
+  resolveActiveBlockhashWindow,
+  type BlockhashWindowProbeClient,
+} from "./app/lib/eip2935BlockhashWindow";
 import { estimateLineaGasAndFees } from "./app/lib/lineaEstimateGasShadow";
 import { sanitizeSentryPayload } from "./app/lib/sentrySanitize";
 import {
@@ -40,7 +48,11 @@ import {
   installDbProcessShutdownHandlers,
 } from "./server/db";
 import {
+  acquireExpiringLock,
+  getActiveStandingOrdersForEpoch,
+  getMetaBigInt,
   getMetaJsonStrict,
+  releaseExpiringLock,
   reserveKeeperDailyBudget,
   setMetaJson,
 } from "./server/storage";
@@ -127,6 +139,22 @@ function extractFeeOverrideFields(fees: Record<string, unknown> | null | undefin
 }
 
 const ABI = RESOLVE_ABI;
+const GET_LIVE_SNAPSHOT_ABI = [
+  {
+    inputs: [],
+    name: "getLiveSnapshot",
+    outputs: [{ internalType: "uint256[51]", name: "snap", type: "uint256[51]" }],
+    stateMutability: "view",
+    type: "function",
+  },
+] as const;
+
+const BOOTSTRAP_RESOLVE_LOCK_NAME = "_internal/bootstrapResolveLock";
+const BOT_RESOLVE_LOCK_OWNER = "bot-keeper";
+const BOOTSTRAP_RESOLVE_LOCK_TTL_MS = 60_000;
+const BOOTSTRAP_PENDING_RESOLVE_META_KEY = "bootstrap:pendingResolve:v1";
+const UNBOUND_NONCE_SELF_HEAL_AFTER_MS = 45_000;
+const EMPTY_STANDING_INDEXER_MAX_LAG_BLOCKS = 15n;
 
 type ResolveActionName = "resolveEpoch" | "commitResolve" | "revealResolve" | "recommitResolve";
 const DEFAULT_RESOLVE_ACTION: ResolveActionName = "resolveEpoch";
@@ -356,15 +384,31 @@ async function readKeeperResolveStepAtBlock(
   }
   if (soloPausedRaw) return { step: "solo_standing_paused", revealBlock: 0n, headBlock: pinnedBlock };
   if (!resolveCommitted) {
-    // V11.3 block-anchored 1-tx resolve: entropy block is epochEndBlock + 1 (strictly after betting closes).
-    // The keeper is only a fallback; >255 blocks dormant yields to commit-reveal recovery.
+    // Block-anchored 1-tx resolve: entropy block is epochEndBlock + 1 (strictly after betting closes).
+    // Beyond the active blockhash window (255 legacy, 8,191 EIP-2935), yield to commit-reveal recovery.
     const fastTarget = epochEndBlock + 1n;
     if (pinnedBlock <= fastTarget) return { step: "wait_reveal", revealBlock: fastTarget, headBlock: pinnedBlock };
-    if (pinnedBlock > fastTarget + 255n) return { step: "commitResolve", revealBlock: fastTarget, headBlock: pinnedBlock };
+    if (pinnedBlock > fastTarget + LEGACY_BLOCKHASH_WINDOW) {
+      const activeWindow = await resolveActiveBlockhashWindow(
+        publicClient as unknown as BlockhashWindowProbeClient,
+        { chainId: APP_CHAIN.id, targetBlock: fastTarget },
+      );
+      if (pinnedBlock > fastTarget + activeWindow) {
+        return { step: "commitResolve", revealBlock: fastTarget, headBlock: pinnedBlock };
+      }
+    }
     return { step: "resolveEpoch", revealBlock: fastTarget, headBlock: pinnedBlock };
   }
   if (pinnedBlock <= revealBlock) return { step: "wait_reveal", revealBlock, headBlock: pinnedBlock };
-  if (pinnedBlock > revealBlock + 255n) return { step: "recommitResolve", revealBlock, headBlock: pinnedBlock };
+  if (pinnedBlock > revealBlock + LEGACY_BLOCKHASH_WINDOW) {
+    const activeWindow = await resolveActiveBlockhashWindow(
+      publicClient as unknown as BlockhashWindowProbeClient,
+      { chainId: APP_CHAIN.id, targetBlock: revealBlock },
+    );
+    if (pinnedBlock > revealBlock + activeWindow) {
+      return { step: "recommitResolve", revealBlock, headBlock: pinnedBlock };
+    }
+  }
   return { step: "revealResolve", revealBlock, headBlock: pinnedBlock };
 }
 
@@ -384,11 +428,68 @@ async function readAgreedKeeperResolveStep(
   );
 }
 
+type KeeperSnapshotEligibilityObservation = KeeperEligibilityObservation & {
+  revealBlock?: bigint;
+  resolveCommitted?: boolean;
+  soloStandingPaused?: boolean;
+  hasLiveSnapshot?: boolean;
+  activeBlockhashWindow?: bigint;
+};
+
 async function readKeeperEligibilityAtBlock(
   publicClient: KeeperPublicClient,
   contractAddress: `0x${string}`,
   pinnedBlock: bigint,
-): Promise<KeeperEligibilityObservation> {
+): Promise<KeeperSnapshotEligibilityObservation> {
+  try {
+    const snap = await publicClient.readContract({
+      address: contractAddress,
+      abi: GET_LIVE_SNAPSHOT_ABI,
+      functionName: "getLiveSnapshot",
+      blockNumber: pinnedBlock,
+    });
+    if (Array.isArray(snap) && snap.length >= 26) {
+      const epoch = BigInt(snap[0]);
+      const endTime = BigInt(snap[2]);
+      const epochEndBlock = BigInt(snap[3]);
+      const totalPool = BigInt(snap[16]);
+      const revealBlock = BigInt(snap[19]);
+      const flags = BigInt(snap[20]);
+      const resolveCommitted = (flags & 1n) !== 0n;
+      const isResolved = (flags & 2n) !== 0n;
+      const soloStandingPaused = (flags & 4n) !== 0n;
+      const totalStandingEscrow = BigInt(snap[25]);
+
+      let activeBlockhashWindow = LEGACY_BLOCKHASH_WINDOW;
+      if (!isResolved && totalPool > 0n && !soloStandingPaused) {
+        const targetBlock = resolveCommitted ? revealBlock : epochEndBlock + 1n;
+        if (pinnedBlock > targetBlock + LEGACY_BLOCKHASH_WINDOW) {
+          activeBlockhashWindow = await resolveActiveBlockhashWindow(
+            publicClient as unknown as BlockhashWindowProbeClient,
+            { chainId: APP_CHAIN.id, targetBlock },
+          );
+        }
+      }
+
+      return {
+        epoch,
+        endTime,
+        epochEndBlock,
+        headBlock: pinnedBlock,
+        totalPool,
+        totalStandingEscrow,
+        isResolved,
+        revealBlock,
+        resolveCommitted,
+        soloStandingPaused,
+        hasLiveSnapshot: true,
+        activeBlockhashWindow,
+      };
+    }
+  } catch {
+    // Fall back to multicall / individual reads for legacy or partial mock RPCs.
+  }
+
   let epoch: bigint;
   let endTime: bigint;
   let epochEndBlockRaw: bigint | number;
@@ -458,6 +559,55 @@ async function readKeeperEligibilityAtBlock(
   };
 }
 
+function deriveResolveStepFromSnapshot(
+  eligibility: KeeperSnapshotEligibilityObservation,
+): { step: V11ResolveStep; revealBlock: bigint; headBlock: bigint } | null {
+  if (
+    !eligibility.hasLiveSnapshot ||
+    eligibility.headBlock === undefined ||
+    eligibility.epochEndBlock === undefined ||
+    eligibility.revealBlock === undefined ||
+    eligibility.resolveCommitted === undefined ||
+    eligibility.soloStandingPaused === undefined
+  ) {
+    return null;
+  }
+  const pinnedBlock = eligibility.headBlock;
+  const epochEndBlock = eligibility.epochEndBlock;
+  const revealBlock = eligibility.revealBlock;
+  const windowBlocks = eligibility.activeBlockhashWindow ?? LEGACY_BLOCKHASH_WINDOW;
+
+  if (eligibility.isResolved) {
+    return { step: "already_resolved", revealBlock, headBlock: pinnedBlock };
+  }
+  if (eligibility.totalPool === 0n) {
+    if (pinnedBlock < epochEndBlock) {
+      return { step: "wait_reveal", revealBlock: epochEndBlock, headBlock: pinnedBlock };
+    }
+    return { step: "resolveEpoch", revealBlock: epochEndBlock, headBlock: pinnedBlock };
+  }
+  if (eligibility.soloStandingPaused) {
+    return { step: "solo_standing_paused", revealBlock: 0n, headBlock: pinnedBlock };
+  }
+  if (!eligibility.resolveCommitted) {
+    const fastTarget = epochEndBlock + 1n;
+    if (pinnedBlock <= fastTarget) {
+      return { step: "wait_reveal", revealBlock: fastTarget, headBlock: pinnedBlock };
+    }
+    if (pinnedBlock > fastTarget + windowBlocks) {
+      return { step: "commitResolve", revealBlock: fastTarget, headBlock: pinnedBlock };
+    }
+    return { step: "resolveEpoch", revealBlock: fastTarget, headBlock: pinnedBlock };
+  }
+  if (pinnedBlock <= revealBlock) {
+    return { step: "wait_reveal", revealBlock, headBlock: pinnedBlock };
+  }
+  if (pinnedBlock > revealBlock + windowBlocks) {
+    return { step: "recommitResolve", revealBlock, headBlock: pinnedBlock };
+  }
+  return { step: "revealResolve", revealBlock, headBlock: pinnedBlock };
+}
+
 async function readAgreedKeeperEligibility(
   publicClients: KeeperAgreementClients,
   contractAddress: `0x${string}`,
@@ -469,7 +619,15 @@ async function readAgreedKeeperEligibility(
       () => readKeeperEligibilityAtBlock(publicClients[0], contractAddress, pinnedBlock),
       () => readKeeperEligibilityAtBlock(publicClients[1], contractAddress, pinnedBlock),
     ],
-    fingerprintKeeperEligibility,
+    (obs) =>
+      [
+        fingerprintKeeperEligibility(obs),
+        obs.hasLiveSnapshot ? "1" : "0",
+        obs.resolveCommitted ? "1" : "0",
+        obs.soloStandingPaused ? "1" : "0",
+        (obs.revealBlock ?? 0n).toString(),
+        (obs.activeBlockhashWindow ?? LEGACY_BLOCKHASH_WINDOW).toString(),
+      ].join("|"),
   );
 }
 
@@ -688,23 +846,48 @@ function isSkippableResolveError(message: string) {
   );
 }
 
+const lastInMemoryBroadcastAtByHash = new Map<string, number>();
+
+function isKnownTxOrAlreadyKnownError(error: unknown): boolean {
+  const msg = (error instanceof Error ? error.message : String(error ?? "")).toLowerCase();
+  return msg.includes("known transaction") || msg.includes("already known");
+}
+
 async function broadcastPendingResolve(options: {
   pending: PendingResolve;
   expectedSigner: `0x${string}`;
   contractAddress: `0x${string}`;
   walletClient: ReturnType<typeof createWalletClient>;
+  persistMetadata?: boolean;
+  throwOnRejection?: boolean;
 }) {
-  const { pending, expectedSigner, contractAddress, walletClient } = options;
+  const {
+    pending,
+    expectedSigner,
+    contractAddress,
+    walletClient,
+    persistMetadata = true,
+    throwOnRejection = false,
+  } = options;
   await assertPendingResolveIntegrity(
     pending,
     expectedSigner,
     contractAddress,
   );
-  const persisted = savePendingResolve({
-    ...pending,
-    lastBroadcastAt: Date.now(),
-  });
-  if (!persisted) throw new Error("keeper_pending_resolve_persistence_failed");
+  const now = Date.now();
+  let persisted: PendingResolve | null = pending;
+  if (persistMetadata) {
+    persisted = savePendingResolve({
+      ...pending,
+      lastBroadcastAt: now,
+    });
+    if (!persisted) throw new Error("keeper_pending_resolve_persistence_failed");
+  }
+  lastInMemoryBroadcastAtByHash.set(pending.hash.toLowerCase(), now);
+  if (lastInMemoryBroadcastAtByHash.size > 32) {
+    const oldest = lastInMemoryBroadcastAtByHash.keys().next().value;
+    if (oldest !== undefined) lastInMemoryBroadcastAtByHash.delete(oldest);
+  }
   try {
     const broadcastHash = await walletClient.sendRawTransaction({
       serializedTransaction: persisted.serializedTransaction,
@@ -713,11 +896,135 @@ async function broadcastPendingResolve(options: {
       throw new Error("keeper_broadcast_hash_mismatch");
     }
   } catch (broadcastError) {
+    if (throwOnRejection && !isKnownTxOrAlreadyKnownError(broadcastError)) {
+      throw broadcastError;
+    }
     console.warn(
       `[keeper] Broadcast outcome is unknown; the exact signed resolve remains locked for idempotent recovery: ${describeKeeperError(broadcastError, 100)}`,
     );
   }
   return persisted;
+}
+
+class KeeperUnboundPendingNonceError extends Error {
+  readonly latestNonce: number;
+  readonly pendingNonce: number;
+  constructor(latestNonce: number, pendingNonce: number) {
+    super(`keeper_pending_nonce_unbound latest=${latestNonce.toString()} pending=${pendingNonce.toString()}`);
+    this.name = "KeeperUnboundPendingNonceError";
+    this.latestNonce = latestNonce;
+    this.pendingNonce = pendingNonce;
+  }
+}
+
+function hasActiveBootstrapPendingResolve(
+  signerAddress: `0x${string}`,
+  epoch: bigint,
+): boolean {
+  try {
+    const raw = getMetaJsonStrict<{
+      signer?: unknown;
+      epoch?: unknown;
+      state?: unknown;
+    }>(BOOTSTRAP_PENDING_RESOLVE_META_KEY);
+    if (!raw || typeof raw !== "object") return false;
+    return (
+      typeof raw.signer === "string" &&
+      raw.signer.toLowerCase() === signerAddress.toLowerCase() &&
+      raw.epoch === epoch.toString() &&
+      (raw.state === "signed" || raw.state === "submitted")
+    );
+  } catch {
+    return false;
+  }
+}
+
+function hasActionableNextEpochStandingOrder(
+  currentEpoch: bigint,
+  headBlock?: bigint,
+): boolean {
+  const nextEpoch = currentEpoch + 1n;
+  if (nextEpoch <= 0n || nextEpoch > BigInt(Number.MAX_SAFE_INTEGER)) {
+    return true;
+  }
+  try {
+    const lastIndexedBlock = getMetaBigInt("lastIndexedBlock");
+    if (
+      headBlock === undefined ||
+      lastIndexedBlock === null ||
+      headBlock < lastIndexedBlock ||
+      headBlock - lastIndexedBlock > EMPTY_STANDING_INDEXER_MAX_LAG_BLOCKS
+    ) {
+      return true;
+    }
+    const orders = getActiveStandingOrdersForEpoch(Number(nextEpoch));
+    if (orders.length < 2) return false;
+    const distinctUsers = new Set(orders.map((order) => order.user.toLowerCase()));
+    return distinctUsers.size >= 2;
+  } catch {
+    return true;
+  }
+}
+
+async function trySelfHealUnboundNonce(options: {
+  latestNonce: number;
+  accountAddress: `0x${string}`;
+  account: ReturnType<typeof privateKeyToAccount>;
+  epoch: bigint;
+  publicClient: ReturnType<typeof createPublicClient>;
+  walletClient: ReturnType<typeof createWalletClient>;
+}): Promise<`0x${string}` | null> {
+  const { latestNonce, accountAddress, account, epoch, publicClient, walletClient } = options;
+  const fees = await publicClient.estimateFeesPerGas().catch(() => null);
+  if (!fees) return null;
+  const overrides = extractFeeOverrideFields(
+    getKeeperFeeOverrides(fees, APP_CHAIN.id, 130n, 125n),
+  );
+  const gas = 21_000n;
+  const requiredMaxCost = assertKeeperFeeBudget(overrides, gas, APP_CHAIN.id, "keeper");
+  const keeperBalance = await publicClient.getBalance({ address: accountAddress });
+  if (keeperBalance < requiredMaxCost) return null;
+
+  const signingIntentHash = keccak256(toHex([
+    "keeperSelfHealNonce:v1",
+    APP_CHAIN.id.toString(),
+    accountAddress.toLowerCase(),
+    latestNonce.toString(),
+    overrides.gasPrice?.toString() ?? "",
+    overrides.maxFeePerGas?.toString() ?? "",
+    overrides.maxPriorityFeePerGas?.toString() ?? "",
+  ].join("|")));
+
+  reserveKeeperDailyBudget({
+    chainId: APP_CHAIN.id,
+    contractAddress: accountAddress,
+    signerAddress: accountAddress,
+    nonce: latestNonce,
+    epoch,
+    signingIntentHash,
+    reservedMaxCostWei: requiredMaxCost,
+    policy: KEEPER_DAILY_BUDGET_POLICY,
+  });
+
+  const txBase = {
+    chainId: APP_CHAIN.id,
+    data: "0x" as Hex,
+    gas,
+    nonce: latestNonce,
+    to: accountAddress,
+    value: 0n,
+  } as const;
+  const serializedTransaction = overrides.gasPrice !== undefined
+    ? await account.signTransaction({ ...txBase, gasPrice: overrides.gasPrice, type: "legacy" })
+    : await account.signTransaction({
+        ...txBase,
+        maxFeePerGas: overrides.maxFeePerGas,
+        maxPriorityFeePerGas: overrides.maxPriorityFeePerGas,
+        type: "eip1559",
+      });
+  const txHash = await walletClient.sendRawTransaction({ serializedTransaction });
+  console.warn(`[keeper] Sent self-heal nonce-clearing tx for stuck nonce ${latestNonce}: ${txHash}`);
+  return txHash;
 }
 
 async function tryResolveEpochAction(options: {
@@ -780,9 +1087,7 @@ async function tryResolveEpochAction(options: {
   );
   const hasPendingTransaction = pendingNonce > latestNonce;
   if (hasPendingTransaction) {
-    throw new Error(
-      `keeper_pending_nonce_unbound latest=${latestNonce.toString()} pending=${pendingNonce.toString()}`,
-    );
+    throw new KeeperUnboundPendingNonceError(latestNonce, pendingNonce);
   }
   const estimatedFeeOverrides = getKeeperFeeOverrides(
     fees,
@@ -924,7 +1229,15 @@ async function tryFeeBumpPendingResolve(options: {
   if (parsed.type === "legacy" && parsed.gasPrice !== undefined) {
     const bumpedGasPrice = bump(parsed.gasPrice);
     const floorGasPrice = rpcOverrides.gasPrice ?? rpcOverrides.maxFeePerGas ?? 0n;
-    bumpedOverrides = { gasPrice: bumpedGasPrice > floorGasPrice ? bumpedGasPrice : floorGasPrice };
+    const rawGasPrice = bumpedGasPrice > floorGasPrice ? bumpedGasPrice : floorGasPrice;
+    const clampedGasPrice =
+      rawGasPrice > KEEPER_FEE_FIELD_CAPS.maxFeePerGas
+        ? KEEPER_FEE_FIELD_CAPS.maxFeePerGas
+        : rawGasPrice;
+    if (clampedGasPrice <= parsed.gasPrice) {
+      return null;
+    }
+    bumpedOverrides = { gasPrice: clampedGasPrice };
   } else {
     const prevMaxFee = parsed.maxFeePerGas ?? parsed.gasPrice ?? 0n;
     const prevPriority = parsed.maxPriorityFeePerGas ?? 0n;
@@ -948,8 +1261,12 @@ async function tryFeeBumpPendingResolve(options: {
         ? KEEPER_FEE_FIELD_CAPS.maxFeePerGas
         : rawMaxFee;
     const maxPriorityFeePerGas = clampedPriority > clampedMaxFee ? clampedMaxFee : clampedPriority;
+    const finalMaxFeePerGas = clampedMaxFee >= maxPriorityFeePerGas ? clampedMaxFee : maxPriorityFeePerGas;
+    if (finalMaxFeePerGas <= prevMaxFee && maxPriorityFeePerGas <= prevPriority) {
+      return null;
+    }
     bumpedOverrides = {
-      maxFeePerGas: clampedMaxFee >= maxPriorityFeePerGas ? clampedMaxFee : maxPriorityFeePerGas,
+      maxFeePerGas: finalMaxFeePerGas,
       maxPriorityFeePerGas,
     };
   }
@@ -960,32 +1277,6 @@ async function tryFeeBumpPendingResolve(options: {
 
   const nextBumpCount = currentBumpCount + 1;
   const action = pending.action ?? DEFAULT_RESOLVE_ACTION;
-  const signingIntentHash = keccak256(toHex([
-    `resolveEpoch:${action}:bump:${nextBumpCount}:v1`,
-    APP_CHAIN.id.toString(),
-    accountAddress.toLowerCase(),
-    contractAddress.toLowerCase(),
-    pending.epoch.toString(),
-    parsed.data.toLowerCase(),
-    gas.toString(),
-    pending.nonce.toString(),
-    bumpedOverrides.gasPrice?.toString() ?? "",
-    bumpedOverrides.maxFeePerGas?.toString() ?? "",
-    bumpedOverrides.maxPriorityFeePerGas?.toString() ?? "",
-  ].join("|")));
-
-  reserveKeeperDailyBudget({
-    chainId: APP_CHAIN.id,
-    contractAddress,
-    signerAddress: accountAddress,
-    nonce: pending.nonce,
-    bumpCount: nextBumpCount,
-    epoch: pending.epoch,
-    signingIntentHash,
-    reservedMaxCostWei: requiredMaxCost,
-    policy: KEEPER_DAILY_BUDGET_POLICY,
-  });
-
   const txBase = {
     chainId: APP_CHAIN.id,
     data: parsed.data,
@@ -1014,23 +1305,80 @@ async function tryFeeBumpPendingResolve(options: {
     feeBumpCount: nextBumpCount,
   };
   await assertPendingResolveIntegrity(replacementCandidate, accountAddress, contractAddress);
-  const persisted = savePendingResolve(replacementCandidate);
+
+  const signingIntentHash = keccak256(toHex([
+    `resolveEpoch:${action}:bump:${nextBumpCount}:v1`,
+    APP_CHAIN.id.toString(),
+    accountAddress.toLowerCase(),
+    contractAddress.toLowerCase(),
+    pending.epoch.toString(),
+    parsed.data.toLowerCase(),
+    gas.toString(),
+    pending.nonce.toString(),
+    bumpedOverrides.gasPrice?.toString() ?? "",
+    bumpedOverrides.maxFeePerGas?.toString() ?? "",
+    bumpedOverrides.maxPriorityFeePerGas?.toString() ?? "",
+  ].join("|")));
+
+  reserveKeeperDailyBudget({
+    chainId: APP_CHAIN.id,
+    contractAddress,
+    signerAddress: accountAddress,
+    nonce: pending.nonce,
+    bumpCount: nextBumpCount,
+    epoch: pending.epoch,
+    signingIntentHash,
+    reservedMaxCostWei: requiredMaxCost,
+    policy: KEEPER_DAILY_BUDGET_POLICY,
+  });
+
+  // Broadcast replacement BEFORE overwriting pendingResolve in SQLite so an RPC
+  // rejection (e.g. replacement underpriced) preserves the original mempool hash.
+  try {
+    const broadcastHash = await walletClient.sendRawTransaction({
+      serializedTransaction: replacementCandidate.serializedTransaction,
+    });
+    if (broadcastHash.toLowerCase() !== hash.toLowerCase()) {
+      throw new Error("keeper_broadcast_hash_mismatch");
+    }
+  } catch (bumpBroadcastError) {
+    if (!isKnownTxOrAlreadyKnownError(bumpBroadcastError)) {
+      console.warn(
+        `\n[keeper] Fee-bump replacement rejected (${describeKeeperError(bumpBroadcastError, 120)}); preserving existing pending tx ${pending.hash}.`,
+      );
+      return null;
+    }
+  }
+
+  const now = Date.now();
+  const persisted = savePendingResolve({
+    ...replacementCandidate,
+    lastBroadcastAt: now,
+  });
   if (!persisted) {
     throw new Error("keeper_pending_resolve_persistence_failed");
   }
-  const submitted = await broadcastPendingResolve({
-    pending: persisted,
-    expectedSigner: accountAddress,
-    contractAddress,
-    walletClient,
-  });
+  lastInMemoryBroadcastAtByHash.set(hash.toLowerCase(), now);
   console.log(
     `\n[keeper] Fee-bumped pending ${action} for epoch ${pending.epoch.toString()} (bump ${nextBumpCount}/${MAX_PENDING_RESOLVE_FEE_BUMPS}, nonce ${pending.nonce}). New tx: ${hash}`,
   );
-  return submitted;
+  return persisted;
 }
 
-async function startKeeperBot() {
+let pendingKeeperAbortSignal: AbortSignal | undefined;
+
+export async function runKeeperBotService(options?: { signal?: AbortSignal }) {
+  pendingKeeperAbortSignal = options?.signal;
+  try {
+    return await startKeeperBot();
+  } finally {
+    pendingKeeperAbortSignal = undefined;
+  }
+}
+
+export async function startKeeperBot() {
+  const signal = pendingKeeperAbortSignal;
+  pendingKeeperAbortSignal = undefined;
   installDbProcessShutdownHandlers();
   assertProductionRuntimeConfig("bot");
   const keeperFinalityBlocks = parseRequiredRuntimeFinalityBlocks(
@@ -1059,6 +1407,82 @@ async function startKeeperBot() {
     createPublicClient({ chain: APP_CHAIN, transport: http(agreementRpcUrls[0]) }),
     createPublicClient({ chain: APP_CHAIN, transport: http(agreementRpcUrls[1]) }),
   ];
+
+  // Optional WebSocket newHeads subscription for sub-second epoch close & receipt wakeup,
+  // falling back automatically to adaptive HTTP polling whenever WS is absent/disconnected.
+  const configuredWsUrl = (
+    process.env.KEEPER_WS_URL?.trim() ||
+    APP_CHAIN.rpcUrls.default.webSocket?.[0] ||
+    ""
+  ).trim();
+  let wsConnected = false;
+  let unwatchNewHeads: (() => void) | null = null;
+  let pendingWakeResolver: (() => void) | null = null;
+  let wakeFilterFn: ((blockNumber: bigint) => boolean) | null = null;
+
+  const triggerWake = () => {
+    const resolve = pendingWakeResolver;
+    if (resolve) {
+      pendingWakeResolver = null;
+      wakeFilterFn = null;
+      resolve();
+    }
+  };
+
+  if (/^wss?:\/\//i.test(configuredWsUrl)) {
+    try {
+      const wsClient = createPublicClient({
+        chain: APP_CHAIN,
+        transport: webSocket(configuredWsUrl, {
+          reconnect: { attempts: 10, delay: 3_000 },
+          retryCount: 0,
+        }),
+      });
+      unwatchNewHeads = wsClient.watchBlockNumber({
+        emitMissed: false,
+        onBlockNumber: (blockNumber) => {
+          wsConnected = true;
+          if (pendingWakeResolver && (!wakeFilterFn || wakeFilterFn(blockNumber))) {
+            triggerWake();
+          }
+        },
+        onError: () => {
+          wsConnected = false;
+        },
+      });
+    } catch {
+      wsConnected = false;
+      unwatchNewHeads = null;
+    }
+  }
+
+  const sleepOrWakeOnNewHead = (
+    ms: number,
+    shouldWakeOnBlock?: (blockNumber: bigint) => boolean,
+  ): Promise<void> => {
+    if (signal?.aborted) return Promise.resolve();
+    const safeMs = Math.max(50, ms);
+    return new Promise((resolve) => {
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        if (pendingWakeResolver === finish) {
+          pendingWakeResolver = null;
+          wakeFilterFn = null;
+        }
+        signal?.removeEventListener("abort", finish);
+        resolve();
+      };
+      const timer = setTimeout(finish, safeMs);
+      if (shouldWakeOnBlock && wsConnected) {
+        pendingWakeResolver = finish;
+        wakeFilterFn = shouldWakeOnBlock;
+      }
+      signal?.addEventListener("abort", finish, { once: true });
+    });
+  };
 
   console.log("===============================================");
   console.log("LineaOre Keeper Bot (fallback mode)");
@@ -1116,7 +1540,14 @@ async function startKeeperBot() {
   let lastBlockSample: { block: bigint; atMs: number } | null = null;
   let avgBlockTimeSec = 2.0;
   let consumedNonceMismatchSinceMs: number | null = null;
+  let unboundNonceTracker: { nonce: number; firstSeenAtMs: number } | null = null;
+  let lastObservedEpochEndBlock: bigint | null = null;
+  let lastObservedHasWork = false;
+  let lastObservedIsResolved = false;
+
+  try {
   while (true) {
+    if (signal?.aborted) break;
     nextLoopDelayMs = 2500;
     try {
       // Check deferred revert backoff BEFORE issuing any RPC calls (T-16).
@@ -1125,7 +1556,7 @@ async function startKeeperBot() {
         process.stdout.write(
           `\rEpoch #${pendingResolve.epoch.toString()} | resolve reverted | retry deferred (${Math.ceil(remainingMs / 1000)}s)   `,
         );
-        await delay(Math.min(5000, Math.max(500, remainingMs)));
+        await sleepOrWakeOnNewHead(Math.min(5000, Math.max(500, remainingMs)));
         continue;
       }
 
@@ -1174,20 +1605,28 @@ async function startKeeperBot() {
         epochEndBlock !== undefined && headBlock !== undefined && epochEndBlock > headBlock
           ? Number(epochEndBlock - headBlock)
           : null;
-      const hasResolvableWork = totalPool > 0n || totalStandingEscrow > 0n;
+      const hasResolvableWork =
+        totalPool > 0n ||
+        (totalStandingEscrow > 0n && hasActionableNextEpochStandingOrder(epoch, headBlock));
+      lastObservedEpochEndBlock = epochEndBlock ?? null;
+      lastObservedHasWork = hasResolvableWork;
+      lastObservedIsResolved = isResolved;
       const estimatedBlockSecLeft = blocksLeft !== null ? blocksLeft * avgBlockTimeSec : secondsLeft;
       const effectiveWaitSec = Math.max(secondsLeft, estimatedBlockSecLeft);
       if (!isResolved && hasResolvableWork) {
         if (overdue >= GRACE_SECONDS - 2) {
           nextLoopDelayMs = 1000;
+          if (wsConnected) nextLoopDelayMs = 3000;
         } else if (effectiveWaitSec > 15) {
-          nextLoopDelayMs = Math.min(5000, Math.max(2500, Math.floor((effectiveWaitSec - 10) * 500)));
+          nextLoopDelayMs = wsConnected
+            ? 15_000
+            : Math.min(5000, Math.max(2500, Math.floor((effectiveWaitSec - 10) * 500)));
         } else {
-          nextLoopDelayMs = 2000;
+          nextLoopDelayMs = wsConnected ? 10_000 : 2000;
         }
       } else {
         // Adaptive idle sleep when round is already resolved or empty with no scheduled orders.
-        nextLoopDelayMs = 5000;
+        nextLoopDelayMs = wsConnected ? 15_000 : 5000;
       }
 
       if (pendingResolve) {
@@ -1385,17 +1824,21 @@ async function startKeeperBot() {
                 );
               }
             }
-            const lastBroadcastAt = pending.lastBroadcastAt ?? 0;
+            const lastBroadcastAt = Math.max(
+              pending.lastBroadcastAt ?? 0,
+              lastInMemoryBroadcastAtByHash.get(pending.hash.toLowerCase()) ?? 0,
+            );
             if (Date.now() - lastBroadcastAt >= PENDING_RESOLVE_REBROADCAST_INTERVAL_MS) {
               pendingResolve = await broadcastPendingResolve({
                 pending,
                 expectedSigner: account.address,
                 contractAddress,
                 walletClient,
+                persistMetadata: false,
               });
             }
             process.stdout.write(`\rEpoch #${epoch.toString()} | resolve tx unresolved | ${pending.hash.slice(0, 10)}...   `);
-            await delay(1500);
+            await sleepOrWakeOnNewHead(1500, () => true);
             continue;
           }
         } catch (receiptCheckErr) {
@@ -1415,19 +1858,21 @@ async function startKeeperBot() {
       const blockReady =
         epochEndBlock === undefined ||
         headBlock === undefined ||
-        (totalPool === 0n ? headBlock >= epochEndBlock : headBlock > epochEndBlock);
+        (totalPool === 0n ? headBlock >= epochEndBlock : headBlock > epochEndBlock + 1n);
       const shouldResolve =
         secondsLeft <= -GRACE_SECONDS &&
         blockReady &&
         !isResolved &&
-        (totalPool > 0n || totalStandingEscrow > 0n);
+        hasResolvableWork;
 
       if (shouldResolve) {
-        const resolveStep = await readAgreedKeeperResolveStep(
-          agreementClients,
-          contractAddress,
-          epoch,
-        );
+        const resolveStep =
+          deriveResolveStepFromSnapshot(eligibility) ??
+          await readAgreedKeeperResolveStep(
+            agreementClients,
+            contractAddress,
+            epoch,
+          );
         if (resolveStep.step === "already_resolved") {
           consecutiveErrors = 0;
           consecutiveNetworkErrors = 0;
@@ -1438,19 +1883,44 @@ async function startKeeperBot() {
         if (resolveStep.step === "solo_standing_paused") {
           consecutiveErrors = 0;
           consecutiveNetworkErrors = 0;
-          nextLoopDelayMs = 5000;
+          nextLoopDelayMs = wsConnected ? 15_000 : 5000;
           process.stdout.write(`\rEpoch #${epoch.toString()} | solo standing order paused (balance protected)   `);
-          await delay(nextLoopDelayMs);
+          await sleepOrWakeOnNewHead(nextLoopDelayMs);
           continue;
         }
         if (resolveStep.step === "wait_reveal") {
           consecutiveErrors = 0;
           consecutiveNetworkErrors = 0;
           nextLoopDelayMs = 800;
+          if (wsConnected) nextLoopDelayMs = 4000;
           process.stdout.write(
             `\rEpoch #${epoch.toString()} | committed, awaiting reveal block #${(resolveStep.revealBlock + 1n).toString()} (head #${resolveStep.headBlock.toString()})   `,
           );
-          await delay(nextLoopDelayMs);
+          await sleepOrWakeOnNewHead(nextLoopDelayMs, (bn) => bn > resolveStep.revealBlock);
+          continue;
+        }
+        if (hasActiveBootstrapPendingResolve(account.address, epoch)) {
+          consecutiveErrors = 0;
+          consecutiveNetworkErrors = 0;
+          process.stdout.write(`\rEpoch #${epoch.toString()} | bootstrap resolve active, yielding   `);
+          await sleepOrWakeOnNewHead(1500, () => true);
+          continue;
+        }
+        let acquiredResolveLock = false;
+        try {
+          acquiredResolveLock = acquireExpiringLock(
+            BOOTSTRAP_RESOLVE_LOCK_NAME,
+            BOT_RESOLVE_LOCK_OWNER,
+            BOOTSTRAP_RESOLVE_LOCK_TTL_MS,
+          );
+        } catch {
+          acquiredResolveLock = true;
+        }
+        if (!acquiredResolveLock) {
+          consecutiveErrors = 0;
+          consecutiveNetworkErrors = 0;
+          process.stdout.write(`\rEpoch #${epoch.toString()} | bootstrap resolve lock held, yielding   `);
+          await delay(1500);
           continue;
         }
         const poolStr = formatUnits(totalPool, 18);
@@ -1467,9 +1937,40 @@ async function startKeeperBot() {
             agreementClients,
             walletClient,
           });
+          unboundNonceTracker = null;
           consecutiveErrors = 0;
           consecutiveNetworkErrors = 0;
         } catch (txErr) {
+          if (txErr instanceof KeeperUnboundPendingNonceError) {
+            if (hasActiveBootstrapPendingResolve(account.address, epoch)) {
+              consecutiveErrors = 0;
+              consecutiveNetworkErrors = 0;
+              unboundNonceTracker = null;
+              await delay(1500);
+              continue;
+            }
+            const nowMs = Date.now();
+            if (!unboundNonceTracker || unboundNonceTracker.nonce !== txErr.latestNonce) {
+              unboundNonceTracker = { nonce: txErr.latestNonce, firstSeenAtMs: nowMs };
+            }
+            if (nowMs - unboundNonceTracker.firstSeenAtMs >= UNBOUND_NONCE_SELF_HEAL_AFTER_MS) {
+              const healedHash = await trySelfHealUnboundNonce({
+                latestNonce: txErr.latestNonce,
+                accountAddress: account.address,
+                account,
+                epoch,
+                publicClient,
+                walletClient,
+              }).catch(() => null);
+              if (healedHash) {
+                unboundNonceTracker = null;
+                consecutiveErrors = 0;
+                consecutiveNetworkErrors = 0;
+                await delay(2000);
+                continue;
+              }
+            }
+          }
           const errMessage = txErr instanceof Error ? txErr.message : String(txErr);
           const errStr = errMessage.toLowerCase();
           const safeErr = describeKeeperError(errMessage);
@@ -1485,8 +1986,15 @@ async function startKeeperBot() {
             );
             throw txErr;
           }
+        } finally {
+          try {
+            releaseExpiringLock(BOOTSTRAP_RESOLVE_LOCK_NAME, BOT_RESOLVE_LOCK_OWNER);
+          } catch {
+            // best effort lock release
+          }
         }
       } else {
+        unboundNonceTracker = null;
         consecutiveErrors = 0;
         consecutiveNetworkErrors = 0;
         const display = isResolved
@@ -1535,11 +2043,54 @@ async function startKeeperBot() {
     }
 
     const loopDelay = consecutiveErrors > 0 ? nextLoopDelayMs : pendingResolve != null ? 1200 : nextLoopDelayMs;
-    await delay(loopDelay);
+    await sleepOrWakeOnNewHead(
+      loopDelay,
+      consecutiveErrors > 0
+        ? undefined
+        : pendingResolve != null
+          ? () => true
+          : lastObservedHasWork && !lastObservedIsResolved && lastObservedEpochEndBlock !== null
+            ? (bn) => bn >= lastObservedEpochEndBlock!
+            : undefined,
+    );
+  }
+  } finally {
+    unwatchNewHeads?.();
   }
 }
 
-startKeeperBot().catch((err) => {
-  console.error("[keeper] Fatal startup error:", describeKeeperError(err));
-  process.exit(1);
-});
+const isBotDirectEntrypoint = (() => {
+  const entry = process.argv[1];
+  if (!entry) return false;
+  try {
+    return resolve(entry) === fileURLToPath(import.meta.url);
+  } catch {
+    return false;
+  }
+})();
+
+if (isBotDirectEntrypoint && process.env.BOT_NO_AUTORUN !== "1") {
+  const botController = new AbortController();
+  const onIpcMessage = (msg: unknown) => {
+    if (msg && typeof msg === "object" && (msg as { type?: unknown }).type === "shutdown") {
+      botController.abort();
+    }
+  };
+  if (typeof process.send === "function") {
+    process.on("message", onIpcMessage);
+  }
+  runKeeperBotService({ signal: botController.signal })
+    .then(() => {
+      if (typeof process.send === "function") {
+        process.off("message", onIpcMessage);
+      }
+      process.exit(0);
+    })
+    .catch((err) => {
+      if (typeof process.send === "function") {
+        process.off("message", onIpcMessage);
+      }
+      console.error("[keeper] Fatal startup error:", describeKeeperError(err));
+      process.exit(1);
+    });
+}

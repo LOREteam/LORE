@@ -159,11 +159,15 @@ export async function POST(request: NextRequest) {
       verifiedProfile?.customAvatar ?? verifiedProfile?.avatar ?? null,
       MAX_AVATAR_LENGTH,
     );
+    const persistedSenderAvatar = externalizeMessageAvatar({
+      sender,
+      senderAvatar,
+    }).senderAvatar;
 
     const message = insertChatMessage({
       sender,
       senderName,
-      senderAvatar,
+      senderAvatar: persistedSenderAvatar,
       text,
       timestamp: Date.now(),
     });

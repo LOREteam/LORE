@@ -10,12 +10,11 @@ import { OdometerNumber } from "../OdometerNumber";
 import type { JackpotDisplayInfo } from "./types";
 
 const JACKPOT_NOTICE_MS = 30 * 60 * 1000;
-const SURGE_CYCLE_ROUNDS = 120;
-const GRAND_CYCLE_ROUNDS = 4320;
 const ROUND_FORMATTER = new Intl.NumberFormat("en-US");
 
 interface JackpotWindowInfo {
-  pct: number;
+  pct: number | null;
+  activeRounds?: number;
   leftLabel: string;
 }
 
@@ -63,10 +62,9 @@ function JackpotCard({
 
   const bannerAsset = kind === "daily" ? UI_ASSETS.header.bannerForge : UI_ASSETS.header.bannerMoon;
   const isForge = kind === "daily";
-  const isPityReady = false;
-  const compactWindow = isForge ? "1/120" : "1/4,320";
-  const extendedWindow = isForge ? "SURGE" : "GRAND";
-  const clampedPct = clampMeterPct(meterPct);
+  const compactWindow = "VOL-WEIGHTED";
+  const extendedWindow = isForge ? "· 1/60 CAP" : "· 1/60 CAP";
+  const clampedPct = meterPct === null ? null : clampMeterPct(meterPct);
   const progressTitle = isAwardedWindow ? `Next in ${window.leftLabel}` : window.leftLabel;
 
   return (
@@ -136,9 +134,9 @@ function JackpotCard({
         {/* RIGHT - Sculpted 3D Alchemical Molten Vial (Forge Core) / Celestial Nebula Astrolabe (Moon Vault) */}
         <JackpotRelicVessel
           kind={kind}
-          isPityReady={isPityReady}
           isAwardedWindow={isAwardedWindow}
           pct={clampedPct}
+          activeRounds={window.activeRounds}
           title={progressTitle}
         />
       </div>
@@ -148,25 +146,30 @@ function JackpotCard({
 
 function JackpotRelicVessel({
   kind,
-  isPityReady,
   isAwardedWindow,
   pct,
+  activeRounds,
   title,
 }: {
   kind: Extract<JackpotVisualKind, "daily" | "weekly">;
-  isPityReady: boolean;
   isAwardedWindow: boolean;
-  pct: number;
+  pct: number | null;
+  activeRounds?: number;
   title: string;
 }) {
   const uid = useId().replace(/:/g, "");
   const isForge = kind === "daily";
-  const effectivePct = isAwardedWindow ? 0 : isPityReady ? 100 : pct;
-  const label = isAwardedWindow ? "WON" : isPityReady ? "READY" : `${Math.round(effectivePct)}%`;
+  const isVolumeWeightedMode = pct === null && !isAwardedWindow;
+  const effectivePct = isAwardedWindow ? 0 : isVolumeWeightedMode ? 100 : (pct ?? 0);
+  const label = isAwardedWindow
+    ? "WON"
+    : isVolumeWeightedMode
+      ? (activeRounds != null ? `${ROUND_FORMATTER.format(activeRounds)} RND` : "VOL")
+      : `${Math.round(effectivePct)}%`;
   const vesselSrc = isForge ? UI_ASSETS.header.vesselForge : UI_ASSETS.header.vesselMoon;
 
   // Map 0..100% cleanly across the visible liquid/nebula chamber of each hand-painted sprite;
-  // at 100% READY open to 0% top inset so the entire relic (including cork/outer astrolabe) radiates.
+  // in V11 volume-weighted mode open to 0% top inset so the relic radiates without implying a pity bar.
   const chamberTop = isForge ? 24 : 12;
   const chamberBottom = isForge ? 92 : 88;
   const fillTopPct =
@@ -175,7 +178,7 @@ function JackpotRelicVessel({
       : effectivePct >= 99.5
         ? 0
         : Number((chamberBottom - ((chamberBottom - chamberTop) * effectivePct) / 100).toFixed(2));
-  const showMeniscus = !isAwardedWindow && !isPityReady && effectivePct > 4 && effectivePct < 96;
+  const showMeniscus = !isAwardedWindow && !isVolumeWeightedMode && effectivePct > 4 && effectivePct < 96;
 
   // Radial progress ring around the recessed metallic socket (r=27 -> circumference ~169.65)
   const ringRadius = 27;
@@ -186,7 +189,11 @@ function JackpotRelicVessel({
     <div
       className="relative -mr-0.5 hidden sm:flex h-[2.6rem] w-[2.6rem] xl:h-[3.05rem] xl:w-[3.05rem] 2xl:h-[3.25rem] 2xl:w-[3.25rem] shrink-0 items-center justify-center"
       title={title}
-      aria-label={`${isForge ? "Forge Core" : "Moon Vault"} charge: ${Math.round(effectivePct)}% (${title})`}
+      aria-label={
+        isVolumeWeightedMode
+          ? `${isForge ? "Forge Core" : "Moon Vault"}: ${title}`
+          : `${isForge ? "Forge Core" : "Moon Vault"} window: ${Math.round(effectivePct)}% (${title})`
+      }
     >
       {/* Recessed circular dark-basalt relic socket with live radial charge ring */}
       <div
@@ -226,13 +233,13 @@ function JackpotRelicVessel({
             stroke={isForge ? "rgba(180,126,52,0.22)" : "rgba(167,139,250,0.22)"}
             strokeWidth="2.4"
           />
-          {effectivePct > 0 && (
+          {effectivePct > 0 && !isVolumeWeightedMode && (
             <circle
               cx="30"
               cy="30"
               r={ringRadius}
               stroke={`url(#${uid}-ring)`}
-              strokeWidth={isPityReady ? "3" : "2.6"}
+              strokeWidth="2.6"
               strokeLinecap="round"
               strokeDasharray={ringCircumference}
               strokeDashoffset={ringOffset}
@@ -260,7 +267,7 @@ function JackpotRelicVessel({
             <RasterIcon
               src={vesselSrc}
               alt=""
-              className={`h-full w-full object-contain ${isPityReady ? "brightness-110 saturate-115" : ""}`}
+              className="h-full w-full object-contain"
             />
           </div>
 
@@ -287,16 +294,12 @@ function JackpotRelicVessel({
         </div>
       </div>
 
-      {/* Engraved metallic bottom ribbon nameplate (78% / READY / WON) */}
+      {/* Engraved metallic bottom ribbon nameplate (active rnd / window % / WON) */}
       <span
         className={`pointer-events-none absolute -bottom-1.5 left-1/2 z-30 -translate-x-1/2 whitespace-nowrap rounded-md border px-1.5 py-[1.5px] font-extrabold uppercase leading-none shadow-[0_2px_5px_rgba(0,0,0,0.92),inset_0_1px_0_rgba(255,255,255,0.22)] ${
-          isPityReady
-            ? isForge
-              ? "lore-display border-amber-200/80 bg-gradient-to-b from-[#694013] to-[#2e1907] text-[8.5px] xl:text-[9px] tracking-[0.06em] text-[#fff8dc]"
-              : "lore-display border-purple-200/80 bg-gradient-to-b from-[#3d2563] to-[#1a112d] text-[8.5px] xl:text-[9px] tracking-[0.06em] text-[#f5eeff]"
-            : isForge
-              ? "lore-nums border-[#a77e45]/75 bg-gradient-to-b from-[#2f2012] to-[#170f08] text-[9.5px] xl:text-[10px] tracking-[0.03em] text-amber-100"
-              : "lore-nums border-[#8e9ab0]/70 bg-gradient-to-b from-[#242838] to-[#12141f] text-[9.5px] xl:text-[10px] tracking-[0.03em] text-purple-100"
+          isForge
+            ? "lore-nums border-[#a77e45]/75 bg-gradient-to-b from-[#2f2012] to-[#170f08] text-[9.5px] xl:text-[10px] tracking-[0.03em] text-amber-100"
+            : "lore-nums border-[#8e9ab0]/70 bg-gradient-to-b from-[#242838] to-[#12141f] text-[9.5px] xl:text-[10px] tracking-[0.03em] text-purple-100"
         }`}
       >
         {label}
@@ -306,7 +309,7 @@ function JackpotRelicVessel({
 }
 
 interface CrestProgressProps {
-  meterPct: number;
+  meterPct: number | null;
   isAwardedWindow: boolean;
 }
 
@@ -319,8 +322,8 @@ const FORGE_SHIELD_PATH =
 
 function DailyJackpotIcon({ meterPct, isAwardedWindow }: CrestProgressProps) {
   const gradId = useId();
-  const clampedPct = clampMeterPct(meterPct);
-  const showProgress = !isAwardedWindow && clampedPct > 0;
+  const clampedPct = meterPct === null ? 0 : clampMeterPct(meterPct);
+  const showProgress = meterPct !== null && !isAwardedWindow && clampedPct > 0;
 
   return (
     <div className="relative flex h-[4.5rem] w-[4.5rem] sm:h-[5rem] sm:w-[5rem] shrink-0 items-center justify-center">
@@ -375,8 +378,8 @@ function DailyJackpotIcon({ meterPct, isAwardedWindow }: CrestProgressProps) {
 
 function WeeklyJackpotIcon({ meterPct, isAwardedWindow }: CrestProgressProps) {
   const gradId = useId();
-  const clampedPct = clampMeterPct(meterPct);
-  const showProgress = !isAwardedWindow && clampedPct > 0;
+  const clampedPct = meterPct === null ? 0 : clampMeterPct(meterPct);
+  const showProgress = meterPct !== null && !isAwardedWindow && clampedPct > 0;
 
   return (
     <div className="relative flex h-[4.5rem] w-[4.5rem] sm:h-[5rem] sm:w-[5rem] shrink-0 items-center justify-center">
@@ -448,12 +451,13 @@ export const HeaderJackpots = React.memo(function HeaderJackpots({
     return () => window.clearInterval(id);
   }, [isPageVisible]);
 
-  const dailyWindow = useMemo(() => {
+  const dailyWindow = useMemo<JackpotWindowInfo>(() => {
     if (jackpotInfo.surgeActiveRounds != null) {
       const rounds = Math.max(0, Math.floor(jackpotInfo.surgeActiveRounds));
       return {
-        pct: Math.min(100, (rounds / SURGE_CYCLE_ROUNDS) * 100),
-        leftLabel: `${ROUND_FORMATTER.format(rounds)} active rnd · 1/120 · vol-weighted`,
+        pct: null,
+        activeRounds: rounds,
+        leftLabel: `${ROUND_FORMATTER.format(rounds)} active rnd · vol-weighted (EV-capped <=1/60)`,
       };
     }
     // Legacy fallback: V11 stores surgeWindowStart (Unix timestamp seconds >= 1e9), V10 stores UTC day index (< 1e9).
@@ -466,7 +470,7 @@ export const HeaderJackpots = React.memo(function HeaderJackpots({
       const m = Math.floor((leftMs % 3_600_000) / 60_000);
       return {
         pct: Math.min(100, (elapsed / surgeMs) * 100),
-        leftLabel: leftMs === 0 ? "Pity ready" : `${h}h ${m}m left`,
+        leftLabel: leftMs === 0 ? "Vol-weighted roll" : `${h}h ${m}m left`,
       };
     }
     const dayMs = 86_400_000;
@@ -477,12 +481,13 @@ export const HeaderJackpots = React.memo(function HeaderJackpots({
     return { pct: (elapsed / dayMs) * 100, leftLabel: `${h}h ${m}m left` };
   }, [nowMs, jackpotInfo.lastDailyDay, jackpotInfo.surgeActiveRounds]);
 
-  const weeklyWindow = useMemo(() => {
+  const weeklyWindow = useMemo<JackpotWindowInfo>(() => {
     if (jackpotInfo.grandActiveRounds != null) {
       const rounds = Math.max(0, Math.floor(jackpotInfo.grandActiveRounds));
       return {
-        pct: Math.min(100, (rounds / GRAND_CYCLE_ROUNDS) * 100),
-        leftLabel: `${ROUND_FORMATTER.format(rounds)} active rnd · 1/4,320 · vol-weighted`,
+        pct: null,
+        activeRounds: rounds,
+        leftLabel: `${ROUND_FORMATTER.format(rounds)} active rnd · vol-weighted (EV-capped <=1/60)`,
       };
     }
     // Legacy fallback: V11 stores grandWindowStart (Unix timestamp seconds >= 1e9, 3-day / 72h window), V10 stores UTC week index.
@@ -495,7 +500,7 @@ export const HeaderJackpots = React.memo(function HeaderJackpots({
       const h = Math.floor((leftMs % 86_400_000) / 3_600_000);
       return {
         pct: Math.min(100, (elapsed / grandMs) * 100),
-        leftLabel: leftMs === 0 ? "Pity ready" : `${d}d ${h}h left`,
+        leftLabel: leftMs === 0 ? "Vol-weighted roll" : `${d}d ${h}h left`,
       };
     }
     const weekMs = 604_800_000;

@@ -125,7 +125,7 @@ const faqData: FAQItem[] = [
   {
     category: "Betting & Strategy",
     q: "Can I cancel or change a bet after placing it?",
-    a: "No. Once a bet is on-chain, it's final. Double-check the tile and amount before clicking.",
+    a: "Once a manual bet for the current round is on-chain, it is final and cannot be changed or cancelled. However, prepaid Batch Standing Orders can be cancelled anytime via cancelStandingOrder() for a 100% refund of remaining unplayed future rounds.",
   },
   {
     category: "Betting & Strategy",
@@ -238,7 +238,7 @@ const faqData: FAQItem[] = [
   {
     category: "Chat & Social",
     q: "How do I set my chat name and avatar?",
-    a: "Open the chat widget, then click the gear icon. You can set a custom name and upload an avatar. Your profile is linked to your wallet and synced to chat profile storage, so it restores even after local cache clear.",
+    a: "Open the chat widget, then click the profile icon. You can set a custom name and upload an avatar. Your profile is linked to your wallet and synced to chat profile storage, so it restores even after local cache clear.",
   },
   {
     category: "Chat & Social",

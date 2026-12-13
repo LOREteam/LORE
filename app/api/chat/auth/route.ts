@@ -20,7 +20,7 @@ import { applyNoStoreHeaders } from "../../_lib/responseHeaders";
 import { logRouteError } from "../../_lib/routeError";
 import { enforceSharedRateLimit } from "../../_lib/sharedRateLimit";
 import { acquireExternalExpiringLock, requiresExternalSharedLock } from "../../_lib/externalRateLimit";
-import { clearChatSession, issueChatSession, readChatSession } from "../../_lib/chatSession";
+import { clearChatSession, issueChatSession, readChatSession, revokeChatSession } from "../../_lib/chatSession";
 import {
   acquireExpiringLock,
   getMetaBigInt,
@@ -310,6 +310,7 @@ export async function DELETE(request: NextRequest) {
   }
 
   const response = applyNoStoreHeaders(NextResponse.json({ ok: true }), { varyCookie: true });
+  revokeChatSession(request);
   clearChatSession(response);
   return response;
 }

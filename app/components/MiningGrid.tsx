@@ -723,41 +723,66 @@ function MiningGridView({
     playStoneShatter,
   ]);
 
+  const revealVfxPreloadedRef = useRef(false);
+  const veinVariantsPreloadedRef = useRef(false);
+
   useEffect(() => {
     if (typeof window === "undefined") return;
-    const runPreload = () => {
+    // Eagerly preload only core above-the-fold tile states (~8 assets) so we stay well below
+    // MAX_DECODED_SPRITES (96) on mount and avoid decoding 61 variants + shatter VFX upfront.
+    const runCorePreload = () => {
       preloadRasterAssets([
         UI_ASSETS.tiles.base,
         UI_ASSETS.tiles.selected,
         UI_ASSETS.tiles.sweep,
-        ...TILE_VEIN_VARIANTS,
-        ...TILE_VEIN_MASKS,
-        ...TILE_RESONANT_VARIANTS,
-        ...TILE_RESONANT_MASKS,
-        ...TILE_RESONANT_PERSONAL_VARIANTS,
-        ...TILE_RESONANT_PERSONAL_MASKS,
-        UI_ASSETS.tiles.vfxShatterAmber,
-        UI_ASSETS.tiles.vfxShatterGeode,
-        UI_ASSETS.tiles.vfxDustSmoke,
-        ...UI_ASSETS.tiles.vfxRocks,
-        UI_ASSETS.tiles.vfxCrystals.cyan1,
-        UI_ASSETS.tiles.vfxCrystals.cyan2,
-        UI_ASSETS.tiles.vfxCrystals.gold,
-        UI_ASSETS.tiles.vfxCrystals.amber,
+        UI_ASSETS.tiles.veins,
+        TILE_VEIN_MASKS[0],
+        UI_ASSETS.tiles.resonant,
+        UI_ASSETS.tiles.resonantPersonal,
       ]);
-      preloadShatterVfxAssets();
     };
     const idleApi = window as unknown as {
       requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
       cancelIdleCallback?: (id: number) => void;
     };
     if (typeof idleApi.requestIdleCallback === "function") {
-      const idleId = idleApi.requestIdleCallback(runPreload, { timeout: 2000 });
+      const idleId = idleApi.requestIdleCallback(runCorePreload, { timeout: 2000 });
       return () => idleApi.cancelIdleCallback?.(idleId);
     }
-    const timerId = window.setTimeout(runPreload, 1200);
+    const timerId = window.setTimeout(runCorePreload, 1200);
     return () => window.clearTimeout(timerId);
   }, []);
+
+  useEffect(() => {
+    if (typeof window === "undefined" || veinVariantsPreloadedRef.current) return;
+    if (!hasPoolActivity && selectedTiles.length === 0) return;
+    veinVariantsPreloadedRef.current = true;
+    preloadRasterAssets([
+      ...TILE_VEIN_VARIANTS,
+      ...TILE_VEIN_MASKS,
+    ]);
+  }, [hasPoolActivity, selectedTiles.length]);
+
+  useEffect(() => {
+    if (typeof window === "undefined" || revealVfxPreloadedRef.current) return;
+    if (!isRevealing) return;
+    revealVfxPreloadedRef.current = true;
+    preloadRasterAssets([
+      ...TILE_RESONANT_VARIANTS,
+      ...TILE_RESONANT_MASKS,
+      ...TILE_RESONANT_PERSONAL_VARIANTS,
+      ...TILE_RESONANT_PERSONAL_MASKS,
+      UI_ASSETS.tiles.vfxShatterAmber,
+      UI_ASSETS.tiles.vfxShatterGeode,
+      UI_ASSETS.tiles.vfxDustSmoke,
+      ...UI_ASSETS.tiles.vfxRocks,
+      UI_ASSETS.tiles.vfxCrystals.cyan1,
+      UI_ASSETS.tiles.vfxCrystals.cyan2,
+      UI_ASSETS.tiles.vfxCrystals.gold,
+      UI_ASSETS.tiles.vfxCrystals.amber,
+    ]);
+    preloadShatterVfxAssets();
+  }, [isRevealing]);
 
   useEffect(() => {
     const gridElement = gridRef.current;
@@ -1383,7 +1408,7 @@ const Tile = React.memo(function Tile({
       whileHover={whileHoverTarget}
       whileTap={!reducedMotion && isSelectable ? TILE_WHILE_TAP : undefined}
       transition={springTransition}
-      className={`ore-tile relative h-full w-full min-h-0 overflow-visible border-0 bg-transparent group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300/80 focus-visible:ring-offset-1 focus-visible:ring-offset-[#0d0c10] ${elevationClass} ${faded} ${disabledClass}`}
+      className={`ore-tile relative h-full w-full min-h-11 sm:min-h-0 overflow-visible border-0 bg-transparent group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300/80 focus-visible:ring-offset-1 focus-visible:ring-offset-[#0d0c10] ${elevationClass} ${faded} ${disabledClass}`}
     >
       <div
         ref={stage3dRef}

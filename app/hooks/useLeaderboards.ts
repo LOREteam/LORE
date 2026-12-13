@@ -41,7 +41,7 @@ function finiteNumber(value: unknown, fallback = 0): number {
 function normalizeLeaderboardEntries(value: unknown): LeaderboardEntry[] {
   if (!Array.isArray(value)) return [];
   return value
-    .map((item) => {
+    .map((item): LeaderboardEntry | null => {
       if (!item || typeof item !== "object") return null;
       const row = item as Record<string, unknown>;
       const address = typeof row.address === "string" ? row.address.trim() : "";
@@ -51,10 +51,11 @@ function normalizeLeaderboardEntries(value: unknown): LeaderboardEntry[] {
         rank: Math.max(0, Math.trunc(finiteNumber(row.rank))),
         address,
         ...(typeof row.name === "string" && row.name.trim() ? { name: row.name.trim() } : {}),
+        ...(row.verifiedHuman === true ? { verifiedHuman: true } : {}),
         value: String(row.value ?? "0"),
         valueNum: finiteNumber(row.valueNum),
         ...(extra ? { extra } : {}),
-      } satisfies LeaderboardEntry;
+      };
     })
     .filter((entry): entry is LeaderboardEntry => entry !== null);
 }
@@ -93,7 +94,18 @@ export function normalizeLeaderboardsData(value: unknown): LeaderboardsData {
 }
 
 function leaderboardEntryArrayEqual<
-  T extends { address?: string; value?: string; valueNum?: number; extra?: string; rank?: number; tileId?: number; wins?: number; pct?: number }
+  T extends {
+    address?: string;
+    name?: string;
+    verifiedHuman?: boolean;
+    value?: string;
+    valueNum?: number;
+    extra?: string;
+    rank?: number;
+    tileId?: number;
+    wins?: number;
+    pct?: number;
+  }
 >(left: T[], right: T[]) {
   if (left.length !== right.length) return false;
   for (let index = 0; index < left.length; index += 1) {
@@ -101,6 +113,8 @@ function leaderboardEntryArrayEqual<
     const b = right[index];
     if (
       a.address !== b.address ||
+      a.name !== b.name ||
+      Boolean(a.verifiedHuman) !== Boolean(b.verifiedHuman) ||
       a.value !== b.value ||
       a.valueNum !== b.valueNum ||
       a.extra !== b.extra ||

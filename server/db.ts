@@ -742,6 +742,10 @@ function bootstrapSchema() {
       ON scoped_jackpots(scope, kind, epoch DESC, block_number DESC);
     CREATE INDEX IF NOT EXISTS idx_scoped_standing_orders_scope_end
       ON scoped_standing_orders(scope, end_epoch, cancelled_from_epoch);
+    CREATE INDEX IF NOT EXISTS idx_scoped_standing_orders_scope_end_start
+      ON scoped_standing_orders(scope, end_epoch, start_epoch);
+    CREATE INDEX IF NOT EXISTS idx_scoped_standing_orders_scope_user_block
+      ON scoped_standing_orders(scope, user, block_number DESC, log_index DESC);
     CREATE INDEX IF NOT EXISTS idx_scoped_standing_orders_scope_settled
       ON scoped_standing_orders(scope, settled_block_number);
     CREATE INDEX IF NOT EXISTS idx_scoped_standing_orders_scope_cancelled

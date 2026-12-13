@@ -17,7 +17,13 @@ import {
 } from "../_lib/runtimeMetrics";
 import { loadRewardMapsForUserEpochs } from "../_lib/rewardSummary";
 import * as storageModule from "../../../server/storage";
-import { getCanonicalLastIndexedBlock, getMetaBigInt, getMetaNumber, getUserBetsMap } from "../../../server/storage";
+import {
+  getCanonicalLastIndexedBlock,
+  getMetaBigInt,
+  getMetaNumber,
+  getUserBetsMap,
+  type UserLifetimeAchievementStats,
+} from "../../../server/storage";
 import {
   CONTRACT_ADDRESS,
   CONTRACT_DEPLOY_BLOCK,
@@ -91,10 +97,13 @@ type EpochInfoRow = {
 
 type RewardInfoRow = {
   reward: string;
+  winReward?: string;
+  nearMissReward?: string;
   winningTile: number;
   rewardPool: string;
   winningTilePool: string;
   userWinningAmount: string;
+  adjacentUserStake?: string;
 };
 
 type DepositsSuccessPayload = {
@@ -107,6 +116,7 @@ type DepositsSuccessPayload = {
   rewards?: Record<string, RewardInfoRow>;
   rewardsStatus?: "available" | "unavailable";
   firstBetWon?: boolean;
+  lifetimeStats?: UserLifetimeAchievementStats;
 };
 
 type DepositsErrorPayload = {
@@ -577,15 +587,25 @@ async function buildDepositsPayload(
   }
 
   deposits = sortDepositsDesc(deposits).slice(0, 5000);
+  const lifetimeStats =
+    typeof storageModule.getUserLifetimeAchievementStats === "function"
+      ? storageModule.getUserLifetimeAchievementStats(user)
+      : undefined;
+  const lifetimeStatsField =
+    lifetimeStats && (deposits.length > 0 || lifetimeStats.uniqueEpochsCount > 0)
+      ? { lifetimeStats }
+      : {};
   const firstBetWon =
-    deposits.length > 0 && typeof storageModule.getUserEarliestBetWon === "function"
-      ? storageModule.getUserEarliestBetWon(user)
-      : false;
+    lifetimeStats
+      ? lifetimeStats.firstBetWon === true
+      : deposits.length > 0 && typeof storageModule.getUserEarliestBetWon === "function"
+        ? storageModule.getUserEarliestBetWon(user)
+        : false;
   const firstBetWonField = firstBetWon ? { firstBetWon: true } : {};
 
   if (!includeRewards || deposits.length === 0) {
     return {
-      payload: { deposits, ...provenance, ...firstBetWonField },
+      payload: { deposits, ...provenance, ...firstBetWonField, ...lifetimeStatsField },
       recoveryNeeded: shouldAttemptRecovery,
     };
   }
@@ -605,6 +625,7 @@ async function buildDepositsPayload(
         deposits,
         ...provenance,
         ...firstBetWonField,
+        ...lifetimeStatsField,
         epochs: {},
         rewards: {},
         rewardsStatus: "unavailable",
@@ -637,6 +658,7 @@ async function buildDepositsPayload(
           deposits,
           ...provenance,
           ...firstBetWonField,
+          ...lifetimeStatsField,
           epochs: {},
           rewards: {},
           rewardsStatus: "unavailable",
@@ -649,6 +671,7 @@ async function buildDepositsPayload(
         deposits,
         ...provenance,
         ...firstBetWonField,
+        ...lifetimeStatsField,
         epochs: rewardSummary.epochs,
         rewards: rewardSummary.rewards,
         rewardsStatus: "available",
@@ -663,6 +686,7 @@ async function buildDepositsPayload(
         deposits,
         ...provenance,
         ...firstBetWonField,
+        ...lifetimeStatsField,
         epochs: {},
         rewards: {},
         rewardsStatus: "unavailable",

@@ -36,9 +36,6 @@ const UTC_HMS_FORMATTER = new Intl.DateTimeFormat("en-GB", {
   hour12: false,
   timeZone: "UTC",
 });
-// Exact measured inner crystal slanted edges [topPct, botPct] for solid timer-bar-*.webp (640x104)
-const TIMER_BAR_LEFT_EDGE: readonly [number, number] = [15.85, 1.65];
-const TIMER_BAR_RIGHT_EDGE: readonly [number, number] = [98.1, 84.25];
 const DEMO_JACKPOT_INFO: JackpotDisplayInfo = {
   dailyPool: 1250,
   weeklyPool: 14800,
@@ -51,16 +48,6 @@ const DEMO_JACKPOT_INFO: JackpotDisplayInfo = {
   surgeActiveRounds: 42,
   grandActiveRounds: 1440,
 };
-
-function interpolateTimerSeam(ratio: number): readonly [number, number] {
-  const clamped = Math.min(1, Math.max(0, ratio));
-  if (clamped <= 0) return [0, 0];
-  if (clamped >= 1) return [100, 100];
-  return [
-    Number((TIMER_BAR_LEFT_EDGE[0] + (TIMER_BAR_RIGHT_EDGE[0] - TIMER_BAR_LEFT_EDGE[0]) * clamped).toFixed(2)),
-    Number((TIMER_BAR_LEFT_EDGE[1] + (TIMER_BAR_RIGHT_EDGE[1] - TIMER_BAR_LEFT_EDGE[1]) * clamped).toFixed(2)),
-  ];
-}
 
 const PrivyModalStatusBridge = dynamic(() => import("./PrivyModalStatusBridge"), { ssr: false });
 
@@ -369,22 +356,11 @@ export const Header = React.memo(function Header({
       .catch(() => {});
   }, [embeddedWalletAddress]);
   const activeJackpotInfo = isDemoRoundActive ? DEMO_JACKPOT_INFO : jackpotInfo;
-  const effectiveRolloverAmount = isDemoRoundActive ? 0 : rolloverAmount;
   const effectiveLiveStateReady = isDemoRoundActive ? true : liveStateReady;
   const effectiveColdBootDefaults = isDemoRoundActive ? false : coldBootDefaults;
-  const mobileDisplayRollover =
-    effectiveRolloverAmount > 0
-      ? effectiveRolloverAmount
-      : !effectiveLiveStateReady && effectiveColdBootDefaults && realTotalStaked > 0
-        ? realTotalStaked
-        : 0;
   const mobileTotalPoolDisplay = useMemo(
     () => formatCompactTokenDisplay(realTotalStaked, { decimals: 2 }),
     [realTotalStaked],
-  );
-  const mobileRolloverDisplay = useMemo(
-    () => formatCompactTokenDisplay(mobileDisplayRollover, { decimals: 2 }),
-    [mobileDisplayRollover],
   );
 
   const statusVisualKind: StatusMedallionKind = isDemoRoundActive
@@ -643,14 +619,6 @@ export const Header = React.memo(function Header({
                     ) : (
                       <span className="inline-block h-3.5 w-16 animate-pulse rounded bg-white/10" />
                     )}
-                    {mobileDisplayRollover > 0 && (
-                      <span
-                        className="lore-hud-number shrink-0 text-[11px] font-bold text-emerald-300"
-                        title={`Rollover +${mobileRolloverDisplay.full} LINEA`}
-                      >
-                        +{mobileRolloverDisplay.compact} rollover
-                      </span>
-                    )}
                   </div>
                 </div>
               )}
@@ -738,85 +706,24 @@ const CrystalFuseTimerBar = React.memo(function CrystalFuseTimerBar({
 }) {
   const safeTotal = total !== null && total > 0 ? total : Math.max(10, remaining);
   const discreteRatio = isSealing ? 0 : Math.min(1, Math.max(0, remaining / safeTotal));
+  const isUrgent = !isSealing && discreteRatio > 0 && discreteRatio <= 0.28;
+  const isActive = !isSealing && discreteRatio > 0.002;
 
-  // Direct DOM-ref 60fps burn (ZERO React setState per animation frame!)
-  const smoothRatioRef = useRef(discreteRatio);
   const lastRemainingRef = useRef(remaining);
   const lastTickTimeRef = useRef<number>(0);
-  const cadenceMsRef = useRef<number>(1000);
-  const litClipRef = useRef<HTMLDivElement | null>(null);
-  const shimmerClipRef = useRef<HTMLDivElement | null>(null);
-  const frontierRef = useRef<HTMLDivElement | null>(null);
-  const frontierGlowLineRef = useRef<SVGLineElement | null>(null);
-  const frontierCoreLineRef = useRef<SVGLineElement | null>(null);
-
-  const [isUrgent, setIsUrgent] = useState(() => !isSealing && discreteRatio > 0 && discreteRatio <= 0.28);
-  const urgentRef = useRef(isUrgent);
-
-  const applyRatioToDom = useCallback((ratioVal: number, sealing: boolean) => {
-    const active = !sealing && ratioVal > 0.002;
-    const [seamTop, seamBot] = interpolateTimerSeam(ratioVal);
-    const clipPath = !active
-      ? `polygon(0% 0%, ${TIMER_BAR_LEFT_EDGE[0]}% 0%, ${TIMER_BAR_LEFT_EDGE[1]}% 100%, 0% 100%)`
-      : ratioVal >= 0.998
-        ? "polygon(0% 0%, 100% 0%, 100% 100%, 0% 100%)"
-        : `polygon(0% 0%, ${seamTop}% 0%, ${seamBot}% 100%, 0% 100%)`;
-
-    const edgeXTop = Number((seamTop + (seamBot - seamTop) * 0.18).toFixed(2));
-    const edgeXBot = Number((seamTop + (seamBot - seamTop) * 0.82).toFixed(2));
-    const leftInnerTop = Number(
-      (TIMER_BAR_LEFT_EDGE[0] + (TIMER_BAR_LEFT_EDGE[1] - TIMER_BAR_LEFT_EDGE[0]) * 0.18).toFixed(2),
-    );
-    const leftInnerBot = Number(
-      (TIMER_BAR_LEFT_EDGE[0] + (TIMER_BAR_LEFT_EDGE[1] - TIMER_BAR_LEFT_EDGE[0]) * 0.82).toFixed(2),
-    );
-    const rightInnerTop =
-      ratioVal >= 0.998
-        ? Number((TIMER_BAR_RIGHT_EDGE[0] + (TIMER_BAR_RIGHT_EDGE[1] - TIMER_BAR_RIGHT_EDGE[0]) * 0.18).toFixed(2))
-        : edgeXTop;
-    const rightInnerBot =
-      ratioVal >= 0.998
-        ? Number((TIMER_BAR_RIGHT_EDGE[0] + (TIMER_BAR_RIGHT_EDGE[1] - TIMER_BAR_RIGHT_EDGE[0]) * 0.82).toFixed(2))
-        : edgeXBot;
-    const shimmerClipPath = `polygon(${leftInnerTop}% 20%, ${rightInnerTop}% 20%, ${rightInnerBot}% 80%, ${leftInnerBot}% 80%)`;
-    const seamSlantDx = String(Number((edgeXBot - edgeXTop).toFixed(2)));
-
-    if (litClipRef.current) {
-      litClipRef.current.style.clipPath = clipPath;
-      litClipRef.current.style.opacity = active ? "1" : "0";
-    }
-    if (shimmerClipRef.current) {
-      shimmerClipRef.current.style.clipPath = shimmerClipPath;
-    }
-    if (frontierRef.current) {
-      const showFrontier = !sealing && ratioVal > 0.015 && ratioVal < 0.992;
-      frontierRef.current.style.opacity = showFrontier ? "1" : "0";
-      if (showFrontier) {
-        frontierRef.current.style.transform = `translate3d(${edgeXTop}%, 0, 0)`;
-        frontierGlowLineRef.current?.setAttribute("x2", seamSlantDx);
-        frontierCoreLineRef.current?.setAttribute("x2", seamSlantDx);
-      }
-    }
-
-    const nextUrgent = !sealing && ratioVal > 0 && ratioVal <= 0.28;
-    if (nextUrgent !== urgentRef.current) {
-      urgentRef.current = nextUrgent;
-      setIsUrgent(nextUrgent);
-    }
-  }, []);
+  const cadenceMsRef = useRef<number>(1100);
+  const [transitionDurationMs, setTransitionDurationMs] = useState(0);
 
   useEffect(() => {
     if (reducedMotion || !isPageVisible || isSealing || remaining <= 0) {
-      smoothRatioRef.current = discreteRatio;
       lastRemainingRef.current = remaining;
-      applyRatioToDom(discreteRatio, isSealing);
+      setTransitionDurationMs(0);
       return;
     }
 
     const now = performance.now();
     const prevRem = lastRemainingRef.current;
-    const isNewRoundReset = remaining > prevRem + 1 || discreteRatio > smoothRatioRef.current + 0.08;
-
+    const isNewRoundReset = remaining > prevRem + 1;
     if (prevRem > remaining && lastTickTimeRef.current > 0) {
       const elapsed = now - lastTickTimeRef.current;
       const perUnit = elapsed / Math.max(1, prevRem - remaining);
@@ -827,59 +734,22 @@ const CrystalFuseTimerBar = React.memo(function CrystalFuseTimerBar({
     lastRemainingRef.current = remaining;
     lastTickTimeRef.current = now;
 
-    const startRatio = isNewRoundReset
-      ? discreteRatio
-      : Math.min(discreteRatio, Math.max(smoothRatioRef.current, discreteRatio - 1 / safeTotal));
-    const endRatio = Math.max(0, (remaining - 1) / safeTotal);
-    const spanMs = Math.max(700, Math.min(2600, cadenceMsRef.current));
-
-    smoothRatioRef.current = startRatio;
-    applyRatioToDom(startRatio, false);
-
-    let rafId = 0;
-    const step = (ts: number) => {
-      const t = Math.min(1, Math.max(0, (ts - now) / spanMs));
-      const next = startRatio + (endRatio - startRatio) * t;
-      smoothRatioRef.current = next;
-      applyRatioToDom(next, false);
-      if (t < 1) {
-        rafId = requestAnimationFrame(step);
-      }
-    };
-    rafId = requestAnimationFrame(step);
-
-    return () => cancelAnimationFrame(rafId);
-  }, [remaining, safeTotal, discreteRatio, isSealing, reducedMotion, isPageVisible, applyRatioToDom]);
-
-  const initialRatio = reducedMotion || isSealing ? discreteRatio : smoothRatioRef.current;
-  const isActive = !isSealing && initialRatio > 0.002;
-  const [seamTop, seamBot] = interpolateTimerSeam(initialRatio);
-  const initialClipPath = !isActive
-    ? `polygon(0% 0%, ${TIMER_BAR_LEFT_EDGE[0]}% 0%, ${TIMER_BAR_LEFT_EDGE[1]}% 100%, 0% 100%)`
-    : initialRatio >= 0.998
-      ? "polygon(0% 0%, 100% 0%, 100% 100%, 0% 100%)"
-      : `polygon(0% 0%, ${seamTop}% 0%, ${seamBot}% 100%, 0% 100%)`;
+    if (isNewRoundReset) {
+      setTransitionDurationMs(0);
+    } else {
+      setTransitionDurationMs(Math.round(Math.max(450, Math.min(1800, cadenceMsRef.current))));
+    }
+  }, [remaining, isSealing, reducedMotion, isPageVisible]);
 
   const activeSpriteSrc = isUrgent ? UI_ASSETS.header.timerBarUrgent : UI_ASSETS.header.timerBarLit;
-  const edgeXTop = Number((seamTop + (seamBot - seamTop) * 0.18).toFixed(2));
-  const edgeXBot = Number((seamTop + (seamBot - seamTop) * 0.82).toFixed(2));
-  const leftInnerTop = Number(
-    (TIMER_BAR_LEFT_EDGE[0] + (TIMER_BAR_LEFT_EDGE[1] - TIMER_BAR_LEFT_EDGE[0]) * 0.18).toFixed(2),
-  );
-  const leftInnerBot = Number(
-    (TIMER_BAR_LEFT_EDGE[0] + (TIMER_BAR_LEFT_EDGE[1] - TIMER_BAR_LEFT_EDGE[0]) * 0.82).toFixed(2),
-  );
-  const rightInnerTop =
-    initialRatio >= 0.998
-      ? Number((TIMER_BAR_RIGHT_EDGE[0] + (TIMER_BAR_RIGHT_EDGE[1] - TIMER_BAR_RIGHT_EDGE[0]) * 0.18).toFixed(2))
-      : edgeXTop;
-  const rightInnerBot =
-    initialRatio >= 0.998
-      ? Number((TIMER_BAR_RIGHT_EDGE[0] + (TIMER_BAR_RIGHT_EDGE[1] - TIMER_BAR_RIGHT_EDGE[0]) * 0.82).toFixed(2))
-      : edgeXBot;
-  const initialShimmerClip = `polygon(${leftInnerTop}% 20%, ${rightInnerTop}% 20%, ${rightInnerBot}% 80%, ${leftInnerBot}% 80%)`;
-  const seamSlantDx = Number((edgeXBot - edgeXTop).toFixed(2));
-  const showInitialFrontier = !isSealing && initialRatio > 0.015 && initialRatio < 0.992;
+  const showFrontier = !isSealing && discreteRatio > 0.015 && discreteRatio < 0.992;
+  const hiddenPct = ((1 - discreteRatio) * 100).toFixed(2);
+  const drawerTransform = `translate3d(-${hiddenPct}%, 0, 0)`;
+  const counterTransform = `translate3d(${hiddenPct}%, 0, 0)`;
+  const transitionTiming =
+    transitionDurationMs > 0
+      ? `transform ${transitionDurationMs}ms linear, opacity 150ms ease`
+      : "opacity 150ms ease";
 
   return (
     <div
@@ -887,44 +757,53 @@ const CrystalFuseTimerBar = React.memo(function CrystalFuseTimerBar({
       aria-hidden="true"
       title={title}
     >
-      <div className="relative aspect-[640/104] w-full max-w-[23.5rem] max-h-[2.55rem] select-none overflow-visible">
+      <div className="relative aspect-[640/104] w-full max-w-[23.5rem] max-h-[2.55rem] select-none overflow-hidden">
         <RasterLayer
           src={UI_ASSETS.header.timerBarEmpty}
           fit="fill"
           className={isSealing && !reducedMotion ? "animate-pulse" : undefined}
         />
 
+        {/* GPU-composited counter-translated drawer: 1:1 un-squashed sprite reveal, zero rAF, zero clipPath */}
         <div
-          ref={litClipRef}
           className="pointer-events-none absolute inset-0 overflow-hidden"
-          style={{ clipPath: initialClipPath, opacity: isActive ? 1 : 0 }}
+          style={{
+            transform: drawerTransform,
+            transition: transitionTiming,
+            opacity: isActive ? 1 : 0,
+            willChange: isActive && !reducedMotion ? "transform" : undefined,
+          }}
         >
-          <RasterLayer src={activeSpriteSrc} fit="fill" />
+          <div
+            className="pointer-events-none absolute inset-0"
+            style={{
+              transform: counterTransform,
+              transition: transitionTiming,
+              willChange: isActive && !reducedMotion ? "transform" : undefined,
+            }}
+          >
+            <RasterLayer src={activeSpriteSrc} fit="fill" />
+            {!reducedMotion && isPageVisible && isActive && !isSealing && (
+              <div className="pointer-events-none absolute inset-0 z-10 overflow-hidden">
+                <div
+                  className="lore-timer-shimmer pointer-events-none absolute inset-y-[18%] -left-1/3 w-1/3"
+                  style={{
+                    background: isUrgent
+                      ? "linear-gradient(108deg, transparent 0%, rgba(255,247,196,0.34) 48%, rgba(255,255,255,0.48) 52%, transparent 100%)"
+                      : "linear-gradient(108deg, transparent 0%, rgba(207,250,254,0.28) 48%, rgba(255,255,255,0.44) 52%, transparent 100%)",
+                  }}
+                />
+              </div>
+            )}
+          </div>
         </div>
 
-        {!reducedMotion && isPageVisible && isActive && !isSealing && (
-          <div
-            ref={shimmerClipRef}
-            className="pointer-events-none absolute inset-0 z-10 overflow-hidden"
-            style={{ clipPath: initialShimmerClip }}
-          >
-            <div
-              className="lore-timer-shimmer pointer-events-none absolute inset-y-[18%] -left-1/3 w-1/3"
-              style={{
-                background: isUrgent
-                  ? "linear-gradient(108deg, transparent 0%, rgba(255,247,196,0.34) 48%, rgba(255,255,255,0.48) 52%, transparent 100%)"
-                  : "linear-gradient(108deg, transparent 0%, rgba(207,250,254,0.28) 48%, rgba(255,255,255,0.44) 52%, transparent 100%)",
-              }}
-            />
-          </div>
-        )}
-
         <div
-          ref={frontierRef}
           className="pointer-events-none absolute inset-0 z-20"
           style={{
-            opacity: showInitialFrontier ? 1 : 0,
-            transform: `translate3d(${edgeXTop}%, 0, 0)`,
+            opacity: showFrontier ? 1 : 0,
+            transform: `translate3d(${(discreteRatio * 100).toFixed(2)}%, 0, 0)`,
+            transition: transitionTiming,
           }}
         >
           <svg
@@ -933,9 +812,8 @@ const CrystalFuseTimerBar = React.memo(function CrystalFuseTimerBar({
             className="h-full w-full overflow-visible"
           >
             <line
-              ref={frontierGlowLineRef}
               x1={0}
-              x2={seamSlantDx}
+              x2={-6}
               y1="18"
               y2="82"
               stroke={isUrgent ? "#fbbf24" : "#38e8ff"}
@@ -945,9 +823,8 @@ const CrystalFuseTimerBar = React.memo(function CrystalFuseTimerBar({
               vectorEffect="non-scaling-stroke"
             />
             <line
-              ref={frontierCoreLineRef}
               x1={0}
-              x2={seamSlantDx}
+              x2={-6}
               y1="18"
               y2="82"
               stroke={isUrgent ? "#fef3c7" : "#d6fcff"}

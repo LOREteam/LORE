@@ -25,7 +25,7 @@ export interface AutoMineUiState {
 }
 
 export interface ManualBetLifecycleStage {
-  step: "settling" | "approving" | "signing" | "confirming" | "confirmed";
+  step: "preparing" | "settling" | "approving" | "signing" | "confirming" | "confirmed";
   hadApproval: boolean;
   txHash: `0x${string}` | null;
 }

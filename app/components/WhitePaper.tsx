@@ -50,8 +50,8 @@ export const WhitePaper = React.memo(function WhitePaper() {
                 alt="KAEL – The First Miner"
                 width={220}
                 height={165}
+                sizes="(max-width: 640px) 100vw, 192px"
                 priority
-                unoptimized
                 className="h-full w-full object-cover object-top"
               />
             </div>
@@ -179,7 +179,7 @@ export const WhitePaper = React.memo(function WhitePaper() {
           </InfoBox>
           <InfoBox title="Near-Miss, Season XP & Protocol Fee">
             0.95% of fresh stake funds the round&apos;s <B>Near-Miss pool</B>, divided proportionally among players on tiles orthogonally adjacent (up/down/left/right) to the winning tile (if none hit adjacent tiles, it goes into the Season XP Merkle pool).
-            1.00% feeds the <B>Weekly Season XP Merkle pool</B> (<Code>xpMerklePool</Code>), 1.00% accrues to the timelocked treasury recipient, and 0.05% rewards the resolver into <Code>vaultBalance</Code> (the bettor whose next-epoch bet settles the round in 1 tx, or the <Code>resolveEpoch</Code> caller; split 0.02%/0.03% only in the &gt;255-block <Code>commitResolve</Code> / <Code>revealResolve</Code> fallback). There is 0% token burn.
+            1.00% feeds the <B>Weekly Season XP Merkle pool</B> (<Code>xpMerklePool</Code>), 1.00% accrues to the timelocked treasury recipient, and 0.05% rewards the resolver into <Code>vaultBalance</Code> (the bettor whose next-epoch bet settles the round in 1 tx, or the <Code>resolveEpoch</Code> caller; split 0.02%/0.03% only in the &gt;8,191-block EIP-2935 <Code>commitResolve</Code> / <Code>revealResolve</Code> fallback). There is 0% token burn.
           </InfoBox>
           <P>
             No one can print new tokens, freeze transfers, or blacklist your wallet - the token is simple and predictable.
@@ -307,7 +307,7 @@ export const WhitePaper = React.memo(function WhitePaper() {
           </P>
           <FormulaBlock />
           <P>
-            The <Accent>rewardPool</Accent> = 94% of fresh stake plus the full rollover if any legacy carry-over exists (in V11.7, missed winning tiles flow 70% into Surge and 30% into Grand without double fees).
+            The <Accent>rewardPool</Accent> = 94% of fresh stake (when nobody hits the winning tile, V11 overflows the 94% base reward 70% into Surge and 30% into Grand without charging fees twice; there is no legacy rollover carry-over).
             If a jackpot triggers on your round, the entire accumulated Surge or Grand jackpot pool is <B>added on top</B>.
           </P>
           <P>
@@ -319,7 +319,7 @@ export const WhitePaper = React.memo(function WhitePaper() {
             With 25 tiles and uniform betting, each tile has a ~4% chance of winning.
             Strategic players can analyze tile distribution (via Analytics) and concentrate
             bets on underpopulated tiles for better odds and higher payouts.
-            The jackpot adds an extra layer: every eligible multi-player winning round has an equal independent chance to also trigger Surge (1/120) or Grand (1/4,320).
+            The jackpot adds an extra layer: every eligible multi-player winning round (&gt;= 2 unique players) rolls volume-weighted, EV-capped odds (<Code>freshPool / max(targetVolume, 60 × pool)</Code>, capped at &lt;= 1/60) to trigger Surge or Grand — 1/120 and 1/4,320 at a 250 LINEA round under default 30,000 / 1,080,000 LINEA targets.
             More eligible winning rounds create more chances to be present when a jackpot triggers, but no result is guaranteed.
           </InfoBox>
         </Section>

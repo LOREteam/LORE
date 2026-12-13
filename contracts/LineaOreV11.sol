@@ -10,7 +10,7 @@ import "@openzeppelin/contracts/utils/cryptography/MerkleProof.sol";
 
 /**
  * @title LineaOreV11
- * @notice 5x5 mining grid with V11.7 Sybil-hardened, gas-optimized, Prague/EIP-2935-ready architecture:
+ * @notice 5x5 mining grid with V11.8 Sybil-hardened, gas-optimized, Prague/EIP-2935-ready architecture:
  *   - 94.00% Winners (missed winning tile overflows 70% Surge / 30% Grand instead of snipeable rollover)
  *   -  1.50% Surge Jackpot (volume-weighted, EV-capped <= 1.667% per round, >=2 unique bettors)
  *   -  1.50% Grand Jackpot (volume-weighted, EV-capped <= 1.667% per round, >=2 unique bettors)
@@ -32,11 +32,17 @@ contract LineaOreV11 is Ownable2Step, ReentrancyGuardTransient {
     uint256 private constant GRID_SIZE = 25;
     uint256 private constant GRID_SIDE = 5;
     uint32 private constant FULL_GRID_MASK = uint32((1 << 25) - 1);
-    uint256 public constant MIN_BET_PER_TILE = 1 ether;
+    uint256 private constant INITIAL_MIN_BET = 1 ether;
+    uint256 private constant MIN_BET_FLOOR = 0.1 ether;
+    uint256 private constant MIN_BET_CEILING = 100 ether;
     uint32 private constant MIN_JACKPOT_UNIQUE_BETTORS = 2;
-    uint256 private constant TARGET_SURGE_VOLUME = 30_000 ether;       // 120 * 250 LINEA (1/120 at 250 LINEA round)
-    uint256 private constant TARGET_GRAND_VOLUME = 1_080_000 ether;    // 4,320 * 250 LINEA (1/4,320 at 250 LINEA round)
-    uint256 private constant JACKPOT_EV_FLOOR_MULTIPLIER = 60;         // Max E[jackpot] = freshPool / 60 (1.6667%)
+    uint256 private constant INITIAL_SURGE_TARGET_VOLUME = 30_000 ether;   // 120 * 250 LINEA (1/120 at 250 LINEA round)
+    uint256 private constant MIN_SURGE_TARGET_VOLUME = 3_000 ether;
+    uint256 private constant MAX_SURGE_TARGET_VOLUME = 300_000 ether;
+    uint256 private constant INITIAL_GRAND_TARGET_VOLUME = 1_080_000 ether; // 4,320 * 250 LINEA (1/4,320 at 250 LINEA round)
+    uint256 private constant MIN_GRAND_TARGET_VOLUME = 108_000 ether;
+    uint256 private constant MAX_GRAND_TARGET_VOLUME = 10_800_000 ether;
+    uint256 private constant JACKPOT_EV_FLOOR_MULTIPLIER = 60;             // Max E[jackpot] = freshPool / 60 (1.6667%)
     uint256 private constant MISSED_TILE_SURGE_BPS = 7_000;            // 70% missed-tile baseRewardPool -> Surge, 30% -> Grand
     uint32 private constant MIN_STANDING_EPOCHS = 2;
     uint32 public constant MAX_STANDING_EPOCHS = 1000;
@@ -45,26 +51,13 @@ contract LineaOreV11 is Ownable2Step, ReentrancyGuardTransient {
     uint256 private constant MAX_TILE_POOL = type(uint96).max; // ~7.9e28 wei (79B LINEA), packs deltas in 1 slot
     uint256 private constant UINT112_MASK = type(uint112).max;
 
-    // Bit-packing flags for _activeBets[user] (uint64 epoch | uint32 tileMask | uint128 amount | flags)
-    uint256 private constant AB_WIN_CLAIMED = uint256(1) << 224;
-    uint256 private constant AB_NM_CLAIMED = uint256(1) << 225;
-    uint256 private constant AB_CLAIMED_BOTH = AB_WIN_CLAIMED | AB_NM_CLAIMED;
-    uint256 private constant AB_HAS_STANDING = uint256(1) << 226;
+    // Bit-packing flags for _activeBets[user] ([0..7] flags | [8..39] tileMask | [40..87] epoch | [128..255] amount)
+    uint256 private constant AB_WIN_CLAIMED = 1;
+    uint256 private constant AB_NM_CLAIMED = 2;
+    uint256 private constant AB_CLAIMED_BOTH = 3;
+    uint256 private constant AB_HAS_STANDING = 4;
 
-    // Bit-packing clear masks for _standingOrders[user] (uint40 start | uint40 end | uint40 settled | uint32 mask | uint104 amt)
-    uint256 private constant SO_END_CLEAR = ~(uint256(type(uint40).max) << 40);
-    uint256 private constant SO_SETTLED_CLEAR = ~(uint256(type(uint40).max) << 80);
-
-    // Bit-packing clear masks for _clockWord (uint48 ep | uint48 startT | uint48 endT | uint48 endB | uint32 blks | uint32 dur)
-    uint256 private constant CLOCK_CFG_MASK = ~uint256(0) << 192;
-    uint256 private constant CLOCK_BLOCKS_CLEAR = ~(uint256(type(uint32).max) << 192);
-    uint256 private constant CLOCK_DURATION_CLEAR = ~(uint256(type(uint32).max) << 224);
-
-    // Bit-packing clear masks for _epochScheduleDeltas[epoch]
-    uint256 private constant DELTA_ADD_CLEAR =
-        ~(uint256(type(uint96).max) | (uint256(type(uint16).max) << 192) | (uint256(type(uint16).max) << 224));
-    uint256 private constant DELTA_SUB_CLEAR =
-        ~((uint256(type(uint96).max) << 96) | (uint256(type(uint16).max) << 208) | (uint256(type(uint16).max) << 240));
+    uint256 private constant SCHED_BETTORS_SHIFT = 0;
 
     uint256 private constant BPS_DENOMINATOR = 10_000;
     uint256 private constant SURGE_JACKPOT_BPS = 150;   // 1.50%
@@ -86,6 +79,7 @@ contract LineaOreV11 is Ownable2Step, ReentrancyGuardTransient {
     uint256 private constant MAX_EPOCH_DURATION = 1 hours;
     uint256 private constant EPOCH_DURATION_TIMELOCK = 1 hours;
     uint256 private constant TREASURY_TIMELOCK = 24 hours;
+    uint256 private constant ECONOMICS_TIMELOCK = 24 hours;
     uint256 private constant SEASON_RECYCLE_DELAY = 30 days;
 
     struct EpochPacked {
@@ -112,39 +106,33 @@ contract LineaOreV11 is Ownable2Step, ReentrancyGuardTransient {
     // Slot 0: uint48 currentEpoch | uint48 startT | uint48 endT | uint48 endBlk | uint32 epochBlocks | uint32 epochDuration
     uint256 private _clockWord;
 
-    // Slot 1 (192 bits): jackpot round counters & windows
-    uint64 public surgeWindowStart;
-    uint64 public grandWindowStart;
-    uint32 public surgeActiveRounds;
-    uint32 public grandActiveRounds;
+    // Slot 1: [0..63] surgeWindowStart | [64..127] grandWindowStart | [128..159] surgeActiveRounds | [160..191] grandActiveRounds | [192..255] pendingEconomicsEta
+    uint256 private _jackpotStateWord;
 
-    // Slot 2 (256 bits): jackpot pools
-    uint128 private _surgeJackpotPool;
-    uint128 private _grandJackpotPool;
+    // Bounded 24h-timelocked economics (uint80 minBetPerTile | uint88 targetSurgeVolume | uint88 targetGrandVolume)
+    uint256 private _economicsWord;
+    uint256 private _pendingEconomicsWord;
 
-    // Slot 3 (256 bits): protocol pools
-    uint128 private _xpMerklePool;
-    uint128 private _pendingTreasuryFee;
+    // Slot 2: [0..127] surgeJackpotPool | [128..255] grandJackpotPool
+    uint256 private _jackpotPoolsWord;
 
-    // Slot 4 & 5: treasury governance
+    // Slot 3: [0..127] xpMerklePool | [128..255] pendingTreasuryFee
+    uint256 private _protocolPoolsWord;
+
+    // Slot 4 & 5: treasury governance ([0..159] pendingRecipient | [160..223] eta)
     address public treasuryRecipient;
-    address private _pendingTreasuryRecipient;
-    uint64 private _treasuryRecipientEta;
+    uint256 private _pendingTreasuryWord;
 
-    // Slot 6 (192 bits): pending timing governance
-    uint32 private _pendingEpochDuration;
-    uint64 public pendingEpochDurationEta;
-    uint32 private _pendingEpochBlocks;
-    uint64 public pendingEpochBlocksEta;
+    // Slot 6: [0..31] pendingEpochDuration | [32..79] pendingEpochDurationEta | [80..111] pendingEpochBlocks | [112..159] pendingEpochBlocksEta
+    uint256 private _pendingClockWord;
 
     // Level 1: fixed 13-slot generation-tagged manual tile pools (uint112 lo | uint112 hi | uint32 epochTag)
     uint256[13] private _activeTilePools;
 
-    // Level 3: fixed 13-slot running scheduled tile pools + 1-slot packed scheduled totals (96 + 96 + 32 = 224 bits)
+    // Level 3: fixed 13-slot running scheduled tile pools + 1-slot packed scheduled totals:
+    // [0..31] runningScheduledBettors | [32..127] runningScheduledTotalPool | [160..255] totalStandingEscrow
     uint256[13] private _runningScheduledTilePools;
-    uint96 private _runningScheduledTotalPool;
-    uint96 private _totalStandingEscrow;
-    uint32 private _runningScheduledBettors;
+    uint256 private _schedWord;
 
     mapping(uint256 => EpochPacked) private _epochs;
     mapping(uint256 => address) private _resolveCommitter;
@@ -220,12 +208,16 @@ contract LineaOreV11 is Ownable2Step, ReentrancyGuardTransient {
     event EpochBlocksQueued(uint256 newBlocks, uint64 eta);
     event EpochBlocksUpdated(uint256 newBlocks);
     event EpochBlocksCancelled();
+    event EconomicsQueued(uint256 minBetPerTile, uint256 targetSurgeVolume, uint256 targetGrandVolume, uint64 eta);
+    event EconomicsUpdated(uint256 minBetPerTile, uint256 targetSurgeVolume, uint256 targetGrandVolume);
+    event EconomicsCancelled();
 
     error InvalidTokenAddress();
     error InvalidInitialOwner();
     error InvalidTreasuryRecipient();
     error InvalidEpochDuration();
     error InvalidEpochBlocks();
+    error InvalidEconomicsParams();
     error OwnershipRenounceDisabled();
     error UnexpectedEpoch();
     error EpochEnded();
@@ -287,8 +279,13 @@ contract LineaOreV11 is Ownable2Step, ReentrancyGuardTransient {
                 (uint256(uint32(_epochBlocks)) << 192) |
                 (uint256(uint32(_epochDuration)) << 224);
         }
-        surgeWindowStart = uint64(block.timestamp);
-        grandWindowStart = uint64(block.timestamp);
+        unchecked {
+            _jackpotStateWord = uint256(uint64(block.timestamp)) | (uint256(uint64(block.timestamp)) << 64);
+            _economicsWord =
+                INITIAL_MIN_BET |
+                (INITIAL_SURGE_TARGET_VOLUME << 80) |
+                (INITIAL_GRAND_TARGET_VOLUME << 168);
+        }
     }
 
     function _writeClockWindow(uint256 clk, uint256 epNum) private {
@@ -296,7 +293,7 @@ contract LineaOreV11 is Ownable2Step, ReentrancyGuardTransient {
             uint256 blks = uint32(clk >> 192);
             uint256 dur = uint32(clk >> 224);
             _clockWord =
-                (clk & CLOCK_CFG_MASK) |
+                ((clk >> 192) << 192) |
                 uint256(uint48(epNum)) |
                 (uint256(uint48(block.timestamp)) << 48) |
                 (uint256(uint48(block.timestamp + dur)) << 96) |
@@ -304,24 +301,23 @@ contract LineaOreV11 is Ownable2Step, ReentrancyGuardTransient {
         }
     }
 
-    function _addUint128(uint128 current, uint256 delta) private pure returns (uint128) {
-        uint256 next = uint256(current) + delta;
-        if (next > MAX_PACKED_AMOUNT) revert AmountOverflow();
-        return uint128(next);
+    function _addUint128Pair(uint256 word, uint256 addLo, uint256 addHi) private pure returns (uint256) {
+        uint256 lo = uint128(word) + addLo;
+        uint256 hi = (word >> 128) + addHi;
+        if (lo > MAX_PACKED_AMOUNT || hi > MAX_PACKED_AMOUNT) revert AmountOverflow();
+        unchecked {
+            return lo | (hi << 128);
+        }
     }
 
-    function _checkedUint128(uint256 x) private pure returns (uint128) {
-        if (x > MAX_PACKED_AMOUNT) revert AmountOverflow();
-        return uint128(x);
-    }
-
-    function _checkedAddEpochStake(EpochPacked storage ep, uint256 addAmount) private {
+    function _checkedAddEpochStake(EpochPacked storage ep, uint256 addAmount, bool markManual) private {
         unchecked {
             uint256 nextTotalPool = uint256(ep.totalPool) + addAmount;
             if (nextTotalPool > MAX_TILE_POOL || ep.uniqueBettors == type(uint32).max) revert AmountOverflow();
             ep.totalPool = uint112(nextTotalPool);
             ep.lastBetBlock = uint64(block.number);
             ++ep.uniqueBettors;
+            if (markManual) ep.hasManualBet = true;
         }
     }
 
@@ -344,16 +340,35 @@ contract LineaOreV11 is Ownable2Step, ReentrancyGuardTransient {
     function epochEndBlock() external view returns (uint64) { return uint48(_clockWord >> 144); }
     function epochBlocks() external view returns (uint64) { return uint32(_clockWord >> 192); }
     function epochDuration() external view returns (uint256) { return uint32(_clockWord >> 224); }
-    function pendingEpochDuration() external view returns (uint256) { return _pendingEpochDuration; }
-    function pendingEpochBlocks() external view returns (uint64) { return _pendingEpochBlocks; }
-    function totalStandingEscrow() external view returns (uint128) { return _totalStandingEscrow; }
+    function pendingEpochDuration() external view returns (uint256) { return uint32(_pendingClockWord); }
+    function pendingEpochDurationEta() external view returns (uint64) { return uint48(_pendingClockWord >> 32); }
+    function pendingEpochBlocks() external view returns (uint64) { return uint32(_pendingClockWord >> 80); }
+    function pendingEpochBlocksEta() external view returns (uint64) { return uint48(_pendingClockWord >> 112); }
+    function surgeWindowStart() external view returns (uint64) { return uint64(_jackpotStateWord); }
+    function grandWindowStart() external view returns (uint64) { return uint64(_jackpotStateWord >> 64); }
+    function surgeActiveRounds() external view returns (uint32) { return uint32(_jackpotStateWord >> 128); }
+    function grandActiveRounds() external view returns (uint32) { return uint32(_jackpotStateWord >> 160); }
+    function MIN_BET_PER_TILE() external view returns (uint256) { return uint80(_economicsWord); }
+    function targetSurgeVolume() external view returns (uint256) { return uint88(_economicsWord >> 80); }
+    function targetGrandVolume() external view returns (uint256) { return uint88(_economicsWord >> 168); }
+    function pendingEconomics()
+        external
+        view
+        returns (uint256 minBet, uint256 surgeTarget, uint256 grandTarget, uint64 eta)
+    {
+        eta = uint64(_jackpotStateWord >> 192);
+        if (eta == 0) return (0, 0, 0, 0);
+        uint256 w = _pendingEconomicsWord;
+        return (uint80(w), uint88(w >> 80), uint88(w >> 168), eta);
+    }
+    function totalStandingEscrow() external view returns (uint128) { return uint128(_schedWord >> 160); }
 
     /// @notice Retained as pure 0 for V11.6 ABI compatibility (V11.7 routes missed tiles 70/30 to Surge/Grand).
     function rolloverPool() external pure returns (uint256) { return 0; }
-    function surgeJackpotPool() external view returns (uint256) { return _surgeJackpotPool; }
-    function grandJackpotPool() external view returns (uint256) { return _grandJackpotPool; }
-    function xpMerklePool() external view returns (uint256) { return _xpMerklePool; }
-    function pendingTreasuryFee() external view returns (uint256) { return _pendingTreasuryFee; }
+    function surgeJackpotPool() external view returns (uint256) { return uint128(_jackpotPoolsWord); }
+    function grandJackpotPool() external view returns (uint256) { return _jackpotPoolsWord >> 128; }
+    function xpMerklePool() external view returns (uint256) { return uint128(_protocolPoolsWord); }
+    function pendingTreasuryFee() external view returns (uint256) { return _protocolPoolsWord >> 128; }
 
     function epochs(
         uint256 epoch
@@ -409,7 +424,7 @@ contract LineaOreV11 is Ownable2Step, ReentrancyGuardTransient {
             uint40(so >> 40),
             uint40(so >> 80),
             tileMask,
-            uint104(so >> 152)
+            uint128(so >> 152)
         );
     }
 
@@ -418,16 +433,16 @@ contract LineaOreV11 is Ownable2Step, ReentrancyGuardTransient {
         address user
     ) private view returns (uint32 mask, uint128 amt, bool winDone, bool nmDone) {
         uint256 ab = _activeBets[user];
-        uint32 abMask = uint32(ab >> 64);
-        if (abMask != 0 && uint64(ab) == epoch) {
-            return (abMask, uint128(ab >> 96), (ab & AB_WIN_CLAIMED) != 0, (ab & AB_NM_CLAIMED) != 0);
+        uint32 abMask = uint32(ab >> 8);
+        if (abMask != 0 && uint48(ab >> 40) == epoch) {
+            return (abMask, uint128(ab >> 128), (ab & AB_WIN_CLAIMED) != 0, (ab & AB_NM_CLAIMED) != 0);
         }
         if ((ab & AB_HAS_STANDING) == 0) return (0, 0, false, false);
         uint256 so = _standingOrders[user];
         uint32 soMask = uint32(so >> 120);
         if (soMask != 0 && epoch >= uint40(so) && epoch <= uint40(so >> 40)) {
             bool settled = epoch <= uint40(so >> 80);
-            return (soMask, uint104(so >> 152), settled, settled);
+            return (soMask, uint128(so >> 152), settled, settled);
         }
     }
 
@@ -457,9 +472,11 @@ contract LineaOreV11 is Ownable2Step, ReentrancyGuardTransient {
     }
 
     function tilePools(uint256 epoch, uint256 tileId) public view returns (uint256) {
-        if (tileId < 1 || tileId > GRID_SIZE) return 0;
+        unchecked {
+            if (tileId - 1 >= GRID_SIZE) return 0;
+        }
         if (epoch == uint48(_clockWord)) {
-            return _activeTilePoolAt(epoch, tileId, _runningScheduledTotalPool != 0);
+            return _activeTilePoolAt(epoch, tileId, uint96(_schedWord >> 32) != 0);
         }
         EpochPacked storage ep = _epochs[epoch];
         return (ep.resolved && ep.winningTile == tileId) ? ep.winningTilePool : 0;
@@ -519,7 +536,7 @@ contract LineaOreV11 is Ownable2Step, ReentrancyGuardTransient {
 
     function claimAndWithdraw() external nonReentrant returns (uint256 totalWithdrawn) {
         uint256 ab = _activeBets[msg.sender];
-        uint256 activeSettled = _autoSettleActiveBet(msg.sender, true, true);
+        uint256 activeSettled = _autoSettleLoadedActiveBet(msg.sender, ab, uint48(_clockWord), AB_CLAIMED_BOTH, true);
         uint32 standingEpochsSettled = 0;
         if ((ab & AB_HAS_STANDING) != 0) {
             (, standingEpochsSettled) = _settleStandingOrderRange(msg.sender, MAX_AUTO_SETTLE_EPOCHS, false, true);
@@ -612,8 +629,9 @@ contract LineaOreV11 is Ownable2Step, ReentrancyGuardTransient {
         (uint256 expectedEpoch, uint32 tileMask, uint256 amount) = _unpackBet(packedBet);
         uint256 epoch = _startBet(expectedEpoch, tileMask, amount);
 
-        uint256 claimed = _autoSettleActiveBet(msg.sender, false, true);
-        if (maxStandingEpoch != 0 && (_activeBets[msg.sender] & AB_HAS_STANDING) != 0) {
+        uint256 ab = _activeBets[msg.sender];
+        uint256 claimed = _autoSettleLoadedActiveBet(msg.sender, ab, epoch, AB_CLAIMED_BOTH, false);
+        if (maxStandingEpoch != 0 && (ab & AB_HAS_STANDING) != 0) {
             (uint256 stAmt, ) = _settleStandingOrderRange(msg.sender, maxStandingEpoch, true, false);
             claimed += stAmt;
         }
@@ -638,10 +656,10 @@ contract LineaOreV11 is Ownable2Step, ReentrancyGuardTransient {
         emit BetsReinvested(msg.sender, epoch, claimed, totalCost);
     }
 
-    function _validateBetInputs(uint32 tileMask, uint256 amount) private pure {
+    function _validateBetInputs(uint32 tileMask, uint256 amount) private view {
         if (tileMask == 0 || (tileMask & ~FULL_GRID_MASK) != 0) revert InvalidTileMask();
         if (amount == 0) revert ZeroAmount();
-        if (amount < MIN_BET_PER_TILE) revert BetBelowMinimum();
+        if (amount < uint80(_economicsWord)) revert BetBelowMinimum();
         if (amount > MAX_TILE_POOL) revert AmountOverflow();
     }
 
@@ -684,14 +702,14 @@ contract LineaOreV11 is Ownable2Step, ReentrancyGuardTransient {
         bool fundFromVault
     ) private returns (uint256 totalCost) {
         uint256 ab = _activeBets[player];
-        uint32 prevMask = uint32(ab >> 64);
-        uint256 prevEpoch = uint64(ab);
+        uint32 prevMask = uint32(ab >> 8);
+        uint256 prevEpoch = uint48(ab >> 40);
         if (prevMask != 0 && prevEpoch == epoch) revert AlreadyBetInEpoch();
         uint256 standingBit = ab & AB_HAS_STANDING;
         if (standingBit != 0 && _hasStandingOrderAtEpoch(player, epoch)) revert AlreadyBetInEpoch();
 
         if (prevMask != 0 && prevEpoch < epoch && (ab & AB_CLAIMED_BOTH) != AB_CLAIMED_BOTH) {
-            _autoSettleActiveBet(player, true, false);
+            _autoSettleLoadedActiveBet(player, ab, epoch, 0, true);
         }
 
         unchecked {
@@ -700,14 +718,15 @@ contract LineaOreV11 is Ownable2Step, ReentrancyGuardTransient {
         if (totalCost > MAX_TILE_POOL) revert AmountOverflow();
 
         EpochPacked storage ep = _epochs[epoch];
-        _checkedAddEpochStake(ep, totalCost);
-        ep.hasManualBet = true;
+        _checkedAddEpochStake(ep, totalCost, true);
 
-        _activeBets[player] =
-            uint256(uint64(epoch)) |
-            (uint256(tileMask) << 64) |
-            (uint256(uint128(amount)) << 96) |
-            standingBit;
+        unchecked {
+            _activeBets[player] =
+                standingBit |
+                (uint256(tileMask) << 8) |
+                (uint256(uint48(epoch)) << 40) |
+                (amount << 128);
+        }
 
         _mutateTileWordArray(_activeTilePools, tileMask, amount, true, epoch);
 
@@ -795,35 +814,40 @@ contract LineaOreV11 is Ownable2Step, ReentrancyGuardTransient {
         }
     }
 
-    function _autoSettleActiveBet(
+    function _autoSettleLoadedActiveBet(
         address player,
-        bool creditToVault,
-        bool markClaimed
+        uint256 ab,
+        uint256 cur,
+        uint256 writeFlags,
+        bool creditToVault
     ) private returns (uint256 settled) {
-        uint256 ab = _activeBets[player];
-        uint32 mask = uint32(ab >> 64);
-        if (mask == 0 || (ab & AB_CLAIMED_BOTH) == AB_CLAIMED_BOTH) return 0;
-        uint256 epNum = uint64(ab);
-        if (epNum >= uint48(_clockWord)) return 0;
-        EpochPacked storage ep = _epochs[epNum];
-        if (!ep.resolved) return 0;
-
-        (uint256 winAmt, uint256 nearMissAmt) = _computePayoutForMask(
-            ep,
-            mask,
-            uint128(ab >> 96),
-            (ab & AB_WIN_CLAIMED) == 0,
-            (ab & AB_NM_CLAIMED) == 0
-        );
-        if (markClaimed) {
-            _activeBets[player] = ab | AB_CLAIMED_BOTH;
-        }
-        settled = winAmt + nearMissAmt;
-        if (settled > 0) {
-            if (creditToVault) {
-                vaultBalance[player] += settled;
+        uint32 mask = uint32(ab >> 8);
+        uint256 epNum = uint48(ab >> 40);
+        if (mask != 0 && (ab & AB_CLAIMED_BOTH) != AB_CLAIMED_BOTH && epNum < cur) {
+            EpochPacked storage ep = _epochs[epNum];
+            if (ep.resolved) {
+                (uint256 winAmt, uint256 nearMissAmt) = _computePayoutForMask(
+                    ep,
+                    mask,
+                    ab >> 128,
+                    (ab & AB_WIN_CLAIMED) == 0,
+                    (ab & AB_NM_CLAIMED) == 0
+                );
+                if (writeFlags != 0) {
+                    _activeBets[player] = ab | writeFlags;
+                }
+                settled = winAmt + nearMissAmt;
+                if (settled > 0) {
+                    if (creditToVault) {
+                        vaultBalance[player] += settled;
+                    }
+                    emit RewardClaimed(player, epNum, winAmt, nearMissAmt);
+                }
+                return settled;
             }
-            emit RewardClaimed(player, epNum, winAmt, nearMissAmt);
+        }
+        if ((writeFlags & AB_HAS_STANDING) != 0) {
+            _activeBets[player] = ab | AB_HAS_STANDING;
         }
     }
 
@@ -892,19 +916,14 @@ contract LineaOreV11 is Ownable2Step, ReentrancyGuardTransient {
         uint256 prev = _standingOrders[msg.sender];
         if (uint32(prev >> 120) == 0) return;
         if (uint40(prev >> 40) >= cur) {
-            if (rolloverSettleCap == 0) revert StandingOrderAlreadyActive();
-            if (uint40(prev) > cur || _isSoloStandingEpoch(_epochs[cur])) {
-                _cancelStandingOrder(false);
-                prev = _standingOrders[msg.sender];
-            } else {
+            if (rolloverSettleCap == 0 || (uint40(prev) <= cur && !_isSoloStandingEpoch(_epochs[cur]))) {
                 revert StandingOrderAlreadyActive();
             }
+            _cancelStandingOrder(false);
         }
-        if (uint32(prev >> 120) != 0) {
-            uint32 cap = rolloverSettleCap == 0 ? MAX_AUTO_SETTLE_EPOCHS : rolloverSettleCap;
-            _settleStandingOrderRange(msg.sender, cap, false, true);
-            if (uint32(_standingOrders[msg.sender] >> 120) != 0) revert UnsettledStandingOrder();
-        }
+        uint32 cap = rolloverSettleCap == 0 ? MAX_AUTO_SETTLE_EPOCHS : rolloverSettleCap;
+        _settleStandingOrderRange(msg.sender, cap, false, true);
+        if (uint32(_standingOrders[msg.sender] >> 120) != 0) revert UnsettledStandingOrder();
     }
 
     function _placeStandingOrderInternal(
@@ -915,8 +934,10 @@ contract LineaOreV11 is Ownable2Step, ReentrancyGuardTransient {
         uint32 rolloverSettleCap
     ) private nonReentrant {
         _validateBetInputs(tileMask, amountPerTile);
-        if (numEpochs < MIN_STANDING_EPOCHS || numEpochs > MAX_STANDING_EPOCHS) {
-            revert InvalidStandingEpochs();
+        unchecked {
+            if (uint256(numEpochs) - MIN_STANDING_EPOCHS > MAX_STANDING_EPOCHS - MIN_STANDING_EPOCHS) {
+                revert InvalidStandingEpochs();
+            }
         }
 
         uint256 costPerEpoch;
@@ -935,16 +956,19 @@ contract LineaOreV11 is Ownable2Step, ReentrancyGuardTransient {
 
         if (startEpoch == cur) {
             uint256 ab = _activeBets[msg.sender];
-            if (uint32(ab >> 64) != 0 && uint64(ab) == startEpoch) revert AlreadyBetInEpoch();
+            if (uint32(ab >> 8) != 0 && uint48(ab >> 40) == startEpoch) revert AlreadyBetInEpoch();
         }
 
         _prepareStandingOrderSlot(cur, rolloverSettleCap);
 
-        if (uint256(_runningScheduledTotalPool) + uint256(_totalStandingEscrow) + totalCost > MAX_TILE_POOL) {
-            revert AmountOverflow();
+        uint256 sw = _schedWord;
+        unchecked {
+            if (uint256(uint96(sw >> 32)) + (sw >> 160) + totalCost > MAX_TILE_POOL) {
+                revert AmountOverflow();
+            }
         }
 
-        _autoSettleActiveBet(msg.sender, true, true);
+        uint256 ab = _activeBets[msg.sender];
         _fundCost(msg.sender, totalCost);
 
         unchecked {
@@ -953,28 +977,26 @@ contract LineaOreV11 is Ownable2Step, ReentrancyGuardTransient {
                 (uint256(uint40(endEpoch)) << 40) |
                 (uint256(uint40(startEpoch - 1)) << 80) |
                 (uint256(tileMask) << 120) |
-                (uint256(uint104(amountPerTile)) << 152);
+                (amountPerTile << 152);
         }
-        _activeBets[msg.sender] |= AB_HAS_STANDING;
+        _autoSettleLoadedActiveBet(msg.sender, ab, cur, AB_CLAIMED_BOTH | AB_HAS_STANDING, true);
 
         uint256 escrowDelta = totalCost;
         if (startEpoch == cur) {
-            _checkedAddEpochStake(_epochs[startEpoch], costPerEpoch);
+            _checkedAddEpochStake(_epochs[startEpoch], costPerEpoch, false);
             _mutateTileWordArray(_runningScheduledTilePools, tileMask, amountPerTile, true, 0);
             unchecked {
-                _runningScheduledTotalPool += uint96(costPerEpoch);
-                ++_runningScheduledBettors;
+                sw += (costPerEpoch << 32) + 1;
                 escrowDelta = totalCost - costPerEpoch;
             }
         } else {
             _updateScheduleDelta(startEpoch, tileMask, amountPerTile, costPerEpoch, true, true);
         }
-        if (escrowDelta > 0) {
-            unchecked {
-                _totalStandingEscrow += uint96(escrowDelta);
-            }
-        }
         unchecked {
+            if (escrowDelta > 0) {
+                sw += escrowDelta << 160;
+            }
+            _schedWord = sw;
             _updateScheduleDelta(endEpoch + 1, tileMask, amountPerTile, costPerEpoch, false, true);
         }
 
@@ -995,54 +1017,60 @@ contract LineaOreV11 is Ownable2Step, ReentrancyGuardTransient {
     function _cancelStandingOrder(bool withdrawToWallet) private returns (uint256 refundedAmount) {
         uint256 so = _standingOrders[msg.sender];
         uint256 cur = uint48(_clockWord);
-        uint256 startEp = uint40(so);
         uint256 endEp = uint40(so >> 40);
         uint32 tileMask = uint32(so >> 120);
-        uint256 amountPerTile = uint104(so >> 152);
         if (tileMask == 0 || endEp < cur) revert NothingToCancel();
 
-        uint256 costPerEpoch = _popcount25(tileMask) * amountPerTile;
         uint64 cancelledFrom;
+        {
+            uint256 amountPerTile = so >> 152;
+            uint256 costPerEpoch = _popcount25(tileMask) * amountPerTile;
+            _updateScheduleDelta(endEp + 1, tileMask, amountPerTile, costPerEpoch, false, false);
 
-        _updateScheduleDelta(endEp + 1, tileMask, amountPerTile, costPerEpoch, false, false);
+            uint256 sw = _schedWord;
+            uint256 escrowSub;
+            uint256 newEnd = 0;
 
-        unchecked {
-            if (startEp > cur) {
-                refundedAmount = (endEp - startEp + 1) * costPerEpoch;
-                _updateScheduleDelta(startEp, tileMask, amountPerTile, costPerEpoch, true, false);
-                _totalStandingEscrow -= uint96(refundedAmount);
-                cancelledFrom = uint64(startEp);
-                _clearStandingOrder(msg.sender);
-            } else if (_isSoloStandingEpoch(_epochs[cur])) {
-                uint256 futureRefund = (endEp - cur) * costPerEpoch;
-                refundedAmount = costPerEpoch + futureRefund;
+            unchecked {
+                if (uint40(so) > cur) {
+                    escrowSub = (endEp - uint40(so) + 1) * costPerEpoch;
+                    refundedAmount = escrowSub;
+                    _updateScheduleDelta(uint40(so), tileMask, amountPerTile, costPerEpoch, true, false);
+                    cancelledFrom = uint64(uint40(so));
+                } else if (_isSoloStandingEpoch(_epochs[cur])) {
+                    escrowSub = (endEp - cur) * costPerEpoch;
+                    refundedAmount = costPerEpoch + escrowSub;
 
-                _mutateTileWordArray(_runningScheduledTilePools, tileMask, amountPerTile, false, 0);
-                _runningScheduledTotalPool -= uint96(costPerEpoch);
-                _runningScheduledBettors -= 1;
+                    _mutateTileWordArray(_runningScheduledTilePools, tileMask, amountPerTile, false, 0);
+                    sw -= (costPerEpoch << 32) + 1;
 
-                EpochPacked storage ep = _epochs[cur];
-                ep.totalPool = 0;
-                ep.uniqueBettors = 0;
-                ep.lastBetBlock = 0;
+                    EpochPacked storage ep = _epochs[cur];
+                    ep.totalPool = 0;
+                    ep.uniqueBettors = 0;
+                    ep.lastBetBlock = 0;
 
-                if (futureRefund > 0) {
-                    _totalStandingEscrow -= uint96(futureRefund);
-                }
-                cancelledFrom = uint64(cur);
-
-                if (startEp == cur || uint40(so >> 80) >= cur - 1) {
-                    _clearStandingOrder(msg.sender);
+                    cancelledFrom = uint64(cur);
+                    if (uint40(so) < cur && uint40(so >> 80) < cur - 1) {
+                        newEnd = cur - 1;
+                    }
                 } else {
-                    _standingOrders[msg.sender] = (so & SO_END_CLEAR) | (uint256(uint40(cur - 1)) << 40);
+                    if (endEp == cur) revert NothingToCancel();
+                    escrowSub = (endEp - cur) * costPerEpoch;
+                    refundedAmount = escrowSub;
+                    _updateScheduleDelta(cur + 1, tileMask, amountPerTile, costPerEpoch, false, true);
+                    newEnd = cur;
+                    cancelledFrom = uint64(cur + 1);
                 }
+                if (escrowSub > 0) sw -= escrowSub << 160;
+                _schedWord = sw;
+            }
+
+            if (newEnd == 0) {
+                _clearStandingOrder(msg.sender);
             } else {
-                if (endEp == cur) revert NothingToCancel();
-                refundedAmount = (endEp - cur) * costPerEpoch;
-                _updateScheduleDelta(cur + 1, tileMask, amountPerTile, costPerEpoch, false, true);
-                _totalStandingEscrow -= uint96(refundedAmount);
-                _standingOrders[msg.sender] = (so & SO_END_CLEAR) | (uint256(uint40(cur)) << 40);
-                cancelledFrom = uint64(cur + 1);
+                unchecked {
+                    _standingOrders[msg.sender] = so ^ ((uint256(uint40(so >> 40)) ^ uint40(newEnd)) << 40);
+                }
             }
         }
 
@@ -1062,6 +1090,18 @@ contract LineaOreV11 is Ownable2Step, ReentrancyGuardTransient {
         if (epochsSettled == 0) revert NothingToClaim();
     }
 
+    function _standingRange(
+        uint256 so,
+        uint256 cur
+    ) private pure returns (uint256 fromEpoch, uint256 endEp, uint256 limitEpoch) {
+        if (cur <= 1 || uint32(so >> 120) == 0) return (1, 0, 0);
+        unchecked {
+            fromEpoch = uint256(uint40(so >> 80)) + 1;
+            endEp = uint40(so >> 40);
+            limitEpoch = endEp < cur - 1 ? endEp : cur - 1;
+        }
+    }
+
     function _settleStandingOrderRange(
         address user,
         uint256 maxEpochsOrTarget,
@@ -1073,17 +1113,9 @@ contract LineaOreV11 is Ownable2Step, ReentrancyGuardTransient {
         if (mask == 0) return (0, 0);
 
         uint256 cur = uint48(_clockWord);
-        if (cur <= 1) return (0, 0);
-
-        uint256 endEp = uint40(so >> 40);
-        uint256 fromEpoch;
-        uint256 limitEpoch;
-        unchecked {
-            fromEpoch = uint256(uint40(so >> 80)) + 1;
-            limitEpoch = endEp < cur - 1 ? endEp : cur - 1;
-        }
+        (uint256 fromEpoch, uint256 endEp, uint256 limitEpoch) = _standingRange(so, cur);
         if (fromEpoch > limitEpoch) {
-            if (endEp < cur) {
+            if (cur > 1 && endEp < cur) {
                 _clearStandingOrder(user);
             }
             return (0, 0);
@@ -1095,14 +1127,16 @@ contract LineaOreV11 is Ownable2Step, ReentrancyGuardTransient {
             if (toEpoch < fromEpoch) return (0, 0);
             if (toEpoch > limitEpoch) toEpoch = limitEpoch;
             for (uint256 e = fromEpoch; e <= toEpoch; ++e) {
-                totalSettled += _settleStandingOrderEpoch(user, e, mask, uint104(so >> 152));
+                totalSettled += _settleStandingOrderEpoch(user, e, mask, so >> 152);
             }
         }
 
         if (toEpoch >= endEp && endEp < cur) {
             _clearStandingOrder(user);
         } else {
-            _standingOrders[user] = (so & SO_SETTLED_CLEAR) | (uint256(uint40(toEpoch)) << 80);
+            unchecked {
+                _standingOrders[user] = so ^ ((uint256(uint40(so >> 80)) ^ uint40(toEpoch)) << 80);
+            }
         }
         if (creditToVault && totalSettled > 0) {
             vaultBalance[user] += totalSettled;
@@ -1116,7 +1150,8 @@ contract LineaOreV11 is Ownable2Step, ReentrancyGuardTransient {
     function _clearStandingOrder(address user) private {
         // Zero single standing-order slot for EIP-3529 refund without using `delete`.
         _standingOrders[user] = 0;
-        _activeBets[user] &= ~AB_HAS_STANDING;
+        uint256 ab = _activeBets[user];
+        if ((ab & AB_HAS_STANDING) != 0) _activeBets[user] = ab ^ AB_HAS_STANDING;
     }
 
     function _settleStandingOrderEpoch(
@@ -1125,9 +1160,7 @@ contract LineaOreV11 is Ownable2Step, ReentrancyGuardTransient {
         uint32 mask,
         uint256 amt
     ) private returns (uint256 settled) {
-        EpochPacked storage ep = _epochs[epoch];
-        if (!ep.resolved || ep.winningTile == 0) return 0;
-        (uint256 winAmt, uint256 nearMissAmt) = _computePayoutForMask(ep, mask, amt, true, true);
+        (uint256 winAmt, uint256 nearMissAmt) = _computePayoutForMask(_epochs[epoch], mask, amt, true, true);
         settled = winAmt + nearMissAmt;
         if (settled > 0) {
             emit RewardClaimed(user, epoch, winAmt, nearMissAmt);
@@ -1196,30 +1229,20 @@ contract LineaOreV11 is Ownable2Step, ReentrancyGuardTransient {
         }
 
         uint256 d = _epochScheduleDeltas[epoch];
-        if (isAddBucket) {
-            (uint96 t, uint16 m, uint16 b) = _applyScheduleBucket(
-                isAddingEntry,
-                uint96(d),
-                uint16(d >> 192),
-                uint16(d >> 224),
-                uint96(costPerEpoch),
-                maskOut
-            );
-            _epochScheduleDeltas[epoch] = (d & DELTA_ADD_CLEAR) | uint256(t) | (uint256(m) << 192) | (uint256(b) << 224);
-        } else {
-            (uint96 t, uint16 m, uint16 b) = _applyScheduleBucket(
-                isAddingEntry,
-                uint96(d >> 96),
-                uint16(d >> 208),
-                uint16(d >> 240),
-                uint96(costPerEpoch),
-                maskOut
-            );
-            _epochScheduleDeltas[epoch] =
-                (d & DELTA_SUB_CLEAR) |
-                (uint256(t) << 96) |
-                (uint256(m) << 208) |
-                (uint256(b) << 240);
+        uint256 bucket = isAddBucket ? uint128(d) : (d >> 128);
+        (uint96 t, uint16 m, uint16 b) = _applyScheduleBucket(
+            isAddingEntry,
+            uint96(bucket),
+            uint16(bucket >> 96),
+            uint16(bucket >> 112),
+            uint96(costPerEpoch),
+            maskOut
+        );
+        unchecked {
+            uint256 nextBucket = uint256(t) | (uint256(m) << 96) | (uint256(b) << 112);
+            _epochScheduleDeltas[epoch] = isAddBucket
+                ? (((d >> 128) << 128) | nextBucket)
+                : (uint128(d) | (nextBucket << 128));
         }
     }
 
@@ -1227,10 +1250,36 @@ contract LineaOreV11 is Ownable2Step, ReentrancyGuardTransient {
     // Block-Anchored 1-Tx Resolution + EIP-2935 + Emergency Commit-Reveal Fallback
     // -------------------------------------------------------------------------
 
+    function _emitEpochResolved(
+        uint256 epoch,
+        uint8 winTile,
+        uint256 totalPool,
+        uint256 rewardPool,
+        uint256 nearMissPool,
+        uint256 treasuryFee,
+        bool isSurge,
+        bool isGrand,
+        uint256 nearMissTotalStake,
+        uint256 winningTilePool
+    ) private {
+        emit EpochResolved(
+            epoch,
+            winTile,
+            totalPool,
+            rewardPool,
+            nearMissPool,
+            treasuryFee,
+            isSurge,
+            isGrand,
+            nearMissTotalStake,
+            winningTilePool
+        );
+    }
+
     function _closeEmptyEpoch(uint256 epoch, EpochPacked storage ep) private returns (uint256) {
         ep.resolved = true;
-        emit EpochResolved(epoch, 0, 0, 0, 0, 0, false, false, 0, 0);
-        return _advanceEpoch();
+        _emitEpochResolved(epoch, 0, 0, 0, 0, 0, false, false, 0, 0);
+        return _advanceEpoch(_clockWord);
     }
 
     function _handleZeroOrSoloPrecheck(uint256 epoch, EpochPacked storage ep) private returns (bool) {
@@ -1311,17 +1360,20 @@ contract LineaOreV11 is Ownable2Step, ReentrancyGuardTransient {
         _commitRevealBlock(epoch, ep);
     }
 
-    function recommitResolve(uint256 epoch) external {
-        EpochPacked storage ep = _assertCurrentEpoch(epoch);
+    function _assertCommittedUnresolved(uint256 epoch) private view returns (EpochPacked storage ep) {
+        ep = _assertCurrentEpoch(epoch);
         if (!ep.resolveCommitted || ep.resolved) revert ResolveNotCommitted();
+    }
+
+    function recommitResolve(uint256 epoch) external {
+        EpochPacked storage ep = _assertCommittedUnresolved(epoch);
         _assertRevealWindowExpired(ep.revealBlock);
 
         _commitRevealBlock(epoch, ep);
     }
 
     function revealResolve(uint256 epoch) external {
-        EpochPacked storage ep = _assertCurrentEpoch(epoch);
-        if (!ep.resolveCommitted || ep.resolved) revert ResolveNotCommitted();
+        EpochPacked storage ep = _assertCommittedUnresolved(epoch);
 
         _resolveFundedExpiredEpoch(epoch, ep, msg.sender);
     }
@@ -1331,11 +1383,12 @@ contract LineaOreV11 is Ownable2Step, ReentrancyGuardTransient {
         EpochPacked storage ep,
         address revealer
     ) private returns (uint256) {
+        uint256 clk = _clockWord;
         uint256 targetBlock;
         unchecked {
             targetBlock = ep.resolveCommitted
                 ? uint256(ep.revealBlock)
-                : uint256(uint48(_clockWord >> 144)) + REVEAL_DELAY_BLOCKS;
+                : uint256(uint48(clk >> 144)) + REVEAL_DELAY_BLOCKS;
         }
         if (block.number <= targetBlock) revert RevealBlockNotReached();
 
@@ -1344,13 +1397,15 @@ contract LineaOreV11 is Ownable2Step, ReentrancyGuardTransient {
 
         uint256 freshPool = ep.totalPool;
         uint256 randSeed = uint256(keccak256(abi.encode(rHash, epoch, freshPool, address(this))));
+        uint8 winTile;
         unchecked {
-            ep.winningTile = uint8((randSeed % GRID_SIZE) + 1);
+            winTile = uint8((randSeed % GRID_SIZE) + 1);
         }
+        ep.winningTile = winTile;
         ep.resolved = true;
 
-        _settleEpochPools(epoch, ep, freshPool, randSeed, revealer);
-        return _advanceEpoch();
+        _settleEpochPools(epoch, ep, winTile, freshPool, randSeed, revealer);
+        return _advanceEpoch(clk);
     }
 
     function _creditResolverVault(address who, uint256 epoch, uint256 amt) private {
@@ -1388,158 +1443,157 @@ contract LineaOreV11 is Ownable2Step, ReentrancyGuardTransient {
     function _settleEpochPools(
         uint256 epoch,
         EpochPacked storage ep,
+        uint8 winTile,
         uint256 freshPool,
         uint256 randSeed,
         address revealer
     ) private {
-        uint256 baseRewardPool = freshPool;
-        {
-            uint256 surgeAccrual = _bps(freshPool, SURGE_JACKPOT_BPS);
-            uint256 grandAccrual = _bps(freshPool, GRAND_JACKPOT_BPS);
-            uint256 resolverTotal = _accrueResolverRewards(epoch, ep.resolveCommitted, freshPool, revealer);
-            _surgeJackpotPool = _addUint128(_surgeJackpotPool, surgeAccrual);
-            _grandJackpotPool = _addUint128(_grandJackpotPool, grandAccrual);
-            unchecked {
-                baseRewardPool -= surgeAccrual + grandAccrual + resolverTotal;
-            }
-        }
-
-        bool hasSched = _runningScheduledTotalPool != 0;
+        bool hasSched = uint96(_schedWord >> 32) != 0;
         uint256 treasuryAccrual = _bps(freshPool, TREASURY_BPS);
-        bool hasNearMiss = false;
+        uint256 nearMissAccrual = _bps(freshPool, NEAR_MISS_BPS);
+        uint256 nearMissStake = _sumAdjacentTileStake(epoch, winTile, hasSched);
+        uint256 baseRewardPool;
         {
+            uint256 resolverTotal = _accrueResolverRewards(epoch, ep.resolveCommitted, freshPool, revealer);
             uint256 xpAccrual = _bps(freshPool, XP_MERKLE_BPS);
-            uint256 nearMissAccrual = _bps(freshPool, NEAR_MISS_BPS);
-            unchecked {
-                baseRewardPool -= xpAccrual + treasuryAccrual + nearMissAccrual;
-            }
-            uint256 nearMissStake = _sumAdjacentTileStake(epoch, ep.winningTile, hasSched);
             if (nearMissStake > 0) {
                 ep.nearMissPool = uint128(nearMissAccrual);
                 ep.nearMissTotalStake = uint112(nearMissStake);
-                hasNearMiss = true;
             } else {
                 unchecked {
                     xpAccrual += nearMissAccrual;
                 }
+                nearMissAccrual = 0;
             }
-            _xpMerklePool = _addUint128(_xpMerklePool, xpAccrual);
-        }
-        _pendingTreasuryFee = _addUint128(_pendingTreasuryFee, treasuryAccrual);
-
-        bool jackpotEligible = ep.uniqueBettors >= MIN_JACKPOT_UNIQUE_BETTORS;
-        if (jackpotEligible) {
+            _protocolPoolsWord = _addUint128Pair(_protocolPoolsWord, xpAccrual, treasuryAccrual);
             unchecked {
-                if (surgeActiveRounds < type(uint32).max) ++surgeActiveRounds;
-                if (grandActiveRounds < type(uint32).max) ++grandActiveRounds;
+                baseRewardPool =
+                    freshPool -
+                    _bps(freshPool, SURGE_JACKPOT_BPS) -
+                    _bps(freshPool, GRAND_JACKPOT_BPS) -
+                    resolverTotal -
+                    xpAccrual -
+                    treasuryAccrual -
+                    nearMissAccrual;
             }
         }
 
-        {
-            uint256 winTilePool = _activeTilePoolAt(epoch, ep.winningTile, hasSched);
-            if (winTilePool == 0) {
-                uint256 toSurge = _bps(baseRewardPool, MISSED_TILE_SURGE_BPS);
-                uint256 toGrand;
-                unchecked {
-                    toGrand = baseRewardPool - toSurge;
-                }
-                _surgeJackpotPool = _addUint128(_surgeJackpotPool, toSurge);
-                _grandJackpotPool = _addUint128(_grandJackpotPool, toGrand);
-                _emitEpochResolved(epoch, freshPool, treasuryAccrual, hasNearMiss, false);
-                return;
+        uint256 winTilePool = _activeTilePoolAt(epoch, winTile, hasSched);
+        if (winTilePool == 0) {
+            uint256 toSurge = _bps(baseRewardPool, MISSED_TILE_SURGE_BPS);
+            unchecked {
+                _jackpotPoolsWord = _addUint128Pair(
+                    _jackpotPoolsWord,
+                    _bps(freshPool, SURGE_JACKPOT_BPS) + toSurge,
+                    _bps(freshPool, GRAND_JACKPOT_BPS) + (baseRewardPool - toSurge)
+                );
             }
-            ep.winningTilePool = uint112(winTilePool);
+            if (ep.uniqueBettors >= MIN_JACKPOT_UNIQUE_BETTORS) {
+                _jackpotStateWord = _incJackpotRounds(_jackpotStateWord);
+            }
+            _emitEpochResolved(epoch, winTile, freshPool, 0, nearMissAccrual, treasuryAccrual, false, false, nearMissStake, 0);
+            return;
         }
+        ep.winningTilePool = uint112(winTilePool);
 
-        uint256 jackpotBonus = 0;
-        if (jackpotEligible) {
-            jackpotBonus =
-                _tryClaimJackpot(epoch, ep, freshPool, randSeed, false) +
-                _tryClaimJackpot(epoch, ep, freshPool, randSeed, true);
+        (uint256 jackpotBonus, uint256 jpFlags) = _resolveJackpots(epoch, ep, winTile, freshPool, randSeed);
+        unchecked {
+            baseRewardPool += jackpotBonus;
         }
-
-        ep.rewardPool = _checkedUint128(baseRewardPool + jackpotBonus);
-        _emitEpochResolved(epoch, freshPool, treasuryAccrual, hasNearMiss, true);
-    }
-
-    function _emitEpochResolved(
-        uint256 epoch,
-        uint256 freshPool,
-        uint256 treasuryAccrual,
-        bool hasNearMiss,
-        bool hasWinner
-    ) private {
-        EpochPacked storage ep = _epochs[epoch];
-        uint256 rewardOut;
-        uint256 winTilePoolOut;
-        if (hasWinner) {
-            rewardOut = ep.rewardPool;
-            winTilePoolOut = ep.winningTilePool;
-        }
-        uint256 nearMissPoolOut;
-        uint256 nearMissStakeOut;
-        if (hasNearMiss) {
-            nearMissPoolOut = ep.nearMissPool;
-            nearMissStakeOut = ep.nearMissTotalStake;
-        }
-        emit EpochResolved(
+        if (baseRewardPool > MAX_PACKED_AMOUNT) revert AmountOverflow();
+        ep.rewardPool = uint128(baseRewardPool);
+        _emitEpochResolved(
             epoch,
-            ep.winningTile,
+            winTile,
             freshPool,
-            rewardOut,
-            nearMissPoolOut,
+            baseRewardPool,
+            nearMissAccrual,
             treasuryAccrual,
-            ep.isSurgeJackpot,
-            ep.isGrandJackpot,
-            nearMissStakeOut,
-            winTilePoolOut
+            (jpFlags & 1) != 0,
+            (jpFlags & 2) != 0,
+            nearMissStake,
+            winTilePool
         );
     }
 
-    function _tryClaimJackpot(
+    function _incJackpotRounds(uint256 jpState) private pure returns (uint256) {
+        unchecked {
+            if (uint32(jpState >> 128) < type(uint32).max) jpState += uint256(1) << 128;
+            if (uint32(jpState >> 160) < type(uint32).max) jpState += uint256(1) << 160;
+            return jpState;
+        }
+    }
+
+    function _resolveJackpots(
         uint256 epoch,
         EpochPacked storage ep,
+        uint8 winTile,
+        uint256 freshPool,
+        uint256 randSeed
+    ) private returns (uint256 jackpotBonus, uint256 jpFlags) {
+        uint256 jpPools = _addUint128Pair(
+            _jackpotPoolsWord,
+            _bps(freshPool, SURGE_JACKPOT_BPS),
+            _bps(freshPool, GRAND_JACKPOT_BPS)
+        );
+        uint256 surgePool = uint128(jpPools);
+        uint256 grandPool = jpPools >> 128;
+        if (ep.uniqueBettors >= MIN_JACKPOT_UNIQUE_BETTORS) {
+            uint256 jpState = _incJackpotRounds(_jackpotStateWord);
+            uint256 econWord = _economicsWord;
+            if (_wonJackpot(surgePool, uint88(econWord >> 80), freshPool, randSeed, bytes32("SURGE"))) {
+                jpFlags |= 1;
+                ep.isSurgeJackpot = true;
+                jackpotBonus = surgePool;
+                emit JackpotWon(epoch, false, surgePool, winTile);
+                surgePool = 0;
+                unchecked {
+                    jpState ^= uint64(jpState) | (uint256(uint32(jpState >> 128)) << 128);
+                    jpState |= uint64(block.timestamp);
+                }
+            }
+            if (_wonJackpot(grandPool, econWord >> 168, freshPool, randSeed, bytes32("GRAND"))) {
+                jpFlags |= 2;
+                ep.isGrandJackpot = true;
+                unchecked {
+                    jackpotBonus += grandPool;
+                    jpState ^= (uint256(uint64(jpState >> 64)) << 64) | (uint256(uint32(jpState >> 160)) << 160);
+                    jpState |= uint256(uint64(block.timestamp)) << 64;
+                }
+                emit JackpotWon(epoch, true, grandPool, winTile);
+                grandPool = 0;
+            }
+            _jackpotStateWord = jpState;
+        }
+        _jackpotPoolsWord = surgePool | (grandPool << 128);
+    }
+
+    function _wonJackpot(
+        uint256 pool,
+        uint256 targetVolume,
         uint256 freshPool,
         uint256 randSeed,
-        bool isGrand
-    ) private returns (uint256 amt) {
-        amt = isGrand ? _grandJackpotPool : _surgeJackpotPool;
-        if (amt == 0) return 0;
-
-        uint256 targetVolume = isGrand ? TARGET_GRAND_VOLUME : TARGET_SURGE_VOLUME;
-        uint256 evFloorDenom;
+        bytes32 domain
+    ) private pure returns (bool) {
+        if (pool == 0) return false;
         unchecked {
-            // amt <= uint128.max, so amt * 60 cannot overflow uint256.
+            // pool <= uint128.max, so pool * 60 cannot overflow uint256.
             // Ensures E[jackpot payout] <= freshPool / 60 (1.6667%) at any pool size -> strictly <100% Sybil RTP.
-            evFloorDenom = amt * JACKPOT_EV_FLOOR_MULTIPLIER;
+            uint256 evFloorDenom = pool * JACKPOT_EV_FLOOR_MULTIPLIER;
+            uint256 effectiveDenom = evFloorDenom > targetVolume ? evFloorDenom : targetVolume;
+            return (uint256(keccak256(abi.encode(randSeed, domain))) % effectiveDenom) < freshPool;
         }
-        uint256 effectiveDenom = evFloorDenom > targetVolume ? evFloorDenom : targetVolume;
-        bytes32 domain = isGrand ? bytes32("GRAND") : bytes32("SURGE");
-        if ((uint256(keccak256(abi.encode(randSeed, domain))) % effectiveDenom) >= freshPool) return 0;
-
-        if (isGrand) {
-            grandActiveRounds = 0;
-            grandWindowStart = uint64(block.timestamp);
-            _grandJackpotPool = 0;
-            ep.isGrandJackpot = true;
-        } else {
-            surgeActiveRounds = 0;
-            surgeWindowStart = uint64(block.timestamp);
-            _surgeJackpotPool = 0;
-            ep.isSurgeJackpot = true;
-        }
-        emit JackpotWon(epoch, isGrand, amt, ep.winningTile);
     }
 
     function _sumAdjacentTileStake(uint256 epoch, uint8 winTile, bool hasSched) private view returns (uint256 sumStake) {
+        uint256 adj = _adjacentMask(winTile);
+        uint256 t = 1;
         unchecked {
-            uint256 idx = uint256(winTile) - 1;
-            uint256 row = idx / GRID_SIDE;
-            uint256 col = idx % GRID_SIDE;
-            if (row > 0) sumStake += _activeTilePoolAt(epoch, winTile - GRID_SIDE, hasSched);
-            if (row + 1 < GRID_SIDE) sumStake += _activeTilePoolAt(epoch, winTile + GRID_SIDE, hasSched);
-            if (col > 0) sumStake += _activeTilePoolAt(epoch, winTile - 1, hasSched);
-            if (col + 1 < GRID_SIDE) sumStake += _activeTilePoolAt(epoch, winTile + 1, hasSched);
+            while (adj != 0) {
+                if ((adj & 1) != 0) sumStake += _activeTilePoolAt(epoch, t, hasSched);
+                adj >>= 1;
+                ++t;
+            }
         }
     }
 
@@ -1565,17 +1619,17 @@ contract LineaOreV11 is Ownable2Step, ReentrancyGuardTransient {
         }
     }
 
-    function _advanceEpoch() private returns (uint256 nextEpNum) {
-        uint256 clk = _clockWord;
+    function _advanceEpoch(uint256 clk) private returns (uint256 nextEpNum) {
         unchecked {
             nextEpNum = uint256(uint48(clk)) + 1;
         }
         if (nextEpNum >= type(uint32).max) revert AmountOverflow();
         _writeClockWindow(clk, nextEpNum);
 
+        uint256 sw = _schedWord;
         uint256 d = _epochScheduleDeltas[nextEpNum];
-        uint256 addMask = uint16(d >> 192);
-        uint256 subMask = uint16(d >> 208);
+        uint256 addMask = uint16(d >> 96);
+        uint256 subMask = uint16(d >> 224);
         uint256 combined = addMask | subMask;
         if (combined != 0) {
             mapping(uint256 => uint256) storage addMap = _scheduledDeltaAdd[nextEpNum];
@@ -1583,15 +1637,10 @@ contract LineaOreV11 is Ownable2Step, ReentrancyGuardTransient {
             uint256 w = 0;
             while (combined != 0) {
                 if ((combined & 1) != 0) {
-                    uint256 run = _runningScheduledTilePools[w];
                     uint256 addW = (addMask & 1) != 0 ? addMap[w] : 0;
                     uint256 subW = (subMask & 1) != 0 ? subMap[w] : 0;
                     unchecked {
-                        uint256 lo = (run & UINT112_MASK) + (addW & UINT112_MASK) - (subW & UINT112_MASK);
-                        uint256 hi = ((run >> 112) & UINT112_MASK) +
-                            ((addW >> 112) & UINT112_MASK) -
-                            ((subW >> 112) & UINT112_MASK);
-                        _runningScheduledTilePools[w] = lo | (hi << 112);
+                        _runningScheduledTilePools[w] = _runningScheduledTilePools[w] + addW - subW;
                     }
                 }
                 unchecked {
@@ -1602,27 +1651,25 @@ contract LineaOreV11 is Ownable2Step, ReentrancyGuardTransient {
                 }
             }
             unchecked {
-                _runningScheduledTotalPool = uint96(
-                    uint256(_runningScheduledTotalPool) + uint256(uint96(d)) - uint256(uint96(d >> 96))
-                );
-                _runningScheduledBettors = uint32(
-                    uint256(_runningScheduledBettors) + uint256(uint16(d >> 224)) - uint256(uint16(d >> 240))
-                );
+                uint256 nextTot = uint96(sw >> 32) + uint96(d) - uint96(d >> 128);
+                uint256 nextBet = uint32(sw) + uint16(d >> 112) - (d >> 240);
+                sw = ((sw >> 160) << 160) | nextBet | (nextTot << 32);
             }
             // Zero single consumed delta-header slot for EIP-3529 refund without using `delete`.
             _epochScheduleDeltas[nextEpNum] = 0;
         }
 
-        uint96 schedPool = _runningScheduledTotalPool;
+        uint256 schedPool = uint96(sw >> 32);
         if (schedPool > 0) {
             unchecked {
-                _totalStandingEscrow -= schedPool;
+                sw -= schedPool << 160;
             }
             EpochPacked storage nextEp = _epochs[nextEpNum];
-            nextEp.totalPool = schedPool;
-            nextEp.uniqueBettors = _runningScheduledBettors;
+            nextEp.totalPool = uint112(schedPool);
+            nextEp.uniqueBettors = uint32(sw);
             nextEp.lastBetBlock = uint64(block.number);
         }
+        _schedWord = sw;
     }
 
     // -------------------------------------------------------------------------
@@ -1669,7 +1716,7 @@ contract LineaOreV11 is Ownable2Step, ReentrancyGuardTransient {
         uint256[] calldata claimEpochs
     ) private returns (uint256 totalClaimed, uint32 standingEpochsSettled) {
         uint256 ab = _activeBets[user];
-        uint256 abEpoch = uint64(ab);
+        uint256 abEpoch = uint48(ab >> 40);
         uint256 so = (ab & AB_HAS_STANDING) != 0 ? _standingOrders[user] : 0;
         uint256 cur = uint48(_clockWord);
         bool activeSettled = false;
@@ -1679,13 +1726,12 @@ contract LineaOreV11 is Ownable2Step, ReentrancyGuardTransient {
             uint256 epoch = claimEpochs[i];
             if (!activeSettled && abEpoch == epoch) {
                 activeSettled = true;
-                totalClaimed += _autoSettleActiveBet(user, false, true);
+                totalClaimed += _autoSettleLoadedActiveBet(user, ab, cur, AB_CLAIMED_BOTH, false);
             } else if (
                 uint32(so >> 120) != 0 &&
                 epoch < cur &&
-                epoch >= uint40(so) &&
-                epoch <= uint40(so >> 40) &&
                 epoch > uint40(so >> 80) &&
+                epoch <= uint40(so >> 40) &&
                 epoch > maxStandingEpoch
             ) {
                 maxStandingEpoch = epoch;
@@ -1703,9 +1749,10 @@ contract LineaOreV11 is Ownable2Step, ReentrancyGuardTransient {
     }
 
     function claimTreasury() external nonReentrant {
-        uint256 amt = _pendingTreasuryFee;
+        uint256 pw = _protocolPoolsWord;
+        uint256 amt = pw >> 128;
         if (amt == 0) revert NothingToFlush();
-        _pendingTreasuryFee = 0;
+        _protocolPoolsWord = uint128(pw);
         _safeSend(treasuryRecipient, amt);
         emit TreasuryClaimed(treasuryRecipient, amt);
     }
@@ -1721,10 +1768,11 @@ contract LineaOreV11 is Ownable2Step, ReentrancyGuardTransient {
     ) external onlyOwner {
         if (merkleRoot == bytes32(0)) revert InvalidMerkleRoot();
         if (_seasonMerkleRoots[week] != bytes32(0)) revert SeasonAlreadyPublished();
-        if (budgetAllocated == 0 || budgetAllocated > uint256(_xpMerklePool)) revert InsufficientXpPool();
+        uint256 pw = _protocolPoolsWord;
+        if (budgetAllocated == 0 || budgetAllocated > uint128(pw)) revert InsufficientXpPool();
 
         unchecked {
-            _xpMerklePool -= uint128(budgetAllocated);
+            _protocolPoolsWord = pw - budgetAllocated;
         }
         _seasonMerkleRoots[week] = merkleRoot;
         seasonRemainingBudget[week] = budgetAllocated;
@@ -1740,18 +1788,20 @@ contract LineaOreV11 is Ownable2Step, ReentrancyGuardTransient {
     ) external nonReentrant {
         bytes32 root = _seasonMerkleRoots[week];
         if (root == bytes32(0)) revert SeasonNotPublished();
-        if (seasonWeekClaimed[week][msg.sender]) revert SeasonAlreadyClaimed();
+        mapping(address => bool) storage claimedMap = seasonWeekClaimed[week];
+        if (claimedMap[msg.sender]) revert SeasonAlreadyClaimed();
         if (amount == 0) revert ZeroAmount();
-        if (amount > seasonRemainingBudget[week]) revert SeasonBudgetExceeded();
+        uint256 rem = seasonRemainingBudget[week];
+        if (amount > rem) revert SeasonBudgetExceeded();
 
         bytes32 leaf = keccak256(
             abi.encodePacked(keccak256(abi.encode(block.chainid, address(this), week, msg.sender, amount)))
         );
         if (!MerkleProof.verifyCalldata(proof, root, leaf)) revert InvalidMerkleProof();
 
-        seasonWeekClaimed[week][msg.sender] = true;
+        claimedMap[msg.sender] = true;
         unchecked {
-            seasonRemainingBudget[week] -= amount;
+            seasonRemainingBudget[week] = rem - amount;
         }
         if (toVault) {
             vaultBalance[msg.sender] += amount;
@@ -1762,17 +1812,17 @@ contract LineaOreV11 is Ownable2Step, ReentrancyGuardTransient {
     }
 
     function recycleExpiredSeasonBudget(uint256 week) external onlyOwner {
-        if (_seasonMerkleRoots[week] == bytes32(0)) revert SeasonNotPublished();
+        uint256 publishedAt = _seasonPublishedAt[week];
+        if (publishedAt == 0) revert SeasonNotPublished();
         unchecked {
-            if (block.timestamp < uint256(_seasonPublishedAt[week]) + SEASON_RECYCLE_DELAY) {
+            if (block.timestamp < publishedAt + SEASON_RECYCLE_DELAY) {
                 revert SeasonRecycleTooEarly();
             }
         }
         uint256 remaining = seasonRemainingBudget[week];
         if (remaining == 0) revert NothingToClaim();
-        uint128 nextXpPool = _addUint128(_xpMerklePool, remaining);
+        _protocolPoolsWord = _addUint128Pair(_protocolPoolsWord, remaining, 0);
         seasonRemainingBudget[week] = 0;
-        _xpMerklePool = nextXpPool;
         emit SeasonBudgetRecycled(week, remaining);
     }
 
@@ -1780,70 +1830,71 @@ contract LineaOreV11 is Ownable2Step, ReentrancyGuardTransient {
     // Timelocked Admin Settings
     // -------------------------------------------------------------------------
 
-    function _assertHasPending(uint64 eta) private pure {
-        if (eta == 0) revert NoPendingChange();
-    }
-
     function _assertTimelock(uint64 eta) private view {
-        _assertHasPending(eta);
+        if (eta == 0) revert NoPendingChange();
         if (block.timestamp < eta) revert TimelockNotReached();
     }
 
-    function queueEpochDuration(uint256 newDuration) external onlyOwner {
-        if (newDuration < MIN_EPOCH_DURATION || newDuration > MAX_EPOCH_DURATION) {
-            revert InvalidEpochDuration();
-        }
-        uint64 eta;
+    function _queueClockParam(uint256 newVal, bool isBlocks) private returns (uint64 eta) {
         unchecked {
             eta = uint64(block.timestamp + EPOCH_DURATION_TIMELOCK);
         }
-        _pendingEpochDuration = uint32(newDuration);
-        pendingEpochDurationEta = eta;
-        emit EpochDurationQueued(newDuration, eta);
+        uint256 pShift = isBlocks ? 80 : 0;
+        uint256 packed = uint256(uint32(newVal)) | (uint256(uint48(eta)) << 32);
+        _pendingClockWord = (_pendingClockWord & ~(uint256(type(uint80).max) << pShift)) | (packed << pShift);
+    }
+
+    function _applyClockParam(bool isBlocks) private returns (uint256 nextVal) {
+        uint256 pw = _pendingClockWord;
+        uint256 pShift = isBlocks ? 80 : 0;
+        uint256 valAndEta = pw >> pShift;
+        _assertTimelock(uint48(valAndEta >> 32));
+        nextVal = uint32(valAndEta);
+        _pendingClockWord = pw & ~(uint256(type(uint80).max) << pShift);
+        uint256 cShift = isBlocks ? 192 : 224;
+        _clockWord = (_clockWord & ~(uint256(type(uint32).max) << cShift)) | (nextVal << cShift);
+    }
+
+    function _cancelClockParam(bool isBlocks) private {
+        uint256 pw = _pendingClockWord;
+        uint256 pShift = isBlocks ? 80 : 0;
+        if (uint48(pw >> (pShift + 32)) == 0) revert NoPendingChange();
+        _pendingClockWord = pw & ~(uint256(type(uint80).max) << pShift);
+    }
+
+    function queueEpochDuration(uint256 newDuration) external onlyOwner {
+        unchecked {
+            if (newDuration - MIN_EPOCH_DURATION > MAX_EPOCH_DURATION - MIN_EPOCH_DURATION) {
+                revert InvalidEpochDuration();
+            }
+        }
+        emit EpochDurationQueued(newDuration, _queueClockParam(newDuration, false));
     }
 
     function applyEpochDuration() external onlyOwner {
-        _assertTimelock(pendingEpochDurationEta);
-        uint32 nextDuration = _pendingEpochDuration;
-        _clockWord = (_clockWord & CLOCK_DURATION_CLEAR) | (uint256(nextDuration) << 224);
-        _pendingEpochDuration = 0;
-        pendingEpochDurationEta = 0;
-        emit EpochDurationUpdated(nextDuration);
+        emit EpochDurationUpdated(_applyClockParam(false));
     }
 
     function cancelEpochDuration() external onlyOwner {
-        _assertHasPending(pendingEpochDurationEta);
-        _pendingEpochDuration = 0;
-        pendingEpochDurationEta = 0;
+        _cancelClockParam(false);
         emit EpochDurationCancelled();
     }
 
     function queueEpochBlocks(uint256 newBlocks) external onlyOwner {
-        if (newBlocks < MIN_EPOCH_BLOCKS || newBlocks > MAX_EPOCH_BLOCKS) {
-            revert InvalidEpochBlocks();
-        }
-        uint64 eta;
         unchecked {
-            eta = uint64(block.timestamp + EPOCH_DURATION_TIMELOCK);
+            if (newBlocks - MIN_EPOCH_BLOCKS > MAX_EPOCH_BLOCKS - MIN_EPOCH_BLOCKS) {
+                revert InvalidEpochBlocks();
+            }
         }
-        _pendingEpochBlocks = uint32(newBlocks);
-        pendingEpochBlocksEta = eta;
-        emit EpochBlocksQueued(newBlocks, eta);
+        emit EpochBlocksQueued(newBlocks, _queueClockParam(newBlocks, true));
     }
 
     function applyEpochBlocks() external onlyOwner {
-        _assertTimelock(pendingEpochBlocksEta);
-        uint32 nextBlocks = _pendingEpochBlocks;
-        _clockWord = (_clockWord & CLOCK_BLOCKS_CLEAR) | (uint256(nextBlocks) << 192);
-        _pendingEpochBlocks = 0;
-        pendingEpochBlocksEta = 0;
-        emit EpochBlocksUpdated(nextBlocks);
+        emit EpochBlocksUpdated(_applyClockParam(true));
     }
 
     function cancelEpochBlocks() external onlyOwner {
-        _assertHasPending(pendingEpochBlocksEta);
-        _pendingEpochBlocks = 0;
-        pendingEpochBlocksEta = 0;
+        _cancelClockParam(true);
         emit EpochBlocksCancelled();
     }
 
@@ -1853,25 +1904,73 @@ contract LineaOreV11 is Ownable2Step, ReentrancyGuardTransient {
         unchecked {
             eta = uint64(block.timestamp + TREASURY_TIMELOCK);
         }
-        _pendingTreasuryRecipient = newRecipient;
-        _treasuryRecipientEta = eta;
+        _pendingTreasuryWord = uint256(uint160(newRecipient)) | (uint256(eta) << 160);
         emit TreasuryRecipientQueued(newRecipient, eta);
     }
 
     function applyTreasuryRecipient() external onlyOwner {
-        _assertTimelock(_treasuryRecipientEta);
-        address nextRecipient = _pendingTreasuryRecipient;
+        uint256 tw = _pendingTreasuryWord;
+        _assertTimelock(uint64(tw >> 160));
+        address nextRecipient = address(uint160(tw));
         treasuryRecipient = nextRecipient;
-        _pendingTreasuryRecipient = address(0);
-        _treasuryRecipientEta = 0;
+        _pendingTreasuryWord = 0;
         emit TreasuryRecipientUpdated(nextRecipient);
     }
 
     function cancelTreasuryRecipient() external onlyOwner {
-        _assertHasPending(_treasuryRecipientEta);
-        _pendingTreasuryRecipient = address(0);
-        _treasuryRecipientEta = 0;
+        if ((_pendingTreasuryWord >> 160) == 0) revert NoPendingChange();
+        _pendingTreasuryWord = 0;
         emit TreasuryRecipientCancelled();
+    }
+
+    function _clearPendingEconomics(uint256 jpState) private {
+        _pendingEconomicsWord = 0;
+        unchecked {
+            _jackpotStateWord = (jpState << 64) >> 64;
+        }
+    }
+
+    function queueEconomics(
+        uint256 newMinBet,
+        uint256 newSurgeTarget,
+        uint256 newGrandTarget
+    ) external onlyOwner {
+        unchecked {
+            if (
+                newMinBet - MIN_BET_FLOOR > MIN_BET_CEILING - MIN_BET_FLOOR ||
+                newSurgeTarget - MIN_SURGE_TARGET_VOLUME > MAX_SURGE_TARGET_VOLUME - MIN_SURGE_TARGET_VOLUME ||
+                newGrandTarget - MIN_GRAND_TARGET_VOLUME > MAX_GRAND_TARGET_VOLUME - MIN_GRAND_TARGET_VOLUME
+            ) {
+                revert InvalidEconomicsParams();
+            }
+        }
+        uint64 eta;
+        unchecked {
+            eta = uint64(block.timestamp + ECONOMICS_TIMELOCK);
+            _pendingEconomicsWord = newMinBet | (newSurgeTarget << 80) | (newGrandTarget << 168);
+            _jackpotStateWord = ((_jackpotStateWord << 64) >> 64) | (uint256(eta) << 192);
+        }
+        emit EconomicsQueued(newMinBet, newSurgeTarget, newGrandTarget, eta);
+    }
+
+    function applyEconomics() external onlyOwner {
+        uint256 jpState = _jackpotStateWord;
+        _assertTimelock(uint64(jpState >> 192));
+        uint256 nextWord = _pendingEconomicsWord;
+        _economicsWord = nextWord;
+        _clearPendingEconomics(jpState);
+        emit EconomicsUpdated(
+            uint256(uint80(nextWord)),
+            uint256(uint88(nextWord >> 80)),
+            nextWord >> 168
+        );
+    }
+
+    function cancelEconomics() external onlyOwner {
+        uint256 jpState = _jackpotStateWord;
+        if ((jpState >> 192) == 0) revert NoPendingChange();
+        _clearPendingEconomics(jpState);
+        emit EconomicsCancelled();
     }
 
     // -------------------------------------------------------------------------
@@ -1890,34 +1989,46 @@ contract LineaOreV11 is Ownable2Step, ReentrancyGuardTransient {
     ///   [21] prevWinningTile, [22] prevTotalPool, [23] prevRewardPool, [24] prevNearMissPool,
     ///   [25] totalStandingEscrow, [26..50] current-epoch tile pools (tiles 1..25).
     function getLiveSnapshot() external view returns (uint256[51] memory snap) {
-        uint256 clk = _clockWord;
-        uint256 cur = uint48(clk);
-        snap[0] = cur;
-        snap[1] = uint48(clk >> 48);
-        snap[2] = uint48(clk >> 96);
-        snap[3] = uint48(clk >> 144);
-        snap[4] = uint32(clk >> 224);
-        snap[5] = _pendingEpochDuration;
-        snap[6] = pendingEpochDurationEta;
-        snap[7] = uint32(clk >> 192);
-        snap[8] = _pendingEpochBlocks;
-        snap[9] = pendingEpochBlocksEta;
-        snap[10] = _surgeJackpotPool;
-        snap[11] = _grandJackpotPool;
-        snap[12] = surgeWindowStart;
-        snap[13] = grandWindowStart;
-        snap[14] = surgeActiveRounds;
-        snap[15] = grandActiveRounds;
+        uint256 cur;
+        {
+            uint256 clk = _clockWord;
+            cur = uint48(clk);
+            snap[0] = cur;
+            snap[1] = uint48(clk >> 48);
+            snap[2] = uint48(clk >> 96);
+            snap[3] = uint48(clk >> 144);
+            snap[4] = uint32(clk >> 224);
+            snap[7] = uint32(clk >> 192);
+        }
+        {
+            uint256 pw = _pendingClockWord;
+            snap[5] = uint32(pw);
+            snap[6] = uint48(pw >> 32);
+            snap[8] = uint32(pw >> 80);
+            snap[9] = uint48(pw >> 112);
+        }
+        {
+            uint256 jp = _jackpotPoolsWord;
+            snap[10] = uint128(jp);
+            snap[11] = jp >> 128;
+            uint256 js = _jackpotStateWord;
+            snap[12] = uint64(js);
+            snap[13] = uint64(js >> 64);
+            snap[14] = uint32(js >> 128);
+            snap[15] = uint32(js >> 160);
+        }
 
-        EpochPacked storage ep = _epochs[cur];
-        snap[16] = ep.totalPool;
-        snap[17] = ep.uniqueBettors;
-        snap[18] = ep.lastBetBlock;
-        snap[19] = ep.revealBlock;
         uint256 flags;
-        if (ep.resolveCommitted) flags |= 1;
-        if (ep.resolved) flags |= 2;
-        if (_isSoloStandingEpoch(ep)) flags |= 4;
+        {
+            EpochPacked storage ep = _epochs[cur];
+            snap[16] = ep.totalPool;
+            snap[17] = ep.uniqueBettors;
+            snap[18] = ep.lastBetBlock;
+            snap[19] = ep.revealBlock;
+            if (ep.resolveCommitted) flags |= 1;
+            if (ep.resolved) flags |= 2;
+            if (_isSoloStandingEpoch(ep)) flags |= 4;
+        }
 
         if (cur > 1) {
             EpochPacked storage prevEp = _epochs[cur - 1];
@@ -1930,9 +2041,10 @@ contract LineaOreV11 is Ownable2Step, ReentrancyGuardTransient {
             snap[24] = prevEp.nearMissPool;
         }
         snap[20] = flags;
-        snap[25] = _totalStandingEscrow;
 
-        bool hasSched = _runningScheduledTotalPool != 0;
+        uint256 sw = _schedWord;
+        snap[25] = sw >> 160;
+        bool hasSched = uint96(sw >> 32) != 0;
         unchecked {
             for (uint256 i = 0; i < GRID_SIZE; ++i) {
                 snap[26 + i] = _activeTilePoolAt(cur, i + 1, hasSched);
@@ -1943,20 +2055,9 @@ contract LineaOreV11 is Ownable2Step, ReentrancyGuardTransient {
     function getTileData(uint256 epoch) external view returns (uint256[] memory pools, uint256[] memory userCounts) {
         pools = new uint256[](GRID_SIZE);
         userCounts = new uint256[](GRID_SIZE);
-        if (epoch == uint48(_clockWord)) {
-            bool hasSched = _runningScheduledTotalPool != 0;
-            unchecked {
-                for (uint256 i = 0; i < GRID_SIZE; ++i) {
-                    pools[i] = _activeTilePoolAt(epoch, i + 1, hasSched);
-                }
-            }
-        } else {
-            EpochPacked storage ep = _epochs[epoch];
-            uint8 winTile = ep.winningTile;
-            if (ep.resolved && winTile != 0) {
-                unchecked {
-                    pools[uint256(winTile) - 1] = ep.winningTilePool;
-                }
+        unchecked {
+            for (uint256 i = 0; i < GRID_SIZE; ++i) {
+                pools[i] = tilePools(epoch, i + 1);
             }
         }
     }
@@ -1975,7 +2076,9 @@ contract LineaOreV11 is Ownable2Step, ReentrancyGuardTransient {
     }
 
     function userTileBets(uint256 epoch, uint256 tileId, address user) external view returns (uint256) {
-        if (tileId == 0 || tileId > GRID_SIZE) return 0;
+        unchecked {
+            if (tileId - 1 >= GRID_SIZE) return 0;
+        }
         (uint32 mask, uint128 amt, , ) = _userBetForEpoch(epoch, user);
         unchecked {
             return (uint256(mask) & (uint256(1) << (tileId - 1))) != 0 ? uint256(amt) : 0;
@@ -1989,43 +2092,38 @@ contract LineaOreV11 is Ownable2Step, ReentrancyGuardTransient {
         bool seenActive = false;
         uint256[4] memory seenStanding;
         uint256 ab = _activeBets[user];
-        uint32 abMask = uint32(ab >> 64);
         uint256 so = (ab & AB_HAS_STANDING) != 0 ? _standingOrders[user] : 0;
-        uint32 soMask = uint32(so >> 120);
 
         for (uint256 i = 0; i < checkEpochs.length; ) {
             uint256 ep = checkEpochs[i];
-            if (abMask != 0 && ep == uint64(ab)) {
+            uint32 mask = 0;
+            uint256 amt = 0;
+            bool chkWin = true;
+            bool chkNm = true;
+            if (uint32(ab >> 8) != 0 && ep == uint48(ab >> 40)) {
                 if (!seenActive) {
                     seenActive = true;
-                    (uint256 w, uint256 nm) = _computePayoutForMask(
-                        _epochs[ep],
-                        abMask,
-                        uint128(ab >> 96),
-                        (ab & AB_WIN_CLAIMED) == 0,
-                        (ab & AB_NM_CLAIMED) == 0
-                    );
-                    unchecked {
-                        totalWin += w;
-                        totalNearMiss += nm;
-                    }
+                    mask = uint32(ab >> 8);
+                    amt = ab >> 128;
+                    chkWin = (ab & AB_WIN_CLAIMED) == 0;
+                    chkNm = (ab & AB_NM_CLAIMED) == 0;
                 }
-            } else if (soMask != 0 && ep >= uint40(so) && ep <= uint40(so >> 40) && ep > uint40(so >> 80)) {
+            } else if (uint32(so >> 120) != 0 && ep > uint40(so >> 80) && ep <= uint40(so >> 40)) {
                 unchecked {
                     uint256 offset = ep - uint256(uint40(so));
                     uint256 bit = uint256(1) << (offset & 255);
                     if ((seenStanding[offset >> 8] & bit) == 0) {
                         seenStanding[offset >> 8] |= bit;
-                        (uint256 w, uint256 nm) = _computePayoutForMask(
-                            _epochs[ep],
-                            soMask,
-                            uint104(so >> 152),
-                            true,
-                            true
-                        );
-                        totalWin += w;
-                        totalNearMiss += nm;
+                        mask = uint32(so >> 120);
+                        amt = so >> 152;
                     }
+                }
+            }
+            if (mask != 0) {
+                (uint256 w, uint256 nm) = _computePayoutForMask(_epochs[ep], mask, amt, chkWin, chkNm);
+                unchecked {
+                    totalWin += w;
+                    totalNearMiss += nm;
                 }
             }
             unchecked {
@@ -2052,39 +2150,37 @@ contract LineaOreV11 is Ownable2Step, ReentrancyGuardTransient {
         uint256 cur = uint48(_clockWord);
         uint256 ab = _activeBets[user];
         {
-            uint32 abMask = uint32(ab >> 64);
-            if (abMask != 0 && uint64(ab) < cur) {
+            uint32 abMask = uint32(ab >> 8);
+            if (abMask != 0 && uint48(ab >> 40) < cur) {
                 (activeBetWin, activeBetNearMiss) = _computePayoutForMask(
-                    _epochs[uint64(ab)],
+                    _epochs[uint48(ab >> 40)],
                     abMask,
-                    uint128(ab >> 96),
+                    ab >> 128,
                     (ab & AB_WIN_CLAIMED) == 0,
                     (ab & AB_NM_CLAIMED) == 0
                 );
             }
         }
-        if ((ab & AB_HAS_STANDING) != 0 && cur > 1) {
+        if ((ab & AB_HAS_STANDING) != 0) {
             uint256 so = _standingOrders[user];
-            if (uint32(so >> 120) != 0) {
+            (uint256 fromEpoch, , uint256 limitEpoch) = _standingRange(so, cur);
+            if (fromEpoch <= limitEpoch) {
                 unchecked {
-                    uint256 fromEpoch = uint256(uint40(so >> 80)) + 1;
-                    uint256 limitEpoch = uint40(so >> 40);
-                    if (limitEpoch > cur - 1) limitEpoch = cur - 1;
-                    if (fromEpoch <= limitEpoch) {
-                        unsettledStandingEpochs = uint32(limitEpoch - fromEpoch + 1);
-                        uint256 scanEnd = fromEpoch + MAX_STANDING_EPOCHS - 1;
-                        if (scanEnd > limitEpoch) scanEnd = limitEpoch;
-                        for (uint256 e = fromEpoch; e <= scanEnd; ++e) {
-                            (uint256 w, uint256 nm) = _computePayoutForMask(
-                                _epochs[e],
-                                uint32(so >> 120),
-                                uint104(so >> 152),
-                                true,
-                                true
-                            );
-                            standingWin += w;
-                            standingNearMiss += nm;
-                        }
+                    unsettledStandingEpochs = uint32(limitEpoch - fromEpoch + 1);
+                    uint256 scanEnd = fromEpoch + MAX_STANDING_EPOCHS - 1;
+                    if (scanEnd > limitEpoch) scanEnd = limitEpoch;
+                    uint32 soMask = uint32(so >> 120);
+                    uint256 soAmt = so >> 152;
+                    for (uint256 e = fromEpoch; e <= scanEnd; ++e) {
+                        (uint256 w, uint256 nm) = _computePayoutForMask(
+                            _epochs[e],
+                            soMask,
+                            soAmt,
+                            true,
+                            true
+                        );
+                        standingWin += w;
+                        standingNearMiss += nm;
                     }
                 }
             }

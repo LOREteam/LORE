@@ -9,8 +9,8 @@ const DEFAULT_CACHE_TTL_MS = 15 * 60_000;
 const FAILURE_CACHE_TTL_MS = 60_000;
 const DEFAULT_TIMEOUT_MS = 2_500;
 const DEFAULT_MAX_CONCURRENCY = 6;
-const DEFAULT_MAX_LOOKUPS = 500;
-const MAX_CACHE_ENTRIES = 10_000;
+const DEFAULT_MAX_LOOKUPS = 10_000;
+const MAX_CACHE_ENTRIES = 50_000;
 
 export interface LineaPohConfig {
   enabled: boolean;
@@ -242,7 +242,10 @@ export async function resolveLineaPohStatuses(
     return verified;
   }
 
-  const maxLookups = Math.max(1, options.maxLookups ?? DEFAULT_MAX_LOOKUPS);
+  const maxLookups =
+    options.maxLookups === Number.POSITIVE_INFINITY
+      ? Number.POSITIVE_INFINITY
+      : Math.max(1, options.maxLookups ?? DEFAULT_MAX_LOOKUPS);
   const uniqueAddresses: string[] = [];
   const seen = new Set<string>();
   for (const raw of addresses) {

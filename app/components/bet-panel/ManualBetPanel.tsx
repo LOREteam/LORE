@@ -512,7 +512,7 @@ export const ManualBetPanelBody = React.memo(function ManualBetPanelBody({
                   <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
                   <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
                 </svg>
-                <span>{getManualPendingStageLabel(manualBetStage)}</span>
+                <span>{manualBetStage?.step === "preparing" ? "Preparing bet..." : getManualPendingStageLabel(manualBetStage)}</span>
               </>
             ) : (
               manualAction.label
@@ -520,29 +520,35 @@ export const ManualBetPanelBody = React.memo(function ManualBetPanelBody({
           </span>
         </UiButton>
 
-        {stageExplorerUrl && manualBetStage && (
+        {manualBetStage && (manualBetStage.step === "preparing" || manualBetStage.step === "settling" || manualBetStage.step === "approving" || manualBetStage.step === "signing" || stageExplorerUrl) && (
           <div
             role="status"
             aria-live="polite"
             className="mt-1.5 flex items-center justify-between gap-2 rounded-lg border border-cyan-400/30 bg-cyan-500/10 px-2.5 py-1 text-xs font-semibold text-cyan-100"
           >
             <span className="truncate">
-              {manualBetStage.step === "settling"
-                ? "Waking dormant round..."
-                : manualBetStage.step === "approving"
-                  ? "Approving LINEA (1/2)..."
-                  : manualBetStage.step === "confirmed"
-                    ? "Bet confirmed on-chain"
-                    : "Confirming bet on Linea..."}
+              {manualBetStage.step === "preparing"
+                ? "Preparing bet..."
+                : manualBetStage.step === "settling"
+                  ? "Waking dormant round..."
+                  : manualBetStage.step === "approving"
+                    ? "Approving LINEA (1/2)..."
+                    : manualBetStage.step === "signing"
+                      ? "Confirm in wallet..."
+                      : manualBetStage.step === "confirmed"
+                        ? "Bet confirmed on-chain"
+                        : "Confirming bet on Linea..."}
             </span>
-            <a
-              href={stageExplorerUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex shrink-0 items-center font-bold text-amber-200 underline underline-offset-2 hover:text-amber-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300/80 max-[899px]:min-h-11 max-[899px]:px-1.5 touch-manipulation"
-            >
-              Lineascan ↗
-            </a>
+            {stageExplorerUrl && (
+              <a
+                href={stageExplorerUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex shrink-0 items-center font-bold text-amber-200 underline underline-offset-2 hover:text-amber-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300/80 max-[899px]:min-h-11 max-[899px]:px-1.5 touch-manipulation"
+              >
+                Lineascan ↗
+              </a>
+            )}
           </div>
         )}
 

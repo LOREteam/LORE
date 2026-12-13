@@ -7,7 +7,7 @@ import { delay } from "../lib/utils";
 import { withMiningRpcTimeout } from "./useMining.shared";
 
 const WAIT_FOR_EPOCH_MAX_MS = 75_000;
-const EXTERNAL_RESOLVE_GRACE_MAX_MS = 8_000;
+const EXTERNAL_RESOLVE_GRACE_MAX_MS = 3_000;
 const EXTERNAL_RESOLVE_POLL_MS = 500;
 
 interface AwaitEpochReadyParams {

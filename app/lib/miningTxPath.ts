@@ -129,6 +129,7 @@ export const SUPPORTED_MINING_TRANSACTION_TYPES = new Set(["legacy", "eip2930", 
 const ACTIVE_PENDING_BY_KEY = new Map<string, PendingMiningTxState>();
 const ACTIVE_KEY_BY_ACTOR = new Map<string, string>();
 const ACTOR_LOCK_RELEASES = new Map<string, () => void>();
+const IN_MEMORY_MUTATION_LOCKS = new Set<string>();
 
 function isSafeCurrentTime(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
@@ -514,6 +515,7 @@ export async function withPendingMiningApprovalLock<T>(
     { chainId: input.chainId, actor: input.actor },
     {
       ifAvailable: true,
+      allowSameTabFallback: true,
       errorFactory: (reason) => pendingMiningEoaLockError(reason, "token approval"),
     },
     operation,
@@ -751,7 +753,10 @@ async function acquirePendingActorLock(chainId: number, actor: `0x${string}`) {
   }
   const lease = await acquireEoaNonceLockLease(
     { chainId, actor },
-    { errorFactory: (reason) => pendingMiningEoaLockError(reason, "mining transaction") },
+    {
+      allowSameTabFallback: true,
+      errorFactory: (reason) => pendingMiningEoaLockError(reason, "mining transaction"),
+    },
   );
   ACTOR_LOCK_RELEASES.set(actorKey, lease.release);
   return actorKey;
@@ -762,18 +767,32 @@ function releasePendingActorLock(actorKey: string) {
   ACTOR_LOCK_RELEASES.delete(actorKey);
 }
 
+export function releasePendingMiningActorLock(chainId: number, actor: string) {
+  try {
+    releasePendingActorLock(pendingTxActorKey(chainId, actor));
+  } catch {
+    // Ignore invalid actor identity on defensive release.
+  }
+}
+
 async function withPendingMiningActorMutationLock<T>(
   chainId: number,
   actor: `0x${string}`,
   operation: () => Promise<T>,
 ): Promise<T> {
+  const actorKey = pendingTxActorKey(chainId, actor);
   const locks = typeof navigator !== "undefined" ? navigator.locks : undefined;
   if (!locks) {
-    throw new PendingMiningTxSafetyError(
-      "Web Locks are required for cross-tab-safe mining state changes in this browser.",
-    );
+    if (IN_MEMORY_MUTATION_LOCKS.has(actorKey)) {
+      throw new PendingMiningTxSafetyError("Another tab is reconciling mining state for this actor.");
+    }
+    IN_MEMORY_MUTATION_LOCKS.add(actorKey);
+    try {
+      return await operation();
+    } finally {
+      IN_MEMORY_MUTATION_LOCKS.delete(actorKey);
+    }
   }
-  const actorKey = pendingTxActorKey(chainId, actor);
   return locks.request(
     `lineaore:pending-mining-mutation:${actorKey}`,
     { ifAvailable: true, mode: "exclusive" },

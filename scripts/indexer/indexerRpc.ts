@@ -628,6 +628,105 @@ async function readStableCanonicalBlockHash(
   return secondHash;
 }
 
+const BLOCK_HASH_BATCH_SIZE = 32;
+
+async function fetchBlockHashBatchFromClient(
+  rpcClient: IndependentRpcClient,
+  blockNumbers: readonly bigint[],
+  timeoutMs: number,
+  signal: AbortSignal,
+): Promise<Map<bigint, string>> {
+  const transportUrl = (rpcClient.transport as { url?: unknown } | undefined)?.url;
+  if (typeof transportUrl !== "string" || !/^https?:\/\//i.test(transportUrl)) {
+    throw new Error("batch_transport_url_unavailable");
+  }
+  const requestPayload = blockNumbers.map((blockNumber, index) => ({
+    jsonrpc: "2.0" as const,
+    id: index + 1,
+    method: "eth_getBlockByNumber",
+    params: [toHex(blockNumber), false],
+  }));
+  const response = await withRpcTimeout(
+    fetch(transportUrl, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(requestPayload),
+      signal,
+    }),
+    "getBlockBatch",
+    timeoutMs,
+    signal,
+  );
+  if (!response.ok) {
+    throw new Error(`getBlockBatch HTTP ${response.status}`);
+  }
+  const parsed = (await response.json()) as unknown;
+  if (!Array.isArray(parsed) || parsed.length !== blockNumbers.length) {
+    throw new Error("getBlockBatch invalid batch response");
+  }
+  const byId = new Map<number, { hash?: unknown }>();
+  for (const item of parsed) {
+    if (!item || typeof item !== "object") continue;
+    const entry = item as { id?: unknown; error?: unknown; result?: unknown };
+    if (entry.error !== undefined || typeof entry.id !== "number") {
+      throw new Error("getBlockBatch item error");
+    }
+    if (entry.result && typeof entry.result === "object") {
+      byId.set(entry.id, entry.result as { hash?: unknown });
+    }
+  }
+  const hashes = new Map<bigint, string>();
+  for (let i = 0; i < blockNumbers.length; i += 1) {
+    const blockNumber = blockNumbers[i];
+    const blockHash = normalizeBlockHash(byId.get(i + 1)?.hash);
+    if (blockHash === null) {
+      throw new Error(`RPC returned an invalid block hash at block ${blockNumber}`);
+    }
+    hashes.set(blockNumber, blockHash);
+  }
+  return hashes;
+}
+
+async function prefetchCanonicalLogBlockHashes(
+  logs: readonly Log[],
+  seedCache: Map<bigint, string>,
+  budget: IndexerRpcWorkBudget,
+) {
+  const missingBlocks: bigint[] = [];
+  const seen = new Set<bigint>();
+  for (const log of logs) {
+    if (typeof log.blockNumber !== "bigint" || log.blockNumber < 0n) continue;
+    if (seedCache.has(log.blockNumber) || seen.has(log.blockNumber)) continue;
+    seen.add(log.blockNumber);
+    missingBlocks.push(log.blockNumber);
+  }
+  if (missingBlocks.length <= 1) return;
+
+  for (let offset = 0; offset < missingBlocks.length; offset += BLOCK_HASH_BATCH_SIZE) {
+    const batch = missingBlocks.slice(offset, offset + BLOCK_HASH_BATCH_SIZE);
+    try {
+      const agreedBatch = await awaitExactRpcAgreement(
+        independentRpcClients.map((rpcClient) => async (signal) => {
+          signal.throwIfAborted();
+          const timeoutMs = Math.min(RPC_CALL_TIMEOUT_MS, budget.consumeRpcCall());
+          signal.throwIfAborted();
+          return fetchBlockHashBatchFromClient(rpcClient, batch, timeoutMs, signal);
+        }),
+        2,
+        (hashes) => batch.map((bn) => `${bn}:${hashes.get(bn) ?? ""}`).join("|"),
+        budget,
+      );
+      for (const [bn, hash] of agreedBatch) {
+        seedCache.set(bn, hash);
+      }
+    } catch (err) {
+      if (isIndexerRpcWorkBudgetError(err)) throw err;
+      // Fall back to individual readCanonicalBlockHash inside verifyCanonicalLogBlockHashes.
+      return;
+    }
+  }
+}
+
 async function fetchCanonicalChunk(
   fromBlock: bigint,
   toBlock: bigint,
@@ -641,17 +740,24 @@ async function fetchCanonicalChunk(
     throw new Error("indexer chunk predecessor does not match the stored checkpoint");
   }
 
+  const blockHashCache = new Map<bigint, string>();
   if (previousCheckpoint !== null) {
     const previousHashBefore = await readCanonicalBlockHash(fromBlock - 1n, budget);
     if (previousHashBefore !== previousCheckpoint.blockHash) {
       throw new Error(`indexer predecessor checkpoint changed at block ${fromBlock - 1n}`);
     }
+    blockHashCache.set(fromBlock - 1n, previousHashBefore);
   }
   const endHashBefore = await readCanonicalBlockHash(toBlock, budget);
+  blockHashCache.set(toBlock, endHashBefore);
   const logs = await fetchAllLogs(fromBlock, toBlock, budget);
+  await prefetchCanonicalLogBlockHashes(logs, blockHashCache, budget);
   await verifyCanonicalLogBlockHashes(
     logs,
-    (blockNumber) => readCanonicalBlockHash(blockNumber, budget),
+    (blockNumber) => {
+      const cached = blockHashCache.get(blockNumber);
+      return cached !== undefined ? Promise.resolve(cached) : readCanonicalBlockHash(blockNumber, budget);
+    },
   );
   const endHashAfter = await readCanonicalBlockHash(toBlock, budget);
   if (endHashAfter !== endHashBefore) {

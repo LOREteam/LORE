@@ -167,11 +167,12 @@ export function getClientIdentity(request: Request): ClientIdentity {
     } else {
       // Do NOT auto-trust cf-connecting-ip when TRUST_PROXY_IP_HEADER is unset (T-22):
       // behind non-Cloudflare proxies, cf-connecting-ip is attacker-spoofable.
-      const realIp = validIp(request.headers.get("x-real-ip"));
-      if (realIp) return { key: `real:${normalizeClientIpKey(realIp)}`, weak: false };
-
+      // Prefer rightmost X-Forwarded-For (proxy-appended client IP) before X-Real-IP.
       const forwardedIp = extractRightmostClientIpFromXff(request.headers.get("x-forwarded-for"));
       if (forwardedIp) return { key: `xff:${normalizeClientIpKey(forwardedIp)}`, weak: false };
+
+      const realIp = validIp(request.headers.get("x-real-ip"));
+      if (realIp) return { key: `real:${normalizeClientIpKey(realIp)}`, weak: false };
     }
   }
 

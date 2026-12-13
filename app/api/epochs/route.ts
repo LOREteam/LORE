@@ -13,7 +13,12 @@ import {
   markRouteInflightJoin,
   markRouteStaleServed,
 } from "../_lib/runtimeMetrics";
-import { getEpochMapByIds, getMetaNumber, getRecentEpochs } from "../../../server/storage";
+import {
+  getEpochMapByIds,
+  getMetaNumber,
+  getPublicReadModelRevision,
+  getRecentEpochs,
+} from "../../../server/storage";
 import {
   CONTRACT_ADDRESS,
   CONTRACT_DEPLOY_BLOCK,
@@ -85,9 +90,17 @@ function parseRequestedEpochs(request: Request): RequestedEpochsParseResult {
   };
 }
 
-function getCacheKey(requestedEpochs: number[]) {
-  if (requestedEpochs.length === 0) return "*";
-  return requestedEpochs.join(",");
+function getSafePublicReadModelRevision(): string {
+  try {
+    return getPublicReadModelRevision();
+  } catch {
+    return "0";
+  }
+}
+
+function getCacheKey(requestedEpochs: number[], revision = getSafePublicReadModelRevision()) {
+  if (requestedEpochs.length === 0) return `${revision}:*`;
+  return `${revision}:${requestedEpochs.join(",")}`;
 }
 
 async function resolveCachedCurrentEpoch(): Promise<number | null> {

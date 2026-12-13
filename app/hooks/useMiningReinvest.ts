@@ -400,36 +400,41 @@ export function useMiningReinvest({
           args: [targetEpoch, tileMask, amountWei, claimEpochs],
         });
 
-        await publicClient.simulateContract({
-          address: CONTRACT_ADDRESS,
-          abi: GAME_ABI,
-          functionName: "reinvestBetsBitmapForEpoch",
-          args: [targetEpoch, tileMask, amountWei, claimEpochs],
-          account: actorAddr,
-        });
+        const [_, lineaEst] = await Promise.all([
+          publicClient.simulateContract({
+            address: CONTRACT_ADDRESS,
+            abi: GAME_ABI,
+            functionName: "reinvestBetsBitmapForEpoch",
+            args: [targetEpoch, tileMask, amountWei, claimEpochs],
+            account: actorAddr,
+          }),
+          estimateLineaGasAndFees({
+            publicClient,
+            account: actorAddr,
+            to: CONTRACT_ADDRESS,
+            abi: GAME_ABI as Abi,
+            functionName: "reinvestBetsBitmapForEpoch",
+            args: [targetEpoch, tileMask, amountWei, claimEpochs],
+          }),
+        ]);
+        void _;
 
         let gas = MIN_GAS_REINVEST;
         let overrides: GasOverrides | undefined;
-        const lineaEst = await estimateLineaGasAndFees({
-          publicClient,
-          account: actorAddr,
-          to: CONTRACT_ADDRESS,
-          abi: GAME_ABI as Abi,
-          functionName: "reinvestBetsBitmapForEpoch",
-          args: [targetEpoch, tileMask, amountWei, claimEpochs],
-        });
         if (lineaEst && lineaEst.gasLimit > 0n) {
           gas = getBufferedMiningGasLimit(lineaEst.gasLimit, MIN_GAS_REINVEST, 25_000n);
           if (lineaEst.baseFeePerGas !== undefined && lineaEst.priorityFeePerGas !== undefined) {
+            const bufferedBaseFee = (lineaEst.baseFeePerGas * 130n + 99n) / 100n;
             // T-32: reinvest is a bet (not a user exit), so do NOT bypass normal priority cap.
             overrides = getLineaFeeOverrides(
               {
-                maxFeePerGas: lineaEst.baseFeePerGas + lineaEst.priorityFeePerGas,
+                maxFeePerGas: bufferedBaseFee + lineaEst.priorityFeePerGas,
                 maxPriorityFeePerGas: lineaEst.priorityFeePerGas,
               },
               APP_CHAIN_ID,
               105n,
               100n,
+              { trustQuotedPriority: true },
             );
           }
         } else {

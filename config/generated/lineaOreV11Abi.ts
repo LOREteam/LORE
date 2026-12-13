@@ -3,7 +3,7 @@
 
 import type { Abi } from "viem";
 
-export const LINEA_ORE_V11_ABI_SHA256 = "c8ebb5c281cd93632bea650c51efd6469e0e5239a491e93e8e2f471392d9ee2a" as const;
+export const LINEA_ORE_V11_ABI_SHA256 = "7f39c629369d95b1be49189b397eca82b571f8a5146fc21ba85213ac2edfefaf" as const;
 
 export const LINEA_ORE_V11_ABI = [
   {
@@ -70,6 +70,11 @@ export const LINEA_ORE_V11_ABI = [
   {
     "inputs": [],
     "name": "InsufficientXpPool",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "InvalidEconomicsParams",
     "type": "error"
   },
   {
@@ -350,6 +355,68 @@ export const LINEA_ORE_V11_ABI = [
       }
     ],
     "name": "ClaimedAll",
+    "type": "event"
+  },
+  {
+    "anonymous": false,
+    "inputs": [],
+    "name": "EconomicsCancelled",
+    "type": "event"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "minBetPerTile",
+        "type": "uint256"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "targetSurgeVolume",
+        "type": "uint256"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "targetGrandVolume",
+        "type": "uint256"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint64",
+        "name": "eta",
+        "type": "uint64"
+      }
+    ],
+    "name": "EconomicsQueued",
+    "type": "event"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "minBetPerTile",
+        "type": "uint256"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "targetSurgeVolume",
+        "type": "uint256"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "targetGrandVolume",
+        "type": "uint256"
+      }
+    ],
+    "name": "EconomicsUpdated",
     "type": "event"
   },
   {
@@ -949,6 +1016,13 @@ export const LINEA_ORE_V11_ABI = [
   },
   {
     "inputs": [],
+    "name": "applyEconomics",
+    "outputs": [],
+    "stateMutability": "nonpayable",
+    "type": "function"
+  },
+  {
+    "inputs": [],
     "name": "applyEpochBlocks",
     "outputs": [],
     "stateMutability": "nonpayable",
@@ -1015,6 +1089,13 @@ export const LINEA_ORE_V11_ABI = [
       }
     ],
     "name": "betPackedWithPermit",
+    "outputs": [],
+    "stateMutability": "nonpayable",
+    "type": "function"
+  },
+  {
+    "inputs": [],
+    "name": "cancelEconomics",
     "outputs": [],
     "stateMutability": "nonpayable",
     "type": "function"
@@ -1614,6 +1695,34 @@ export const LINEA_ORE_V11_ABI = [
   },
   {
     "inputs": [],
+    "name": "pendingEconomics",
+    "outputs": [
+      {
+        "internalType": "uint256",
+        "name": "minBet",
+        "type": "uint256"
+      },
+      {
+        "internalType": "uint256",
+        "name": "surgeTarget",
+        "type": "uint256"
+      },
+      {
+        "internalType": "uint256",
+        "name": "grandTarget",
+        "type": "uint256"
+      },
+      {
+        "internalType": "uint64",
+        "name": "eta",
+        "type": "uint64"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [],
     "name": "pendingEpochBlocks",
     "outputs": [
       {
@@ -1760,6 +1869,29 @@ export const LINEA_ORE_V11_ABI = [
       }
     ],
     "name": "publishSeasonMerkleRoot",
+    "outputs": [],
+    "stateMutability": "nonpayable",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "uint256",
+        "name": "newMinBet",
+        "type": "uint256"
+      },
+      {
+        "internalType": "uint256",
+        "name": "newSurgeTarget",
+        "type": "uint256"
+      },
+      {
+        "internalType": "uint256",
+        "name": "newGrandTarget",
+        "type": "uint256"
+      }
+    ],
+    "name": "queueEconomics",
     "outputs": [],
     "stateMutability": "nonpayable",
     "type": "function"
@@ -2116,6 +2248,32 @@ export const LINEA_ORE_V11_ABI = [
     "type": "function"
   },
   {
+    "inputs": [],
+    "name": "targetGrandVolume",
+    "outputs": [
+      {
+        "internalType": "uint256",
+        "name": "",
+        "type": "uint256"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [],
+    "name": "targetSurgeVolume",
+    "outputs": [
+      {
+        "internalType": "uint256",
+        "name": "",
+        "type": "uint256"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
     "inputs": [
       {
         "internalType": "uint256",
@@ -2341,6 +2499,68 @@ export const GAME_EVENTS_ABI = [
       }
     ],
     "name": "ClaimedAll",
+    "type": "event"
+  },
+  {
+    "anonymous": false,
+    "inputs": [],
+    "name": "EconomicsCancelled",
+    "type": "event"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "minBetPerTile",
+        "type": "uint256"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "targetSurgeVolume",
+        "type": "uint256"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "targetGrandVolume",
+        "type": "uint256"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint64",
+        "name": "eta",
+        "type": "uint64"
+      }
+    ],
+    "name": "EconomicsQueued",
+    "type": "event"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "minBetPerTile",
+        "type": "uint256"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "targetSurgeVolume",
+        "type": "uint256"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "targetGrandVolume",
+        "type": "uint256"
+      }
+    ],
+    "name": "EconomicsUpdated",
     "type": "event"
   },
   {
@@ -2940,6 +3160,11 @@ export const RESOLVE_ABI = [
   {
     "inputs": [],
     "name": "InsufficientXpPool",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "InvalidEconomicsParams",
     "type": "error"
   },
   {

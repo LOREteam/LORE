@@ -48,7 +48,7 @@ interface UseMiningBetExecutionOptions {
   ) => Promise<void>;
   ensureContractPreflight: () => Promise<void>;
   estimateGas: (
-    functionName: "betPacked" | "placeBatchBetsBitmapForEpoch" | "reinvestBetsBitmapForEpoch",
+    functionName: "betPacked" | "reinvestPacked" | "placeBatchBetsBitmapForEpoch" | "reinvestBetsBitmapForEpoch",
     args: readonly unknown[],
     extraBuffer: bigint,
     isPiggyback?: boolean,
@@ -62,7 +62,7 @@ interface UseMiningBetExecutionOptions {
   readSessionTransport?: () => SessionExecutionTransport | null | undefined;
   readWriteContractAsync: () => (args: unknown) => Promise<`0x${string}`>;
   ensurePreferredWallet: () => Promise<void> | void;
-  onBetStageChange?: (stage: "settling" | "signing" | "confirming", txHash: `0x${string}` | null) => void;
+  onBetStageChange?: (stage: "preparing" | "settling" | "signing" | "confirming", txHash: `0x${string}` | null) => void;
 }
 
 export function useMiningBetExecution({

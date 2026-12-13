@@ -21,6 +21,7 @@ import {
   type IndexerRpcWorkBudget,
 } from "../indexerSafety";
 import { parseIndexedEpochKey, toDisplayNumberWei } from "../indexerNormalization.mjs";
+import { db } from "../../server/db";
 import {
   getEpochMapByIds,
   getIndexerBlockCheckpoints,
@@ -939,6 +940,9 @@ async function runEpochReconcile(
   return 0;
 }
 
+const WAL_CHECKPOINT_INTERVAL_MS = 60_000;
+let lastWalCheckpointAtMs = 0;
+
 async function runIndexedMaintenance(
   chainTargetBlock: bigint,
   budget: IndexerRpcWorkBudget,
@@ -948,6 +952,15 @@ async function runIndexedMaintenance(
   const maintenanceTarget = indexedBlock < chainTargetBlock ? indexedBlock : chainTargetBlock;
   await runRepairPass(maintenanceTarget, budget);
   await runEpochReconcile(maintenanceTarget, budget);
+  const nowMs = Date.now();
+  if (nowMs - lastWalCheckpointAtMs >= WAL_CHECKPOINT_INTERVAL_MS) {
+    lastWalCheckpointAtMs = nowMs;
+    try {
+      db.exec("PRAGMA wal_checkpoint(PASSIVE);");
+    } catch {
+      // best-effort passive WAL checkpointing
+    }
+  }
 }
 
 

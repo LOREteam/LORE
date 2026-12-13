@@ -100,10 +100,13 @@ export type RewardEpochRow = {
 
 export type RewardRow = {
   reward: string;
+  winReward: string;
+  nearMissReward: string;
   winningTile: number;
   rewardPool: string;
   winningTilePool: string;
   userWinningAmount: string;
+  adjacentUserStake: string;
 };
 
 type RewardMapsForUserEpochs = {
@@ -494,6 +497,8 @@ export async function loadRewardMapsForUserEpochs(
 
         rewards[String(entry.epoch)] = {
           reward: formatUnits(totalRewardWei, 18),
+          winReward: formatUnits(winRewardWei, 18),
+          nearMissReward: formatUnits(nearMissRewardWei, 18),
           winningTile: sourceEpoch.winningTile,
           rewardPool: entry.rewardPool,
           winningTilePool: formatUnits(winningTilePool, 18),
@@ -501,6 +506,7 @@ export async function loadRewardMapsForUserEpochs(
             userWinningAmount > 0n ? userWinningAmount : adjacentUserStakeWei,
             18,
           ),
+          adjacentUserStake: formatUnits(adjacentUserStakeWei, 18),
         };
       });
     }

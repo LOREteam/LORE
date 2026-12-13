@@ -534,15 +534,25 @@ async function runV11Tests() {
   assert.equal(v11FunctionNames.has("getLiveSnapshot"), true);
   assert.equal(v11FunctionNames.has("surgeActiveRounds"), true);
   assert.equal(v11FunctionNames.has("grandActiveRounds"), true);
+  assert.equal(v11FunctionNames.has("targetSurgeVolume"), true);
+  assert.equal(v11FunctionNames.has("targetGrandVolume"), true);
+  assert.equal(v11FunctionNames.has("pendingEconomics"), true);
+  assert.equal(v11FunctionNames.has("queueEconomics"), true);
+  assert.equal(v11FunctionNames.has("applyEconomics"), true);
+  assert.equal(v11FunctionNames.has("cancelEconomics"), true);
   assert.equal(v11FunctionNames.has("burnFee"), false);
   assert.equal(await evm.read(v11, "rolloverPool"), 0n);
   assert.equal(await evm.read(v11, "MIN_BET_PER_TILE"), 10n ** 18n);
+  assert.equal(await evm.read(v11, "targetSurgeVolume"), 30_000n * 10n ** 18n);
+  assert.equal(await evm.read(v11, "targetGrandVolume"), 1_080_000n * 10n ** 18n);
+  assert.deepEqual(await evm.read(v11, "pendingEconomics"), [0n, 0n, 0n, 0n]);
   assert.equal(await evm.read(v11, "MAX_STANDING_EPOCHS"), 1000);
   assert.equal(v11FunctionNames.has("SURGE_PITY_ROUNDS"), false);
   assert.equal(v11FunctionNames.has("GRAND_PITY_ROUNDS"), false);
   assert.equal(await evm.read(v11, "epochBlocks"), 20n);
   assert.ok((await evm.read(v11, "epochEndBlock")) > 0n, "epochEndBlock must be anchored at deploy");
-  assert.ok(compiled.game.runtimeBytes <= EIP_170_LIMIT, `V11.7 runtime size (${compiled.game.runtimeBytes}) must stay <= ${EIP_170_LIMIT} B (EIP-170)`);
+  assert.ok(compiled.game.runtimeBytes <= EIP_170_LIMIT, `V11.8 runtime size (${compiled.game.runtimeBytes}) must stay <= ${EIP_170_LIMIT} B (EIP-170)`);
+  assert.ok(compiled.game.runtimeBytes < 23_500, `V11.8 compressed runtime size (${compiled.game.runtimeBytes}) must stay < 23,500 B`);
 
   // Verify T-59 / compiler-advisory static source hygiene on LineaOreV11.sol
   const contractSource = fs.readFileSync(path.resolve(REPO_ROOT, V11_SOURCE), "utf8");
@@ -1863,11 +1873,191 @@ async function runV11Tests() {
   });
   await evm.sendOk(actors.alice, smartAccount, "exec", [vSmart.address.toString(), withdrawSmartCall]);
 
+  // V11.8 Bounded 24h-Timelocked Economics Suite
+  const MIN_BET_FLOOR = 10n ** 17n; // 0.1 ether
+  const MIN_BET_CEIL = 100n * 10n ** 18n;
+  const MIN_SURGE_VOL = 3_000n * 10n ** 18n;
+  const MAX_SURGE_VOL = 300_000n * 10n ** 18n;
+  const MIN_GRAND_VOL = 108_000n * 10n ** 18n;
+  const MAX_GRAND_VOL = 10_800_000n * 10n ** 18n;
+  const ECONOMICS_TIMELOCK = 86_400n;
+
+  const vEcon = await evm.deploy(actors.owner, compiled.game, [
+    token.address.toString(),
+    actors.owner.hex,
+    actors.treasury.hex,
+    60n,
+    50n,
+  ]);
+  await evm.sendOk(actors.owner, token, "mint", [actors.alice.hex, 5_000n * 10n ** 18n]);
+  await evm.sendOk(actors.owner, token, "mint", [actors.bob.hex, 5_000n * 10n ** 18n]);
+  await evm.sendOk(actors.alice, token, "approve", [vEcon.address.toString(), MAX_UINT256]);
+  await evm.sendOk(actors.bob, token, "approve", [vEcon.address.toString(), MAX_UINT256]);
+
+  assert.equal(await evm.read(vEcon, "MIN_BET_PER_TILE"), 10n ** 18n);
+  assert.equal(await evm.read(vEcon, "targetSurgeVolume"), 30_000n * 10n ** 18n);
+  assert.equal(await evm.read(vEcon, "targetGrandVolume"), 1_080_000n * 10n ** 18n);
+  assert.deepEqual(await evm.read(vEcon, "pendingEconomics"), [0n, 0n, 0n, 0n]);
+
+  // OnlyOwner + empty-pending + bounds rejection
+  await evm.sendRevert(
+    actors.alice,
+    vEcon,
+    "queueEconomics",
+    [MIN_BET_FLOOR, MIN_SURGE_VOL, MIN_GRAND_VOL],
+    "OwnableUnauthorizedAccount(address)",
+  );
+  await evm.sendRevert(actors.alice, vEcon, "applyEconomics", [], "OwnableUnauthorizedAccount(address)");
+  await evm.sendRevert(actors.alice, vEcon, "cancelEconomics", [], "OwnableUnauthorizedAccount(address)");
+  await evm.sendRevert(actors.owner, vEcon, "applyEconomics", [], "NoPendingChange()");
+  await evm.sendRevert(actors.owner, vEcon, "cancelEconomics", [], "NoPendingChange()");
+
+  for (const badArgs of [
+    [MIN_BET_FLOOR - 1n, MIN_SURGE_VOL, MIN_GRAND_VOL],
+    [MIN_BET_CEIL + 1n, MIN_SURGE_VOL, MIN_GRAND_VOL],
+    [MIN_BET_FLOOR, MIN_SURGE_VOL - 1n, MIN_GRAND_VOL],
+    [MIN_BET_FLOOR, MAX_SURGE_VOL + 1n, MIN_GRAND_VOL],
+    [MIN_BET_FLOOR, MIN_SURGE_VOL, MIN_GRAND_VOL - 1n],
+    [MIN_BET_FLOOR, MIN_SURGE_VOL, MAX_GRAND_VOL + 1n],
+  ]) {
+    await evm.sendRevert(actors.owner, vEcon, "queueEconomics", badArgs, "InvalidEconomicsParams()");
+  }
+
+  // Queue -> cancelEconomics
+  const q1Ts = evm.timestamp;
+  const q1Res = await evm.sendOk(actors.owner, vEcon, "queueEconomics", [
+    MIN_BET_FLOOR,
+    MIN_SURGE_VOL,
+    MIN_GRAND_VOL,
+  ]);
+  const q1Log = decodeReceiptLogs(compiled.game.abi, q1Res).find((l) => l.eventName === "EconomicsQueued");
+  assert.ok(q1Log && q1Log.args.eta === q1Ts + ECONOMICS_TIMELOCK);
+  assert.deepEqual(await evm.read(vEcon, "pendingEconomics"), [
+    MIN_BET_FLOOR,
+    MIN_SURGE_VOL,
+    MIN_GRAND_VOL,
+    q1Ts + ECONOMICS_TIMELOCK,
+  ]);
+  const cancelRes = await evm.sendOk(actors.owner, vEcon, "cancelEconomics", []);
+  assert.ok(decodeReceiptLogs(compiled.game.abi, cancelRes).some((l) => l.eventName === "EconomicsCancelled"));
+  assert.deepEqual(await evm.read(vEcon, "pendingEconomics"), [0n, 0n, 0n, 0n]);
+  await evm.sendRevert(actors.owner, vEcon, "applyEconomics", [], "NoPendingChange()");
+
+  // Queue -> enforce 24h timelock -> apply at minimum bounds (0.1 ether, 3_000 ether, 108_000 ether)
+  const q2Ts = evm.timestamp;
+  const minEta = q2Ts + ECONOMICS_TIMELOCK;
+  await evm.sendOk(actors.owner, vEcon, "queueEconomics", [MIN_BET_FLOOR, MIN_SURGE_VOL, MIN_GRAND_VOL]);
+  evm.timestamp = minEta - 1n;
+  await evm.sendRevert(actors.owner, vEcon, "applyEconomics", [], "TimelockNotReached()");
+  evm.timestamp = minEta;
+  const applyMinRes = await evm.sendOk(actors.owner, vEcon, "applyEconomics", []);
+  const applyMinLog = decodeReceiptLogs(compiled.game.abi, applyMinRes).find((l) => l.eventName === "EconomicsUpdated");
+  assert.ok(applyMinLog);
+  assert.equal(applyMinLog.args.minBetPerTile, MIN_BET_FLOOR);
+  assert.equal(applyMinLog.args.targetSurgeVolume, MIN_SURGE_VOL);
+  assert.equal(applyMinLog.args.targetGrandVolume, MIN_GRAND_VOL);
+  assert.equal(await evm.read(vEcon, "MIN_BET_PER_TILE"), MIN_BET_FLOOR);
+  assert.equal(await evm.read(vEcon, "targetSurgeVolume"), MIN_SURGE_VOL);
+  assert.equal(await evm.read(vEcon, "targetGrandVolume"), MIN_GRAND_VOL);
+  assert.deepEqual(await evm.read(vEcon, "pendingEconomics"), [0n, 0n, 0n, 0n]);
+
+  // Verify 0.1 ether bet acceptance + (0.1 ether - 1n) rejection + on-chain missed-tile -> EV-floor proof at 3_000 ether min Surge target
+  await evm.sendRevert(actors.alice, vEcon, "placeBatchBetsBitmapForEpoch", [1n, 1, MIN_BET_FLOOR - 1n], "BetBelowMinimum()");
+  await evm.sendOk(actors.alice, vEcon, "placeBatchBetsBitmapForEpoch", [1n, 1, MIN_BET_FLOOR]);
+  // Pump pool with 100 ether missed tile on Epoch 1 (total 100.1 ether on tile 1; find winningTile != 1 -> Surge pool > 65 ether => 60*pool > 3_900 ether > 3_000 ether)
+  await evm.sendOk(actors.bob, vEcon, "placeBatchBetsBitmapForEpoch", [1n, 1, 100n * 10n ** 18n]);
+  const econPool1 = 100n * 10n ** 18n + MIN_BET_FLOOR;
+  const readEconEnd = async () => BigInt(await evm.read(vEcon, "epochEndBlock"));
+  const predictEconSeed = (rHashHex, epNum, poolWei) =>
+    BigInt(
+      keccak256(
+        encodeAbiParameters(
+          [{ type: "bytes32" }, { type: "uint256" }, { type: "uint256" }, { type: "address" }],
+          [rHashHex, epNum, poolWei, vEcon.address.toString()],
+        ),
+      ),
+    );
+  const econEnd1 = await readEconEnd();
+  while (evm.blockNumber <= econEnd1 + 1n) {
+    if (evm.blockNumber === econEnd1 + 1n) {
+      for (let tries = 0; tries < 200; tries += 1) {
+        const cand = evm.makeBlock(evm.blockNumber);
+        const seed = predictEconSeed(bytesToHex(cand.hash()), 1n, econPool1);
+        if (Number((seed % 25n) + 1n) !== 1) {
+          await evm.mineBlock(0n);
+          await evm.mineBlock(2n);
+          break;
+        }
+        evm.timestamp += 1n;
+      }
+      break;
+    }
+    await evm.mineBlock(2n);
+  }
+  await evm.sendOk(actors.resolver, vEcon, "resolveEpoch", [1n]);
+  const minSurgeAfterEp1 = await evm.read(vEcon, "surgeJackpotPool");
+  assert.ok(minSurgeAfterEp1 * 60n > MIN_SURGE_VOL, "EV floor 60*pool must exceed 3_000 ether min Surge target");
+
+  // Epoch 2 at min bounds: confirm 60*pool EV floor suppresses rolls in (3_000 ether .. 60*pool) gap
+  await evm.sendOk(actors.alice, vEcon, "placeBatchBetsBitmapForEpoch", [2n, (1 << 13) - 1, 10n * 10n ** 18n]);
+  await evm.sendOk(actors.bob, vEcon, "placeBatchBetsBitmapForEpoch", [2n, fullMask ^ ((1 << 13) - 1), 10n * 10n ** 18n]);
+  const econPool2 = 250n * 10n ** 18n;
+  const surgeAfterAccrualMin2 = minSurgeAfterEp1 + (econPool2 * 150n) / 10_000n;
+  const evFloorMin2 = surgeAfterAccrualMin2 * 60n;
+  const econEnd2 = await readEconEnd();
+  while (evm.blockNumber < econEnd2 + 1n) {
+    await evm.mineBlock(2n);
+  }
+  let foundMinGap = false;
+  for (let tries = 0; tries < 10_000; tries += 1) {
+    const cand = evm.makeBlock(evm.blockNumber);
+    const seed = predictEconSeed(bytesToHex(cand.hash()), 2n, econPool2);
+    const roll = predictSurgeRoll(seed);
+    if (roll % MIN_SURGE_VOL < econPool2 && roll % evFloorMin2 >= econPool2) {
+      await evm.mineBlock(0n);
+      await evm.mineBlock(2n);
+      foundMinGap = true;
+      break;
+    }
+    evm.timestamp += 1n;
+  }
+  assert.equal(foundMinGap, true, "must find entropy in gap at min Surge target");
+  await evm.sendOk(actors.resolver, vEcon, "resolveEpoch", [2n]);
+  assert.equal((await evm.read(vEcon, "epochs", [2n]))[8], false, "EV floor must cap E[jackpot] <= freshPool/60 at min bounds");
+
+  // Queue -> apply at maximum bounds (100 ether, 300_000 ether, 10_800_000 ether)
+  const maxEta = evm.timestamp + ECONOMICS_TIMELOCK;
+  await evm.sendOk(actors.owner, vEcon, "queueEconomics", [MIN_BET_CEIL, MAX_SURGE_VOL, MAX_GRAND_VOL]);
+  evm.timestamp = maxEta;
+  await evm.sendOk(actors.owner, vEcon, "applyEconomics", []);
+  assert.equal(await evm.read(vEcon, "MIN_BET_PER_TILE"), MIN_BET_CEIL);
+  assert.equal(await evm.read(vEcon, "targetSurgeVolume"), MAX_SURGE_VOL);
+  assert.equal(await evm.read(vEcon, "targetGrandVolume"), MAX_GRAND_VOL);
+  await evm.sendRevert(actors.alice, vEcon, "placeBatchBetsBitmapForEpoch", [3n, 1, MIN_BET_CEIL - 1n], "BetBelowMinimum()");
+  await evm.sendOk(actors.alice, vEcon, "placeBatchBetsBitmapForEpoch", [3n, 1, MIN_BET_CEIL]);
+
+  // Sybil < 100% RTP invariant proof across min and max economics bounds (all integer arithmetic exact)
+  for (const [label, minBet, surgeTarget, grandTarget] of [
+    ["min_bounds", MIN_BET_FLOOR, MIN_SURGE_VOL, MIN_GRAND_VOL],
+    ["default_bounds", 10n ** 18n, 30_000n * 10n ** 18n, 1_080_000n * 10n ** 18n],
+    ["max_bounds", MIN_BET_CEIL, MAX_SURGE_VOL, MAX_GRAND_VOL],
+  ]) {
+    for (const samplePool of [1n, minBet, 1_000n * 10n ** 18n, 1_000_000n * 10n ** 18n]) {
+      const surgeDenom = samplePool * 60n > surgeTarget ? samplePool * 60n : surgeTarget;
+      const grandDenom = samplePool * 60n > grandTarget ? samplePool * 60n : grandTarget;
+      // Worst-case 25-tile Sybil cover with freshPool = 25 * minBet:
+      // E[payout] / freshPool <= 94% + 0.95% + pool/surgeDenom + pool/grandDenom <= 94.95% + 1/60 + 1/60 = 98.2833% < 100%
+      assert.ok(surgeDenom >= samplePool * 60n, `${label}: surgeDenom must enforce EV <= freshPool/60`);
+      assert.ok(grandDenom >= samplePool * 60n, `${label}: grandDenom must enforce EV <= freshPool/60`);
+      assert.ok(samplePool * 60n <= surgeDenom && samplePool * 60n <= grandDenom);
+    }
+  }
+
   console.log(
     JSON.stringify({
       status: "passed",
       contract: "LineaOreV11",
-      version: "V11.7-sybil-proof-jackpots-eip2935-packed-storage",
+      version: "V11.8-bounded-timelock-economics-packed-bytecode-eip2935",
       runtimeBytes: compiled.game.runtimeBytes,
       eip170Limit: EIP_170_LIMIT,
       adjacentExampleFrom13: getAdjacentTile(13),

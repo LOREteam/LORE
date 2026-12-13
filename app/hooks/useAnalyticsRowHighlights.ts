@@ -31,11 +31,16 @@ export function useAnalyticsRowHighlights(
     for (const row of historyViewData) seenHistoryRef.current.add(row.roundId);
   }, [historyViewData]);
 
+function getDepositHighlightKey(deposit: Pick<DepositEntry, "epoch" | "txHash">): string | null {
+  return deposit.txHash ? `${deposit.epoch}:${deposit.txHash}` : null;
+}
+
   const newDepositIds = useMemo(() => {
     if (!depositsInitRef.current || !deposits) return new Set<string>();
     const next = new Set<string>();
     for (const deposit of deposits) {
-      if (deposit.txHash && !seenDepositsRef.current.has(deposit.txHash)) next.add(deposit.txHash);
+      const key = getDepositHighlightKey(deposit);
+      if (key && !seenDepositsRef.current.has(key)) next.add(key);
     }
     return next;
   }, [deposits]);
@@ -44,7 +49,8 @@ export function useAnalyticsRowHighlights(
     if (!deposits || deposits.length === 0) return;
     depositsInitRef.current = true;
     for (const deposit of deposits) {
-      if (deposit.txHash) seenDepositsRef.current.add(deposit.txHash);
+      const key = getDepositHighlightKey(deposit);
+      if (key) seenDepositsRef.current.add(key);
     }
   }, [deposits]);
 

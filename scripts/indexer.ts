@@ -7,7 +7,8 @@
  * Or with --watch flag for continuous mode (polls every 15s).
  */
 import "dotenv/config";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import { hostname } from "node:os";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -43,6 +44,7 @@ import {
 } from "../app/lib/indexerFinality";
 import { parseIndexerWatchFailureLimit, recordIndexerWatchFailure } from "../app/lib/indexerWatchPolicy";
 import {
+  closeDatabaseGracefully,
   db,
   installDbProcessShutdownHandlers,
   registerDbShutdownHook,
@@ -646,17 +648,32 @@ async function runIndexerPass() {
   }
 }
 
-async function main() {
-  const isWatch = process.argv.includes("--watch");
-  const leaseOwnerToken = randomUUID();
+function buildPidScopedIndexerLeaseOwnerToken() {
+  const hostTag = createHash("sha256")
+    .update(hostname())
+    .digest("hex")
+    .slice(0, 12);
+  return `pid-${process.pid}-${hostTag}-${randomUUID()}`;
+}
+
+export async function runIndexerService(options?: {
+  watch?: boolean;
+  signal?: AbortSignal;
+}) {
+  const isWatch = options?.watch ?? process.argv.includes("--watch");
+  const signal = options?.signal;
+  const leaseOwnerToken = buildPidScopedIndexerLeaseOwnerToken();
   if (!acquireIndexerLease(leaseOwnerToken, INDEXER_LEASE_TTL_MS)) {
     throw new Error("indexer lease is already held for this storage scope");
   }
 
   activeIndexerLeaseOwnerToken = leaseOwnerToken;
   let leaseLost = false;
+  let shuttingDown = false;
   let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
   let watchTimer: ReturnType<typeof setInterval> | null = null;
+  let resolveWatchDone: (() => void) | null = null;
+  let rejectWatchDone: ((err: unknown) => void) | null = null;
 
   const markLeaseLost = () => {
     if (leaseLost) return;
@@ -665,6 +682,10 @@ async function main() {
     if (watchTimer !== null) clearInterval(watchTimer);
     console.error("[indexer] SQLite indexer lease lost; stopping without further indexed writes.");
     process.exitCode = 1;
+    if (signal) {
+      rejectWatchDone?.(new IndexerLeaseError("indexer lease is unavailable or lost"));
+      return;
+    }
     if (isWatch) {
       setImmediate(() => process.exit(1));
     }
@@ -719,8 +740,32 @@ async function main() {
 
   installDbProcessShutdownHandlers();
   const unregisterShutdownHook = registerDbShutdownHook(() => {
+    shuttingDown = true;
     stopAndReleaseLease(false);
   });
+
+  const handleGracefulStop = () => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    unregisterShutdownHook();
+    stopAndReleaseLease(false);
+    if (signal) {
+      resolveWatchDone?.();
+      return;
+    }
+    closeDatabaseGracefully();
+    process.exit(0);
+  };
+
+  const onIpcMessage = (msg: unknown) => {
+    if (msg && typeof msg === "object" && (msg as { type?: unknown }).type === "shutdown") {
+      handleGracefulStop();
+    }
+  };
+  if (!signal && typeof process.send === "function") {
+    process.on("message", onIpcMessage);
+  }
+  signal?.addEventListener("abort", handleGracefulStop, { once: true });
 
   try {
     assertActiveIndexerLease();
@@ -733,7 +778,7 @@ async function main() {
 
     await runIndexerPass();
 
-    if (!isWatch) {
+    if (!isWatch || signal?.aborted || shuttingDown) {
       unregisterShutdownHook();
       stopAndReleaseLease(true);
       return;
@@ -743,8 +788,15 @@ async function main() {
     let running = false;
     let consecutiveFailures = 0;
     let watchPasses = 0;
+    const watchDonePromise = signal
+      ? new Promise<void>((resolveDone, rejectDone) => {
+          resolveWatchDone = resolveDone;
+          rejectWatchDone = rejectDone;
+        })
+      : null;
+
     watchTimer = setInterval(async () => {
-      if (running || leaseLost) return;
+      if (running || leaseLost || shuttingDown || signal?.aborted) return;
       running = true;
       try {
         assertActiveIndexerLease();
@@ -759,8 +811,8 @@ async function main() {
           }
         }
       } catch (err) {
-        if (leaseLost) {
-          process.exitCode = 1;
+        if (leaseLost || shuttingDown || signal?.aborted) {
+          process.exitCode = shuttingDown || signal?.aborted ? 0 : 1;
           return;
         }
         if (isIndexerOperatorBlockedError(err)) {
@@ -769,6 +821,10 @@ async function main() {
             describeIndexerError(err),
           );
           stopAndReleaseLease(false);
+          if (signal) {
+            rejectWatchDone?.(err);
+            return;
+          }
           process.exit(INDEXER_OPERATOR_BLOCKED_EXIT_CODE);
         }
         if (isIndexerRpcWorkBudgetError(err)) {
@@ -777,6 +833,10 @@ async function main() {
             describeIndexerError(err),
           );
           stopAndReleaseLease(false);
+          if (signal) {
+            rejectWatchDone?.(err);
+            return;
+          }
           process.exit(1);
         }
         const failure = recordIndexerWatchFailure(consecutiveFailures, WATCH_FAILURE_LIMIT);
@@ -788,16 +848,34 @@ async function main() {
         if (failure.shouldRestart) {
           console.error("[indexer] Persistent watch failure threshold reached; exiting for supervisor restart.");
           stopAndReleaseLease(false);
+          if (signal) {
+            rejectWatchDone?.(err);
+            return;
+          }
           process.exit(1);
         }
       } finally {
         running = false;
       }
     }, POLL_INTERVAL_MS);
+
+    if (watchDonePromise) {
+      await watchDonePromise;
+    }
   } catch (error) {
+    unregisterShutdownHook();
     stopAndReleaseLease(false);
     throw error;
+  } finally {
+    signal?.removeEventListener("abort", handleGracefulStop);
+    if (!signal && typeof process.send === "function") {
+      process.off("message", onIpcMessage);
+    }
   }
+}
+
+async function main() {
+  return runIndexerService();
 }
 
 export {

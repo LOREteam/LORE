@@ -1,6 +1,12 @@
 const WEI_PER_ETH = 10n ** 18n;
 const SIX_DECIMAL_SCALE = 1_000_000n;
 const MINING_GAS_BUFFER_PERCENT = 125n;
+export const MAX_EIP7825_TX_GAS = 16_000_000n;
+
+export function clampEip7825GasLimit(gasLimit: bigint): bigint {
+  if (gasLimit <= 0n) return 0n;
+  return gasLimit > MAX_EIP7825_TX_GAS ? MAX_EIP7825_TX_GAS : gasLimit;
+}
 
 export function formatNativeWeiSixDecimals(rawValue: bigint): string {
   const value = rawValue < 0n ? 0n : rawValue;
@@ -32,5 +38,6 @@ export function getBufferedMiningGasLimit(
   bufferExtra: bigint,
 ): bigint {
   const bufferedGas = (baselineGas * MINING_GAS_BUFFER_PERCENT) / 100n + bufferExtra;
-  return bufferedGas > minimumGas ? bufferedGas : minimumGas;
+  const target = bufferedGas > minimumGas ? bufferedGas : minimumGas;
+  return clampEip7825GasLimit(target);
 }

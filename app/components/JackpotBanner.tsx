@@ -207,7 +207,8 @@ async function fetchOnChainJackpotAmount({
   if (candidateEpochs.length === 0) return null;
 
   const headBlock = await publicClient.getBlockNumber();
-  const windows = [43_200n, 5_000n] as const;
+  // Progressive block-span fallback (~12h-24h across 1s-2s Linea blocks down to RPC-safe 5k-block chunks)
+  const windows = [86_400n, 43_200n, 5_000n] as const;
   let total: string | null = null;
 
   for (const candidateEpoch of candidateEpochs) {

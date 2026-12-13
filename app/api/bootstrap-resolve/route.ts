@@ -8,8 +8,11 @@ import {
 } from "../../lib/lineaFees";
 import {
   estimateLineaGasAndFees,
-  recordLineaEstimateGasShadow,
 } from "../../lib/lineaEstimateGasShadow";
+import {
+  resolveActiveBlockhashWindow,
+  type BlockhashWindowProbeClient,
+} from "../../lib/eip2935BlockhashWindow";
 import {
   assertKeeperReceiptFinality,
   assertKeeperSignedTransactionIntegrity,
@@ -283,7 +286,11 @@ async function readBootstrapResolveStep(
       blockNumber: headBlock,
     });
     if (Boolean(soloPausedRaw)) return { step: "solo_standing_paused", revealBlock: 0n, headBlock };
-    if (headBlock > fastTarget + 255n) {
+    const blockhashWindow = await resolveActiveBlockhashWindow(
+      client as unknown as BlockhashWindowProbeClient,
+      { chainId: APP_CHAIN.id, targetBlock: fastTarget },
+    );
+    if (headBlock > fastTarget + blockhashWindow) {
       return { step: "commitResolve", revealBlock: fastTarget, headBlock };
     }
     return { step: "resolveEpoch", revealBlock: fastTarget, headBlock };
@@ -298,7 +305,11 @@ async function readBootstrapResolveStep(
     blockNumber: headBlock,
   });
   if (Boolean(soloPausedRaw)) return { step: "solo_standing_paused", revealBlock: 0n, headBlock };
-  if (headBlock > revealBlock + 255n) {
+  const blockhashWindow = await resolveActiveBlockhashWindow(
+    client as unknown as BlockhashWindowProbeClient,
+    { chainId: APP_CHAIN.id, targetBlock: revealBlock },
+  );
+  if (headBlock > revealBlock + blockhashWindow) {
     return { step: "recommitResolve", revealBlock, headBlock };
   }
   return { step: "revealResolve", revealBlock, headBlock };
@@ -910,23 +921,6 @@ export async function POST(request: Request) {
 
       const publicClient = clients[0];
       const broadcastClient = getBootstrapBroadcastClient();
-      const gasEstimate = await publicClient.estimateContractGas({
-        account: account.address,
-        address: CONTRACT_ADDRESS,
-        abi: BOOTSTRAP_RESOLVE_ABI,
-        functionName: resolveAction,
-        args: [currentEpoch],
-      });
-      await recordLineaEstimateGasShadow({
-        publicClient,
-        account: account.address,
-        to: CONTRACT_ADDRESS,
-        abi: BOOTSTRAP_RESOLVE_ABI,
-        functionName: resolveAction,
-        args: [currentEpoch],
-        baselineGas: gasEstimate,
-        tag: "bootstrap-resolve",
-      });
       const lineaEstimate = await estimateLineaGasAndFees({
         publicClient: publicClient as unknown as PublicClient,
         account: account.address,
@@ -935,6 +929,16 @@ export async function POST(request: Request) {
         functionName: resolveAction,
         args: [currentEpoch],
       });
+      const gasEstimate =
+        lineaEstimate && lineaEstimate.gasLimit > 0n
+          ? lineaEstimate.gasLimit
+          : await publicClient.estimateContractGas({
+              account: account.address,
+              address: CONTRACT_ADDRESS,
+              abi: BOOTSTRAP_RESOLVE_ABI,
+              functionName: resolveAction,
+              args: [currentEpoch],
+            });
       const keeperBalance = await publicClient.getBalance({ address: account.address });
       const feeBumpSteps = [{ maxFeeBumpPercent: 115n, priorityBumpPercent: 100n }] as const;
       for (const bumpStep of feeBumpSteps) {

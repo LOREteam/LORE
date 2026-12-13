@@ -157,7 +157,7 @@ export function useMiningOrchestration({
     clearManualStageTimer();
     manualHadApprovalRef.current = false;
     manualBetTxHashRef.current = null;
-    setManualBetStage({ step: "signing", hadApproval: false, txHash: null });
+    setManualBetStage({ step: "preparing", hadApproval: false, txHash: null });
   }, [clearManualStageTimer]);
 
   const handleApprovalStageChange = useCallback(
@@ -172,7 +172,7 @@ export function useMiningOrchestration({
   );
 
   const handleBetStageChange = useCallback(
-    (stage: "settling" | "signing" | "confirming", txHash: `0x${string}` | null) => {
+    (stage: "preparing" | "settling" | "signing" | "confirming", txHash: `0x${string}` | null) => {
       if (autoMineRef.current) return;
       if (txHash) manualBetTxHashRef.current = txHash;
       setManualBetStage({

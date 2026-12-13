@@ -211,6 +211,11 @@ export function isRetryableError(err: unknown): boolean {
   const name = err instanceof Error ? err.name : "";
   return (
     isEpochWaitTimeoutError(err) ||
+    name === "EoaNonceLockError" ||
+    (name === "PendingMiningTxSafetyError" &&
+      (msg.includes("another tab is already reserving") ||
+        msg.includes("another tab is reconciling") ||
+        msg.includes("already reserved for this actor"))) ||
     msg.includes("epoch ended") ||
     msg.includes("gas required exceeds") ||
     msg.includes("reverted") ||

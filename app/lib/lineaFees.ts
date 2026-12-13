@@ -59,18 +59,20 @@ type NormalFeePolicy = FeeFieldPolicy & {
 
 const ONE_HUNDRED = 100n;
 const MIN_PRIORITY_FEE_WEI = 1n;
+export const MAX_EIP7825_TX_GAS = 16_000_000n;
 
 /** Ceiling division for bigint: rounds up so fee bumps never under-pay. */
 function ceilDiv(a: bigint, b: bigint): bigint {
   return (a + b - 1n) / b;
 }
 const LINEA_MAINNET_PRIORITY_FLOOR = parseGwei("0.01");
-const LINEA_SEPOLIA_PRIORITY_FLOOR = parseGwei("0.04");
+const LINEA_SEPOLIA_PRIORITY_FLOOR = parseGwei("0.01");
+const LINEA_QUOTED_PRIORITY_FLOOR = parseGwei("0.001");
 // Linea folds L1 DA (blob) costs into priorityFeePerGas while baseFee stays ~7 wei.
 // 1.0 gwei priority cap accommodates real L1 blob spikes while maxCostWei keeps total ETH bounded.
 const LINEA_MAINNET_PRIORITY_CAP = parseGwei("1");
 const LINEA_SEPOLIA_PRIORITY_CAP = parseGwei("1");
-const LINEA_MAINNET_KEEPER_PRIORITY_FLOOR = parseGwei("0.02");
+const LINEA_MAINNET_KEEPER_PRIORITY_FLOOR = parseGwei("0.001");
 const LINEA_MAINNET_CHAIN_ID = 59144;
 const LINEA_SEPOLIA_CHAIN_ID = 59141;
 // Sepolia keeper must stay operable even with a very small faucet balance.
@@ -344,6 +346,9 @@ export function assertNormalFeeBudget(
   if (gasLimit <= 0n) {
     throw feePolicyError("linea_fee_policy_invalid_gas_limit");
   }
+  if (gasLimit > MAX_EIP7825_TX_GAS) {
+    throw feePolicyError("linea_fee_policy_eip7825_gas_limit_exceeded");
+  }
 
   const feePerGas = feeOverrides.gasPrice ?? feeOverrides.maxFeePerGas;
   if (feePerGas === undefined) {
@@ -365,6 +370,9 @@ export function assertKeeperFeeBudget(
   assertKeeperFeeFieldsWithinPolicy(feeOverrides, chainId);
   if (gasLimit <= 0n) {
     throw feePolicyError("linea_fee_policy_invalid_gas_limit");
+  }
+  if (gasLimit > MAX_EIP7825_TX_GAS) {
+    throw feePolicyError("linea_fee_policy_eip7825_gas_limit_exceeded");
   }
 
   const policy = getKeeperFeePolicy(chainId);
@@ -422,12 +430,14 @@ export function getLineaFeeOverrides(
   chainId?: number,
   baseBumpPercent = 102n,
   priorityBumpPercent = 100n,
-  options?: { preserveQuotedPriority?: boolean },
+  options?: { preserveQuotedPriority?: boolean; trustQuotedPriority?: boolean },
 ): FeeOverrides | undefined {
   if (!fees) return undefined;
 
   const priorityCap = options?.preserveQuotedPriority ? undefined : getPriorityCap(chainId);
-  const priorityFloor = getPriorityFloor(chainId);
+  const priorityFloor = options?.trustQuotedPriority && (fees.maxPriorityFeePerGas ?? 0n) > 0n
+    ? LINEA_QUOTED_PRIORITY_FLOOR
+    : getPriorityFloor(chainId);
   if (fees.maxFeePerGas !== undefined) {
     const rawPriority = fees.maxPriorityFeePerGas ?? 0n;
     let priority = rawPriority > 0n

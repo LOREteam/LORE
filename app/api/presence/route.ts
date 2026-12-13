@@ -3,6 +3,7 @@ import { getAddress } from "viem";
 import {
   getLeaderboardReadModel,
   getMetaJson,
+  getPublicReadModelRevision,
   getRecentEpochs,
   getSeasonXpDataRevision,
 } from "../../../server/storage";
@@ -19,6 +20,7 @@ const TELEMETRY_CACHE_TTL_MS = 45_000;
 const LIVE_STATE_SNAPSHOT_META_KEY = "snapshot:live-state:v1";
 
 interface CachedSidebarEpochStats {
+  revision: string;
   builtAt: number;
   recentTiles: Array<{ epoch: string; tileId: number }>;
   coldestTile: { tileId: number; roundsAgo: number } | null;
@@ -35,7 +37,15 @@ interface SidebarTelemetrySnapshot extends CachedSidebarEpochStats {
 }
 
 let cachedEpochStats: CachedSidebarEpochStats | null = null;
-let epochStatsInflight: Promise<CachedSidebarEpochStats | null> | null = null;
+let epochStatsInflight: { revision: string; promise: Promise<CachedSidebarEpochStats | null> } | null = null;
+
+function getSafePublicReadModelRevision(): string {
+  try {
+    return getPublicReadModelRevision();
+  } catch {
+    return "0";
+  }
+}
 
 function parsePoolNumber(raw: string | undefined): number {
   if (!raw) return 0;
@@ -66,8 +76,15 @@ function readSurgeActiveRounds(): number | null {
   }
 }
 
-async function getSidebarEpochStats(now: number): Promise<CachedSidebarEpochStats> {
-  if (cachedEpochStats && now - cachedEpochStats.builtAt < TELEMETRY_CACHE_TTL_MS) {
+async function getSidebarEpochStats(
+  now: number,
+  revision = getSafePublicReadModelRevision(),
+): Promise<CachedSidebarEpochStats> {
+  if (
+    cachedEpochStats &&
+    cachedEpochStats.revision === revision &&
+    now - cachedEpochStats.builtAt < TELEMETRY_CACHE_TTL_MS
+  ) {
     return cachedEpochStats;
   }
 
@@ -140,6 +157,7 @@ async function getSidebarEpochStats(now: number): Promise<CachedSidebarEpochStat
   }
 
   cachedEpochStats = {
+    revision,
     builtAt: now,
     recentTiles,
     coldestTile,
@@ -152,14 +170,26 @@ async function getSidebarEpochStats(now: number): Promise<CachedSidebarEpochStat
 
 async function getSidebarTelemetry(): Promise<SidebarTelemetrySnapshot> {
   const now = Date.now();
-  const epochStatsPromise = epochStatsInflight ?? (epochStatsInflight = getSidebarEpochStats(now)
-    .catch(() => cachedEpochStats)
-    .finally(() => {
-      epochStatsInflight = null;
-    }));
+  const revision = getSafePublicReadModelRevision();
+  const currentInflight =
+    epochStatsInflight && epochStatsInflight.revision === revision ? epochStatsInflight.promise : null;
+  const epochStatsPromise =
+    currentInflight ??
+    (() => {
+      const promise = getSidebarEpochStats(now, revision)
+        .catch(() => (cachedEpochStats?.revision === revision ? cachedEpochStats : null))
+        .finally(() => {
+          if (epochStatsInflight?.promise === promise) {
+            epochStatsInflight = null;
+          }
+        });
+      epochStatsInflight = { revision, promise };
+      return promise;
+    })();
   const xpBoardPromise = getSharedSeasonXpBoard(getSeasonXpDataRevision(), now).catch(() => null);
   const [epochStats, xpBoard] = await Promise.all([epochStatsPromise, xpBoardPromise]);
   return {
+    revision: epochStats?.revision ?? revision,
     builtAt: epochStats?.builtAt ?? now,
     recentTiles: epochStats?.recentTiles ?? [],
     coldestTile: epochStats?.coldestTile ?? null,

@@ -8,6 +8,39 @@ export interface Eip1193LikeProvider {
 }
 
 const TX_HASH_RE = /^0x[0-9a-fA-F]{64}$/;
+const EIP5792_PROBE_TIMEOUT_MS = 10_000;
+const EIP5792_SEND_CALLS_TIMEOUT_MS = 45_000;
+const EIP5792_CAPABILITY_CACHE_TTL_MS = 120_000;
+const EIP5792_CAPABILITY_CACHE_MAX_ENTRIES = 64;
+
+let providerCapabilityCaches = new WeakMap<
+  Eip1193LikeProvider,
+  Map<string, { capabilities: unknown; expiresAt: number }>
+>();
+
+export function resetEip5792CapabilitiesCache(): void {
+  providerCapabilityCaches = new WeakMap();
+}
+
+async function requestWithTimeout(
+  provider: Eip1193LikeProvider,
+  args: { method: string; params?: unknown[] },
+  timeoutMs: number,
+): Promise<unknown> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      provider.request(args),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          reject(new Error(`EIP-5792 RPC ${args.method} timed out after ${timeoutMs}ms`));
+        }, timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
 
 export interface AtomicBatchCall {
   to: Address;
@@ -51,15 +84,19 @@ function getChainCapabilitiesRecord(
   return chainCaps && typeof chainCaps === "object" ? chainCaps : null;
 }
 
-export function supportsAtomicCapability(capabilities: unknown, chainIdHex: string): boolean {
+function getAtomicCapabilityVersion(capabilities: unknown, chainIdHex: string): "2.0.0" | "1.0" | null {
   const chainCaps = getChainCapabilitiesRecord(capabilities, chainIdHex);
-  if (!chainCaps) return false;
+  if (!chainCaps) return null;
   const atomic = chainCaps.atomic as { status?: unknown } | undefined;
   if (atomic && (atomic.status === "supported" || atomic.status === "ready")) {
-    return true;
+    return "2.0.0";
   }
   const legacyAtomicBatch = chainCaps.atomicBatch as { supported?: unknown } | undefined;
-  return legacyAtomicBatch?.supported === true;
+  return legacyAtomicBatch?.supported === true ? "1.0" : null;
+}
+
+export function supportsAtomicCapability(capabilities: unknown, chainIdHex: string): boolean {
+  return getAtomicCapabilityVersion(capabilities, chainIdHex) !== null;
 }
 
 export function supportsPaymasterServiceCapability(capabilities: unknown, chainIdHex: string): boolean {
@@ -141,8 +178,8 @@ async function isInjectedProviderAligned(
 ): Promise<boolean> {
   try {
     const [accountsRaw, chainIdRaw] = await Promise.all([
-      provider.request({ method: "eth_accounts" }),
-      provider.request({ method: "eth_chainId" }),
+      requestWithTimeout(provider, { method: "eth_accounts" }, EIP5792_PROBE_TIMEOUT_MS),
+      requestWithTimeout(provider, { method: "eth_chainId" }, EIP5792_PROBE_TIMEOUT_MS),
     ]);
     if (!Array.isArray(accountsRaw)) return false;
     const fromLower = expectedFrom.toLowerCase();
@@ -192,16 +229,42 @@ export async function trySendEip5792AtomicBatch({
 
   const chainIdHex = toHex(chainId);
 
+  const cacheKey = `${chainId}:${from.toLowerCase()}`;
+  const now = Date.now();
+  let cacheForProvider = providerCapabilityCaches.get(activeProvider);
   let capabilities: unknown;
-  try {
-    capabilities = await activeProvider.request({
-      method: "wallet_getCapabilities",
-      params: [from, [chainIdHex]],
+  const cached = cacheForProvider?.get(cacheKey);
+  if (cached && cached.expiresAt > now) {
+    capabilities = cached.capabilities;
+  } else {
+    if (cached) cacheForProvider?.delete(cacheKey);
+    try {
+      capabilities = await requestWithTimeout(
+        activeProvider,
+        {
+          method: "wallet_getCapabilities",
+          params: [from, [chainIdHex]],
+        },
+        EIP5792_PROBE_TIMEOUT_MS,
+      );
+    } catch {
+      return { supported: false };
+    }
+    if (!cacheForProvider) {
+      cacheForProvider = new Map();
+      providerCapabilityCaches.set(activeProvider, cacheForProvider);
+    }
+    if (cacheForProvider.size >= EIP5792_CAPABILITY_CACHE_MAX_ENTRIES) {
+      const oldestKey = cacheForProvider.keys().next().value;
+      if (oldestKey !== undefined) cacheForProvider.delete(oldestKey);
+    }
+    cacheForProvider.set(cacheKey, {
+      capabilities,
+      expiresAt: now + EIP5792_CAPABILITY_CACHE_TTL_MS,
     });
-  } catch {
-    return { supported: false };
   }
-  if (!supportsAtomicCapability(capabilities, chainIdHex)) {
+  const atomicVersion = getAtomicCapabilityVersion(capabilities, chainIdHex);
+  if (!atomicVersion) {
     return { supported: false };
   }
 
@@ -213,10 +276,10 @@ export async function trySendEip5792AtomicBatch({
   );
 
   const sendCallsPayload: Record<string, unknown> = {
-    version: "2.0.0",
+    version: atomicVersion,
     chainId: chainIdHex,
     from,
-    atomicRequired: true,
+    ...(atomicVersion === "2.0.0" ? { atomicRequired: true } : {}),
     calls: calls.map((call) => ({
       to: call.to,
       data: call.data,
@@ -234,10 +297,14 @@ export async function trySendEip5792AtomicBatch({
 
   let sendResult: unknown;
   try {
-    sendResult = await activeProvider.request({
-      method: "wallet_sendCalls",
-      params: [sendCallsPayload],
-    });
+    sendResult = await requestWithTimeout(
+      activeProvider,
+      {
+        method: "wallet_sendCalls",
+        params: [sendCallsPayload],
+      },
+      EIP5792_SEND_CALLS_TIMEOUT_MS,
+    );
   } catch (error) {
     if (isUserRejection(error)) throw error;
     return { supported: false };
@@ -254,10 +321,14 @@ export async function trySendEip5792AtomicBatch({
   const deadline = Date.now() + pollTimeoutMs;
   while (Date.now() < deadline) {
     try {
-      const statusRaw = (await activeProvider.request({
-        method: "wallet_getCallsStatus",
-        params: [batchId],
-      })) as {
+      const statusRaw = (await requestWithTimeout(
+        activeProvider,
+        {
+          method: "wallet_getCallsStatus",
+          params: [batchId],
+        },
+        EIP5792_PROBE_TIMEOUT_MS,
+      )) as {
         status?: number | string;
         receipts?: Array<{ transactionHash?: string; status?: string | number }>;
       } | null;

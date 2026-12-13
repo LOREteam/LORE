@@ -611,10 +611,10 @@ export const HeaderWalletCard = React.memo(function HeaderWalletCard({
                 <span className="lore-display text-[11px] font-bold uppercase tracking-[0.05em] text-[#b4bcc8] leading-none">
                   LINEA
                 </span>
-                <span
+                <div
                   key={tokenDelta ? `tok-${tokenDelta.key}` : "tok-steady"}
                   aria-label={tokenBalancePresentation.label}
-                  className={`relative mt-0.5 block min-w-0 max-w-full truncate lore-nums lore-stone-text text-[14.5px] sm:text-[15.5px] font-bold leading-tight tracking-tight ${tokenBalanceClass} ${
+                  className={`relative mt-0.5 flex min-w-0 max-w-full flex-wrap items-baseline gap-x-1 lore-nums lore-stone-text text-[14.5px] sm:text-[15.5px] font-bold leading-tight tracking-tight ${tokenBalanceClass} ${
                     tokenDelta
                       ? tokenDelta.direction === "down"
                         ? "animate-balance-flash-down"
@@ -629,7 +629,7 @@ export const HeaderWalletCard = React.memo(function HeaderWalletCard({
                   ) : (
                     tokenCompact.compact
                   )}
-                  <span className="lore-display text-[11px] font-bold text-amber-300"> {tokenBalancePresentation.suffix}</span>
+                  <span className="lore-display shrink-0 text-[11px] font-bold text-amber-300"> {tokenBalancePresentation.suffix}</span>
                   {tokenDelta && (
                     <span
                       aria-hidden="true"
@@ -643,19 +643,23 @@ export const HeaderWalletCard = React.memo(function HeaderWalletCard({
                     </span>
                   )}
                   {tokenBalancePresentation.state === "refreshing" && <span className="sr-only">Refreshing</span>}
-                  {tokenBalancePresentation.state === "stale" && <span className="ml-1 text-xs font-semibold text-amber-200">Stale</span>}
-                  {tokenBalancePresentation.state === "error" && <span className="ml-1 text-xs font-semibold text-red-200">RPC error</span>}
-                </span>
+                  {tokenBalancePresentation.state === "stale" && (
+                    <span className="shrink-0 whitespace-nowrap text-[11px] font-semibold text-amber-200">Stale</span>
+                  )}
+                  {tokenBalancePresentation.state === "error" && (
+                    <span className="shrink-0 whitespace-nowrap text-[11px] font-semibold text-red-200">RPC error</span>
+                  )}
+                </div>
               </div>
 
               <div className="relative flex min-w-0 flex-col justify-center rounded-md border border-[#454a54]/45 bg-[#1b1d21]/92 px-2.5 py-1 shadow-[inset_0_1px_2px_rgba(0,0,0,0.55)]">
                 <span className="lore-display text-[11px] font-bold uppercase tracking-[0.05em] text-[#b4bcc8] leading-none">
                   Gas
                 </span>
-                <span
+                <div
                   key={ethDelta ? `eth-${ethDelta.key}` : "eth-steady"}
                   aria-label={ethBalancePresentation.label}
-                  className={`relative mt-0.5 block min-w-0 max-w-full truncate lore-nums text-[13.5px] sm:text-[14.5px] font-bold leading-tight ${ethBalanceClass} ${
+                  className={`relative mt-0.5 flex min-w-0 max-w-full flex-wrap items-baseline gap-x-1 lore-nums text-[13.5px] sm:text-[14.5px] font-bold leading-tight ${ethBalanceClass} ${
                     ethDelta
                       ? ethDelta.direction === "down"
                         ? "animate-balance-flash-down"
@@ -670,7 +674,7 @@ export const HeaderWalletCard = React.memo(function HeaderWalletCard({
                   ) : (
                     ethCompact.compact
                   )}
-                  <span className="text-[11px] font-semibold text-[#cbbda9]"> {ethBalancePresentation.suffix}</span>
+                  <span className="shrink-0 text-[11px] font-semibold text-[#cbbda9]"> {ethBalancePresentation.suffix}</span>
                   {ethDelta && (
                     <span
                       aria-hidden="true"
@@ -684,9 +688,13 @@ export const HeaderWalletCard = React.memo(function HeaderWalletCard({
                     </span>
                   )}
                   {ethBalancePresentation.state === "refreshing" && <span className="sr-only">Refreshing</span>}
-                  {ethBalancePresentation.state === "stale" && <span className="ml-1 text-xs font-semibold text-amber-200">Stale</span>}
-                  {ethBalancePresentation.state === "error" && <span className="ml-1 text-xs font-semibold text-red-200">RPC error</span>}
-                </span>
+                  {ethBalancePresentation.state === "stale" && (
+                    <span className="shrink-0 whitespace-nowrap text-[11px] font-semibold text-amber-200">Stale</span>
+                  )}
+                  {ethBalancePresentation.state === "error" && (
+                    <span className="shrink-0 whitespace-nowrap text-[11px] font-semibold text-red-200">RPC error</span>
+                  )}
+                </div>
               </div>
             </div>
 

@@ -67,7 +67,8 @@ function deriveDepositOutcome(deposit: DepositEntry): {
     deposit.winningTile <= GRID_SIZE;
   const winningTile = isResolved ? deposit.winningTile : null;
   const userWon = winningTile !== null && deposit.tileIds.includes(winningTile);
-  const hasNearMissReward = !userWon && typeof deposit.reward === "number" && deposit.reward > 0;
+  const nearMissAmount = deposit.nearMissReward ?? (!userWon ? deposit.reward : null);
+  const hasNearMissReward = !userWon && typeof nearMissAmount === "number" && nearMissAmount > 0;
   const outcome: DepositOutcome = !isResolved
     ? "pending"
     : userWon
@@ -139,8 +140,11 @@ export const AnalyticsDepositsPanel = React.memo(function AnalyticsDepositsPanel
     () =>
       displayedSource.map((deposit, index) => {
         const { isResolved, winningTile, userWon, outcome } = deriveDepositOutcome(deposit);
+        const depositKey = deposit.txHash ? `${deposit.epoch}:${deposit.txHash}` : `${deposit.epoch}:${index}`;
+        const winReward = deposit.winReward ?? (userWon ? deposit.reward : null);
+        const nearMissReward = deposit.nearMissReward ?? (!userWon ? deposit.reward : null);
         return {
-          key: deposit.txHash || `${deposit.epoch}-${index}`,
+          key: depositKey,
           epoch: deposit.epoch,
           sortedTileIds: deposit.tileIds.toSorted((left, right) => left - right),
           isResolved,
@@ -151,9 +155,11 @@ export const AnalyticsDepositsPanel = React.memo(function AnalyticsDepositsPanel
           wonWeeklyJackpot: Boolean(deposit.isWeeklyJackpot) && userWon,
           amountFormatted: formatGroupedAmountString(deposit.amount),
           reward: deposit.reward,
+          winReward,
+          nearMissReward,
           txHash: deposit.txHash,
           txUrl: getExplorerTxUrl(deposit.txHash),
-          isNew: deposit.txHash ? newDepositIds.has(deposit.txHash) : false,
+          isNew: newDepositIds.has(depositKey),
         };
       }),
     [displayedSource, newDepositIds],
@@ -282,6 +288,12 @@ export const AnalyticsDepositsPanel = React.memo(function AnalyticsDepositsPanel
             ) : (
               <>
                 <span className="text-emerald-300">{outcomeSummary.won} won</span>
+                {outcomeSummary.nearMiss > 0 && (
+                  <>
+                    <span className="mx-1 text-[#7e756b]">·</span>
+                    <span className="text-violet-300">{outcomeSummary.nearMiss} near-miss</span>
+                  </>
+                )}
                 <span className="mx-1 text-[#7e756b]">·</span>
                 <span className="text-rose-200/90">{outcomeSummary.lost} lost</span>
                 {outcomeSummary.resolved > 0 && (
@@ -559,9 +571,26 @@ export const AnalyticsDepositsPanel = React.memo(function AnalyticsDepositsPanel
                                     {isDualJackpot ? "S+G" : row.wonDailyJackpot ? "Surge" : "Grand"}
                                   </UiBadge>
                                 )}
-                                {typeof row.reward === "number" && row.reward > 0 && (
-                                  <UiBadge tone="emerald" size="xs" pill uppercase className="lore-nums tabular-nums">
-                                    +{formatGroupedNumber(row.reward, 2)} LINEA
+                                {(typeof row.winReward === "number" && row.winReward > 0
+                                  ? row.winReward
+                                  : row.reward) !== null &&
+                                  (typeof row.winReward === "number" && row.winReward > 0
+                                    ? row.winReward
+                                    : row.reward)! > 0 && (
+                                    <UiBadge tone="emerald" size="xs" pill uppercase className="lore-nums tabular-nums">
+                                      +
+                                      {formatGroupedNumber(
+                                        (typeof row.winReward === "number" && row.winReward > 0
+                                          ? row.winReward
+                                          : row.reward)!,
+                                        2,
+                                      )}{" "}
+                                      LINEA
+                                    </UiBadge>
+                                  )}
+                                {typeof row.nearMissReward === "number" && row.nearMissReward > 0 && (
+                                  <UiBadge tone="violet" size="xs" pill uppercase className="lore-nums tabular-nums">
+                                    +{formatGroupedNumber(row.nearMissReward, 2)} Near-Miss
                                   </UiBadge>
                                 )}
                               </>
@@ -573,11 +602,12 @@ export const AnalyticsDepositsPanel = React.memo(function AnalyticsDepositsPanel
                                 <UiBadge tone="violet" size="xs" pill uppercase>
                                   Near-Miss
                                 </UiBadge>
-                                {typeof row.reward === "number" && row.reward > 0 && (
-                                  <UiBadge tone="amber" size="xs" pill uppercase className="lore-nums tabular-nums">
-                                    +{formatGroupedNumber(row.reward, 2)} LINEA
-                                  </UiBadge>
-                                )}
+                                {typeof (row.nearMissReward ?? row.reward) === "number" &&
+                                  (row.nearMissReward ?? row.reward)! > 0 && (
+                                    <UiBadge tone="amber" size="xs" pill uppercase className="lore-nums tabular-nums">
+                                      +{formatGroupedNumber((row.nearMissReward ?? row.reward)!, 2)} LINEA
+                                    </UiBadge>
+                                  )}
                               </>
                             ) : row.outcome === "lost" && row.winningTile !== null ? (
                               <>

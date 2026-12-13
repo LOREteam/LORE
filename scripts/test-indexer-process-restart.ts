@@ -21,7 +21,7 @@ const DEPLOY_BLOCK = 100n;
 const HEAD_BLOCK = 10_105n;
 const FINALITY_BLOCKS = 2n;
 const FINALIZED_TARGET = HEAD_BLOCK - FINALITY_BLOCKS;
-const FIRST_CHUNK_END = 5_100n;
+const FIRST_CHUNK_END = 5_099n;
 const FIRST_EVENT_BLOCK = 1_000n;
 const FORK_EVENT_BLOCK = 6_000n;
 const RESUMED_EVENT_BLOCK = 6_001n;
@@ -513,13 +513,13 @@ async function main() {
     const resumed = await runIndexer({ dbPath, rpcUrls });
     assert.equal(resumed.timedOut, false, `resume fixture timed out:\n${resumed.output}`);
     assert.equal(resumed.code, 0, `indexer did not recover from its exact cursor:\n${resumed.output}`);
-    assert.match(resumed.output, /Scanning blocks 5101 -> 10103/);
+    assert.match(resumed.output, /Scanning blocks 5100 -> 10103/);
 
     const finalState = inspectDb(dbPath);
     assert.equal(finalState.cursor, FINALIZED_TARGET.toString());
     assert.deepEqual(finalState.checkpoints.map((row) => row.blockNumber), [
       Number(FIRST_CHUNK_END),
-      10_100,
+      10_099,
       Number(FINALIZED_TARGET),
     ]);
     assert.deepEqual(finalState.bets, [
@@ -539,9 +539,9 @@ async function main() {
 
     assert.ok((state.callsByProvider.get("rpc-a") ?? 0) > 0);
     assert.ok((state.callsByProvider.get("rpc-b") ?? 0) > 0);
-    assert.deepEqual(uniqueRanges(state.ranges, "crash"), ["101-5100"]);
-    assert.equal(uniqueRanges(state.ranges, "fork")[0], "5101-10100");
-    assert.equal(uniqueRanges(state.ranges, "resume")[0], "5101-10100");
+    assert.deepEqual(uniqueRanges(state.ranges, "crash"), ["100-5099"]);
+    assert.equal(uniqueRanges(state.ranges, "fork")[0], "5100-10099");
+    assert.equal(uniqueRanges(state.ranges, "resume")[0], "5100-10099");
     assert.ok(
       state.ranges.every((range) => range.toBlock <= FINALIZED_TARGET),
       "actual indexer entrypoint must never request logs above its finalized target",

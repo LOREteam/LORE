@@ -491,16 +491,17 @@ export function useVaultAndStandingOrder({
         }
 
         // When allowance is insufficient:
-        // 1) In exact-approval mode (for BOTH external and embedded wallets via EIP-712), try
-        //    EIP-2612 off-chain Permit (`depositWithPermit`) for 1-tx Vault deposit.
-        //    (Contract `depositWithPermit` always permits `amount`, so unlimited mode skips it to grant reusable allowance.)
-        // 2) For external wallets, try EIP-5792 atomic batch (`approve + action`).
-        // 3) Otherwise fall back to standard 2-step `ensureAllowance` + action.
-        const canTryExactDepositPermit =
-          approvalMode === "exact" &&
+        // 1) In exact-approval mode or embedded-wallet silent mode, try EIP-2612 off-chain Permit
+        //    (`depositWithPermit`) first for a 1-tx Vault deposit.
+        // 2) For external wallets, try EIP-5792 atomic batch (`approve + action`) so unlimited-mode
+        //    wallets with batch support can grant reusable allowance in 1 click.
+        // 3) If EIP-5792 did not run (e.g. standard MetaMask/Rabby EOA), fall back to EIP-2612
+        //    `depositWithPermit` for Vault deposits rather than forcing a 2-tx approve + deposit.
+        // 4) Otherwise fall back to standard 2-step `ensureAllowance` + action.
+        const canTryDepositPermit =
           effectiveFunctionName === "deposit" &&
           typeof effectiveArgs[0] === "bigint";
-        if (effectiveRequiredApprovalWei > 0n && (!sendTransactionSilent || canTryExactDepositPermit)) {
+        if (effectiveRequiredApprovalWei > 0n && (!sendTransactionSilent || canTryDepositPermit)) {
           let currentAllowance = 0n;
           try {
             const rawAllowance = await withMiningRpcTimeout(
@@ -522,35 +523,39 @@ export function useVaultAndStandingOrder({
               ? await getExternalWalletProvider()
               : undefined;
 
-            if (canTryExactDepositPermit) {
+            const tryDepositPermitOnce = async () => {
+              if (!canTryDepositPermit || effectiveRequiredApprovalWei <= 0n) return;
               const depositAmountWei = effectiveArgs[0] as bigint;
               const permitProvider = sendTransactionSilent
                 ? (getEmbeddedWalletProvider ? await getEmbeddedWalletProvider() : null)
                 : externalProvider;
               // Never fall back to window.ethereum when acting with an embedded wallet.
-              if (!sendTransactionSilent || permitProvider) {
-                const permitResult = await trySignEip2612Permit({
-                  publicClient,
-                  tokenAddress: LINEA_TOKEN_ADDRESS,
-                  owner: actor,
-                  spender: CONTRACT_ADDRESS,
-                  value: depositAmountWei,
-                  chainId: APP_CHAIN_ID,
-                  provider: permitProvider,
-                });
-                if (permitResult.supported) {
-                  effectiveFunctionName = "depositWithPermit";
-                  effectiveArgs = [
-                    depositAmountWei,
-                    permitResult.deadline,
-                    permitResult.v,
-                    permitResult.r,
-                    permitResult.s,
-                  ];
-                  effectiveFallbackMinGas = 135_000n;
-                  effectiveRequiredApprovalWei = 0n;
-                }
+              if (sendTransactionSilent && !permitProvider) return;
+              const permitResult = await trySignEip2612Permit({
+                publicClient,
+                tokenAddress: LINEA_TOKEN_ADDRESS,
+                owner: actor,
+                spender: CONTRACT_ADDRESS,
+                value: depositAmountWei,
+                chainId: APP_CHAIN_ID,
+                provider: permitProvider,
+              });
+              if (permitResult.supported) {
+                effectiveFunctionName = "depositWithPermit";
+                effectiveArgs = [
+                  depositAmountWei,
+                  permitResult.deadline,
+                  permitResult.v,
+                  permitResult.r,
+                  permitResult.s,
+                ];
+                effectiveFallbackMinGas = 135_000n;
+                effectiveRequiredApprovalWei = 0n;
               }
+            };
+
+            if (canTryDepositPermit && (approvalMode === "exact" || sendTransactionSilent)) {
+              await tryDepositPermitOnce();
             }
 
             if (!sendTransactionSilent && effectiveRequiredApprovalWei > 0n) {
@@ -623,6 +628,10 @@ export function useVaultAndStandingOrder({
                 onStateMutated?.(action);
                 return true;
               }
+            }
+
+            if (canTryDepositPermit && effectiveRequiredApprovalWei > 0n) {
+              await tryDepositPermitOnce();
             }
           }
         }

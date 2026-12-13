@@ -38,23 +38,39 @@ export const dynamic = "force-dynamic";
 async function resolveCachedUserSummary(
   board: CachedSeasonXpBoard,
   normalizedWallet: `0x${string}` | null,
-): Promise<SeasonXpUserSummary | null> {
-  if (!normalizedWallet) return null;
+  onFreshPohVerified?: () => Promise<CachedSeasonXpBoard | null>,
+): Promise<{ userSummary: SeasonXpUserSummary | null; refreshedBoard: CachedSeasonXpBoard | null }> {
+  if (!normalizedWallet) return { userSummary: null, refreshedBoard: null };
   const hit = board.userSummaryByWallet.get(normalizedWallet);
-  if (hit) return hit;
   const pohConfig = getLineaPohConfig();
+  if (hit) {
+    if (pohConfig.enabled && !hit.verifiedHuman) {
+      const isVerifiedHuman = await checkLineaPohAddress(normalizedWallet, { config: pohConfig });
+      if (isVerifiedHuman && onFreshPohVerified) {
+        const rebuilt = await onFreshPohVerified();
+        const rebuiltHit = rebuilt?.userSummaryByWallet.get(normalizedWallet);
+        if (rebuilt && rebuiltHit) {
+          return { userSummary: rebuiltHit, refreshedBoard: rebuilt };
+        }
+      }
+    }
+    return { userSummary: hit, refreshedBoard: null };
+  }
   const isVerifiedHuman = pohConfig.enabled ? await checkLineaPohAddress(normalizedWallet, { config: pohConfig }) : false;
   return {
-    address: normalizedWallet,
-    xp: 0,
-    rank: null,
-    roundsPlayed: 0,
-    wins: 0,
-    rareHits: 0,
-    streakDays: 0,
-    streakMultiplier: 1.0,
-    estSharePct: 0,
-    ...(isVerifiedHuman ? { verifiedHuman: true, pohMultiplier: pohConfig.xpMultiplier } : {}),
+    userSummary: {
+      address: normalizedWallet,
+      xp: 0,
+      rank: null,
+      roundsPlayed: 0,
+      wins: 0,
+      rareHits: 0,
+      streakDays: 0,
+      streakMultiplier: 1.0,
+      estSharePct: 0,
+      ...(isVerifiedHuman ? { verifiedHuman: true, pohMultiplier: pohConfig.xpMultiplier } : {}),
+    },
+    refreshedBoard: null,
   };
 }
 
@@ -115,9 +131,19 @@ export async function GET(request: NextRequest) {
     : [];
   const userClaim = userClaims[0] ?? null;
 
-  const leaderboardAddresses = [...new Set(board.leaderboard.map((row) => row.address.toLowerCase()))];
+  const { userSummary, refreshedBoard } = await resolveCachedUserSummary(
+    board,
+    normalizedWallet,
+    async () => {
+      invalidateSharedSeasonXpBoardCache();
+      return getSharedSeasonXpBoard(getSeasonXpDataRevision(), Date.now(), { forceFresh: true });
+    },
+  );
+  const effectiveBoard = refreshedBoard ?? board;
+
+  const leaderboardAddresses = [...new Set(effectiveBoard.leaderboard.map((row) => row.address.toLowerCase()))];
   const chatProfiles = leaderboardAddresses.length > 0 ? getChatProfiles(leaderboardAddresses) : {};
-  const enrichedLeaderboard = board.leaderboard.map((row) => {
+  const enrichedLeaderboard = effectiveBoard.leaderboard.map((row) => {
     const profile = chatProfiles[row.address.toLowerCase()];
     const safeName = profile ? sanitizePublicLeaderboardName(profile.name) : undefined;
     return safeName ? { ...row, name: safeName } : row;
@@ -125,11 +151,11 @@ export async function GET(request: NextRequest) {
 
   const payload = {
     status: "ok",
-    totalXp: board.totalXp,
-    activeMiners: board.activeMiners,
+    totalXp: effectiveBoard.totalXp,
+    activeMiners: effectiveBoard.activeMiners,
     leaderboard: enrichedLeaderboard,
-    userSummary: await resolveCachedUserSummary(board, normalizedWallet),
-    poh: board.pohMetrics,
+    userSummary,
+    poh: effectiveBoard.pohMetrics,
     merkleEpoch: snapshot
       ? {
           week: snapshot.week,

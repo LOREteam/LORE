@@ -42,11 +42,11 @@ export function MaintenanceOverlay() {
         {/* Logo */}
         <div className={`mb-6 ${motionClass(reducedMotion, "animate-float")}`}>
           <Image
-            src="/icon.png"
+            src="/icon-64.png"
             alt="LORE"
-            width={80}
-            height={80}
-            className="h-20 w-20 object-contain drop-shadow-[0_4px_16px_rgba(168,85,247,0.35)]"
+            width={64}
+            height={64}
+            className="h-16 w-16 object-contain drop-shadow-[0_4px_16px_rgba(168,85,247,0.35)]"
           />
         </div>
 

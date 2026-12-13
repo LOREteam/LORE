@@ -21,7 +21,7 @@ const SHARED_SNAPSHOT_TTL_MS = 1_500;
 const SHARED_SNAPSHOT_CACHE_KEY = "sse-live-state";
 const STREAM_GLOBAL_BUDGET_KEY = "api-live-stream-global";
 const MAX_CONCURRENT_SSE_STREAMS_GLOBAL = 250;
-const MAX_CONCURRENT_SSE_STREAMS_PER_CLIENT = 6;
+const MAX_CONCURRENT_SSE_STREAMS_PER_CLIENT = 3;
 
 type SerializedLiveFrame = {
   stateSignature: string;

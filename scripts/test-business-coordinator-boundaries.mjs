@@ -32,8 +32,13 @@ export async function runBusinessCoordinatorBoundaryTests() {
   const gasShadowLiveRoundCanarySource = readFileSync("scripts/live-round-canary.ts", "utf8");
   assert.match(
     gasShadowBootstrapResolveRouteSource,
-    /const gasEstimate = await publicClient\.estimateContractGas\(\{[\s\S]*functionName:\s*(?:resolveAction|"resolveEpoch")[\s\S]*await recordLineaEstimateGasShadow\(\{[\s\S]*tag: "bootstrap-resolve"[\s\S]*const estimatedFeeOverrides = getKeeperFeeOverrides\([\s\S]*const gas = \([\s\S]*gasEstimate \* RESOLVE_GAS_BUFFER_PERCENT[\s\S]*assertKeeperFeeBudget\([\s\S]*"keeper"/,
-    "bootstrap keeper resolve shadow must run after baseline estimation and before fixed fee-budget validation without replacing gasEstimate",
+    /const lineaEstimate = await estimateLineaGasAndFees\([\s\S]*functionName:\s*resolveAction[\s\S]*const gasEstimate =[\s\S]*publicClient\.estimateContractGas\(\{[\s\S]*functionName:\s*resolveAction[\s\S]*const estimatedFeeOverrides = getKeeperFeeOverrides\([\s\S]*const gas = \([\s\S]*gasEstimate \* RESOLVE_GAS_BUFFER_PERCENT[\s\S]*const effectiveGas =[\s\S]*assertKeeperFeeBudget\([\s\S]*"keeper"/,
+    "bootstrap keeper resolve must use estimateLineaGasAndFees as primary estimator with estimateContractGas fallback before fixed fee-budget validation",
+  );
+  assert.doesNotMatch(
+    gasShadowBootstrapResolveRouteSource,
+    /recordLineaEstimateGasShadow/,
+    "bootstrap keeper resolve must not perform redundant shadow RPC after promoting estimateLineaGasAndFees",
   );
   assert.match(
     gasShadowLiveRoundCanarySource,

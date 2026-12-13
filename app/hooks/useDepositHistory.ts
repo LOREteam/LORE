@@ -29,6 +29,24 @@ export interface DepositEntry {
   isDailyJackpot: boolean;
   isWeeklyJackpot: boolean;
   reward: number | null;
+  winReward?: number | null;
+  nearMissReward?: number | null;
+}
+
+export interface DepositLifetimeStats {
+  totalDeposited: number;
+  maxSingleBet: number;
+  maxEpochSpend: number;
+  totalTilesPicked: number;
+  uniqueTilesMask: number;
+  multiTileBets: number;
+  uniqueEpochsCount: number;
+  winsCount: number;
+  lossesCount: number;
+  maxWinStreak: number;
+  maxReward: number;
+  maxRewardToEpochBetRatio: number;
+  firstBetWon: boolean | null;
 }
 
 interface ApiDeposit {
@@ -50,10 +68,13 @@ interface ApiEpoch {
 
 interface ApiRewardInfo {
   reward: string;
+  winReward?: string;
+  nearMissReward?: string;
   winningTile: number;
   rewardPool: string;
   winningTilePool: string;
   userWinningAmount: string;
+  adjacentUserStake?: string;
 }
 
 type DepositCoverage = "partial";
@@ -71,6 +92,7 @@ export type DepositReadState = {
   indexedThroughBlock: string | null;
   lastUpdatedAt: number | null;
   firstBetWon?: boolean;
+  lifetimeStats?: DepositLifetimeStats;
 };
 
 const EMPTY_DEPOSIT_READ_STATE: DepositReadState = {
@@ -84,6 +106,7 @@ interface DepositCacheEnvelope extends DepositHistoryProvenance {
   cacheVersion?: number;
   savedAt?: number;
   data?: DepositEntry[];
+  lifetimeStats?: DepositLifetimeStats;
 }
 
 interface ApiDepositHistoryPayload extends DepositHistoryProvenance {
@@ -91,7 +114,64 @@ interface ApiDepositHistoryPayload extends DepositHistoryProvenance {
   epochs?: Record<string, ApiEpoch>;
   rewards?: Record<string, ApiRewardInfo>;
   firstBetWon?: boolean;
+  lifetimeStats?: DepositLifetimeStats;
   error?: string;
+}
+
+const lifetimeStatsStore = new Map<string, DepositLifetimeStats>();
+const lifetimeStatsListeners = new Set<() => void>();
+
+function normalizeLifetimeStoreKey(walletAddress?: string | null) {
+  if (!walletAddress) return null;
+  return walletAddress.trim().toLowerCase() || null;
+}
+
+export function publishDepositLifetimeStats(
+  walletAddress: string | null | undefined,
+  stats: DepositLifetimeStats | null | undefined,
+) {
+  const key = normalizeLifetimeStoreKey(walletAddress);
+  if (!key) return;
+  if (!stats) {
+    if (lifetimeStatsStore.delete(key)) {
+      for (const listener of lifetimeStatsListeners) listener();
+    }
+    return;
+  }
+  const prev = lifetimeStatsStore.get(key);
+  if (
+    prev &&
+    prev.totalDeposited === stats.totalDeposited &&
+    prev.maxSingleBet === stats.maxSingleBet &&
+    prev.maxEpochSpend === stats.maxEpochSpend &&
+    prev.totalTilesPicked === stats.totalTilesPicked &&
+    prev.uniqueTilesMask === stats.uniqueTilesMask &&
+    prev.multiTileBets === stats.multiTileBets &&
+    prev.uniqueEpochsCount === stats.uniqueEpochsCount &&
+    prev.winsCount === stats.winsCount &&
+    prev.lossesCount === stats.lossesCount &&
+    prev.maxWinStreak === stats.maxWinStreak &&
+    prev.maxReward === stats.maxReward &&
+    prev.maxRewardToEpochBetRatio === stats.maxRewardToEpochBetRatio &&
+    prev.firstBetWon === stats.firstBetWon
+  ) {
+    return;
+  }
+  lifetimeStatsStore.set(key, stats);
+  for (const listener of lifetimeStatsListeners) listener();
+}
+
+export function getDepositLifetimeStatsSnapshot(walletAddress?: string | null): DepositLifetimeStats | null {
+  const key = normalizeLifetimeStoreKey(walletAddress);
+  if (!key) return null;
+  return lifetimeStatsStore.get(key) ?? null;
+}
+
+export function subscribeDepositLifetimeStats(listener: () => void) {
+  lifetimeStatsListeners.add(listener);
+  return () => {
+    lifetimeStatsListeners.delete(listener);
+  };
 }
 
 const DEPOSIT_CACHE_TTL_MS = 30_000;
@@ -199,6 +279,65 @@ function normalizeCachedDepositEntry(value: unknown): DepositEntry | null {
     isDailyJackpot: item.isDailyJackpot === true,
     isWeeklyJackpot: item.isWeeklyJackpot === true,
     reward: normalizeCachedDisplayNumber(item.reward),
+    ...(item.winReward !== undefined ? { winReward: normalizeCachedDisplayNumber(item.winReward) } : {}),
+    ...(item.nearMissReward !== undefined ? { nearMissReward: normalizeCachedDisplayNumber(item.nearMissReward) } : {}),
+  };
+}
+
+function normalizeCachedLifetimeStats(value: unknown): DepositLifetimeStats | undefined {
+  if (!isRecord(value)) return undefined;
+  const num = (key: keyof DepositLifetimeStats) => {
+    const raw = value[key];
+    return typeof raw === "number" && Number.isFinite(raw) && raw >= 0 ? raw : null;
+  };
+  const totalDeposited = num("totalDeposited");
+  const maxSingleBet = num("maxSingleBet");
+  const maxEpochSpend = num("maxEpochSpend");
+  const totalTilesPicked = num("totalTilesPicked");
+  const uniqueTilesMask = num("uniqueTilesMask");
+  const multiTileBets = num("multiTileBets");
+  const uniqueEpochsCount = num("uniqueEpochsCount");
+  const winsCount = num("winsCount");
+  const lossesCount = num("lossesCount");
+  const maxWinStreak = num("maxWinStreak");
+  const maxReward = num("maxReward");
+  const maxRewardToEpochBetRatio = num("maxRewardToEpochBetRatio");
+  if (
+    totalDeposited === null ||
+    maxSingleBet === null ||
+    maxEpochSpend === null ||
+    totalTilesPicked === null ||
+    uniqueTilesMask === null ||
+    multiTileBets === null ||
+    uniqueEpochsCount === null ||
+    winsCount === null ||
+    lossesCount === null ||
+    maxWinStreak === null ||
+    maxReward === null ||
+    maxRewardToEpochBetRatio === null
+  ) {
+    return undefined;
+  }
+  const firstBetWon =
+    typeof value.firstBetWon === "boolean"
+      ? value.firstBetWon
+      : value.firstBetWon === null
+        ? null
+        : null;
+  return {
+    totalDeposited,
+    maxSingleBet,
+    maxEpochSpend,
+    totalTilesPicked,
+    uniqueTilesMask,
+    multiTileBets,
+    uniqueEpochsCount,
+    winsCount,
+    lossesCount,
+    maxWinStreak,
+    maxReward,
+    maxRewardToEpochBetRatio,
+    firstBetWon,
   };
 }
 
@@ -235,6 +374,9 @@ export function normalizeDepositHistoryPayload(value: unknown): ApiDepositHistor
     epochs: isRecord(value.epochs) ? value.epochs as Record<string, ApiEpoch> : undefined,
     rewards: isRecord(value.rewards) ? value.rewards as Record<string, ApiRewardInfo> : undefined,
     ...(value.firstBetWon === true ? { firstBetWon: true } : {}),
+    ...(normalizeCachedLifetimeStats(value.lifetimeStats)
+      ? { lifetimeStats: normalizeCachedLifetimeStats(value.lifetimeStats) }
+      : {}),
     error: typeof value.error === "string" ? value.error : undefined,
   };
 }
@@ -243,7 +385,12 @@ export function loadDepositHistoryCache(
   userAddress: string,
   storage: ReadModelCacheStorage | null = typeof localStorage === "undefined" ? null : localStorage,
   now = Date.now(),
-): { data: DepositEntry[] | null; savedAt: number | null; provenance: DepositHistoryProvenance | null } {
+): {
+  data: DepositEntry[] | null;
+  savedAt: number | null;
+  provenance: DepositHistoryProvenance | null;
+  lifetimeStats?: DepositLifetimeStats;
+} {
   const empty = { data: null, savedAt: null, provenance: null };
   if (!storage) return empty;
   const cacheKey = getDepositCacheKey(userAddress);
@@ -261,10 +408,12 @@ export function loadDepositHistoryCache(
       storage.removeItem(cacheKey);
       return empty;
     }
+    const lifetimeStats = normalizeCachedLifetimeStats(envelope.lifetimeStats);
     return {
       data,
       savedAt: normalizeCacheTimestamp(envelope.savedAt, now),
       provenance: { coverage: "partial", indexedThroughBlock },
+      ...(lifetimeStats ? { lifetimeStats } : {}),
     };
   } catch {
     try { storage.removeItem(cacheKey); } catch { /* cache cleanup is best effort */ }
@@ -304,7 +453,12 @@ export function shouldWriteDepositHistoryCache({
   );
 }
 
-function saveCachedDeposits(userAddress: string, entries: DepositEntry[], provenance: DepositHistoryProvenance) {
+function saveCachedDeposits(
+  userAddress: string,
+  entries: DepositEntry[],
+  provenance: DepositHistoryProvenance,
+  lifetimeStats?: DepositLifetimeStats,
+) {
   if (typeof localStorage === "undefined") return;
   try {
     localStorage.setItem(
@@ -314,6 +468,7 @@ function saveCachedDeposits(userAddress: string, entries: DepositEntry[], proven
         savedAt: Date.now(),
         data: entries,
         ...provenance,
+        ...(lifetimeStats ? { lifetimeStats } : {}),
       } satisfies DepositCacheEnvelope),
     );
   } catch {
@@ -408,6 +563,21 @@ export function normalizeApiDeposits(value: unknown): ApiDeposit[] {
   ));
 }
 
+const DEPOSIT_GRID_SIDE = 5;
+
+function getOrthogonalAdjacentTiles(winTile: number): number[] {
+  if (!Number.isInteger(winTile) || winTile < 1 || winTile > GRID_SIZE) return [];
+  const idx = winTile - 1;
+  const row = Math.floor(idx / DEPOSIT_GRID_SIDE);
+  const col = idx % DEPOSIT_GRID_SIDE;
+  const neighbors: number[] = [];
+  if (row > 0) neighbors.push(winTile - DEPOSIT_GRID_SIDE);
+  if (row + 1 < DEPOSIT_GRID_SIDE) neighbors.push(winTile + DEPOSIT_GRID_SIDE);
+  if (col > 0) neighbors.push(winTile - 1);
+  if (col + 1 < DEPOSIT_GRID_SIDE) neighbors.push(winTile + 1);
+  return neighbors;
+}
+
 export function mapDepositEntries(
   deposits: ApiDeposit[],
   epochsMap: Record<string, ApiEpoch>,
@@ -423,17 +593,49 @@ export function mapDepositEntries(
     const normalizedAmounts = normalized.amounts.map((value) => {
       return toDisplayNumberWei(parseLineaAmountWei(value));
     });
-    let reward: number | null = null;
+    let winRewardWei = 0n;
+    let nearMissRewardWei = 0n;
 
-    if (rewardData && winningTile !== null && normalizedTileIds.includes(winningTile)) {
-      const userWinningAmountWei = parseLineaAmountWei(rewardData.userWinningAmount);
-      const totalRewardWei = parseLineaAmountWei(rewardData.reward);
-      const rowWinningAmountWei = computeWinningAmountWei(d.tileIds, d.amounts, winningTile, d.totalAmount);
-      if (userWinningAmountWei > 0n && totalRewardWei > 0n && rowWinningAmountWei > 0n) {
-        const rewardWei = (totalRewardWei * rowWinningAmountWei) / userWinningAmountWei;
-        reward = toDisplayNumberWei(rewardWei);
+    if (rewardData && winningTile !== null) {
+      const hasSplitFields =
+        typeof rewardData.winReward === "string" || typeof rewardData.nearMissReward === "string";
+
+      if (normalizedTileIds.includes(winningTile)) {
+        const userWinningAmountWei = parseLineaAmountWei(rewardData.userWinningAmount);
+        const totalWinRewardWei = hasSplitFields
+          ? parseLineaAmountWei(rewardData.winReward)
+          : parseLineaAmountWei(rewardData.reward);
+        const rowWinningAmountWei = computeWinningAmountWei(d.tileIds, d.amounts, winningTile, d.totalAmount);
+        if (userWinningAmountWei > 0n && totalWinRewardWei > 0n && rowWinningAmountWei > 0n) {
+          winRewardWei = (totalWinRewardWei * rowWinningAmountWei) / userWinningAmountWei;
+        }
+      }
+
+      let rowAdjacentStakeWei = 0n;
+      for (const neighborTile of getOrthogonalAdjacentTiles(winningTile)) {
+        rowAdjacentStakeWei += computeWinningAmountWei(d.tileIds, d.amounts, neighborTile, d.totalAmount);
+      }
+      if (rowAdjacentStakeWei > 0n) {
+        if (hasSplitFields) {
+          const totalNearMissWei = parseLineaAmountWei(rewardData.nearMissReward);
+          const adjacentUserStakeWei = parseLineaAmountWei(rewardData.adjacentUserStake);
+          if (totalNearMissWei > 0n && adjacentUserStakeWei > 0n) {
+            nearMissRewardWei = (totalNearMissWei * rowAdjacentStakeWei) / adjacentUserStakeWei;
+          }
+        } else if (!normalizedTileIds.includes(winningTile)) {
+          const legacyTotalRewardWei = parseLineaAmountWei(rewardData.reward);
+          const legacyUserStakeWei = parseLineaAmountWei(rewardData.userWinningAmount);
+          if (legacyTotalRewardWei > 0n && legacyUserStakeWei > 0n) {
+            nearMissRewardWei = (legacyTotalRewardWei * rowAdjacentStakeWei) / legacyUserStakeWei;
+          }
+        }
       }
     }
+
+    const totalRewardWei = winRewardWei + nearMissRewardWei;
+    const reward = totalRewardWei > 0n ? toDisplayNumberWei(totalRewardWei) : null;
+    const winReward = winRewardWei > 0n ? toDisplayNumberWei(winRewardWei) : null;
+    const nearMissReward = nearMissRewardWei > 0n ? toDisplayNumberWei(nearMissRewardWei) : null;
 
     return {
       epoch: d.epoch,
@@ -448,6 +650,8 @@ export function mapDepositEntries(
       isDailyJackpot: Boolean(epochData?.isDailyJackpot),
       isWeeklyJackpot: Boolean(epochData?.isWeeklyJackpot),
       reward,
+      winReward,
+      nearMissReward,
     };
   }).sort((a, b) => {
     if (a.blockNumberNum === b.blockNumberNum) {
@@ -484,6 +688,8 @@ function depositsEqual(left: DepositEntry[] | null, right: DepositEntry[]) {
       a.isDailyJackpot !== b.isDailyJackpot ||
       a.isWeeklyJackpot !== b.isWeeklyJackpot ||
       a.reward !== b.reward ||
+      (a.winReward ?? null) !== (b.winReward ?? null) ||
+      (a.nearMissReward ?? null) !== (b.nearMissReward ?? null) ||
       !arraysEqualNumbers(a.tileIds, b.tileIds) ||
       !arraysEqualNumbers(a.amounts, b.amounts)
     ) {
@@ -512,6 +718,7 @@ export type DepositHistorySnapshotAction =
       data: DepositEntry[] | null;
       savedAt: number | null;
       provenance: DepositHistoryProvenance | null;
+      lifetimeStats?: DepositLifetimeStats;
     }
   | { type: "start"; owner: string; requestId: number }
   | { type: "publish"; owner: string; requestId: number; entries: DepositEntry[] }
@@ -522,6 +729,7 @@ export type DepositHistorySnapshotAction =
       completedAt: number;
       provenance: DepositHistoryProvenance;
       firstBetWon?: boolean;
+      lifetimeStats?: DepositLifetimeStats;
     }
   | { type: "metadata"; owner: string; requestId: number; loading: boolean }
   | { type: "error"; owner: string; requestId: number; error: string }
@@ -581,6 +789,7 @@ export function reduceDepositHistorySnapshot(
           coverage: provenance.coverage,
           indexedThroughBlock: provenance.indexedThroughBlock,
           lastUpdatedAt: action.savedAt,
+          ...(action.lifetimeStats ? { lifetimeStats: action.lifetimeStats } : {}),
         },
         error: null,
       };
@@ -612,6 +821,7 @@ export function reduceDepositHistorySnapshot(
           indexedThroughBlock: action.provenance.indexedThroughBlock,
           lastUpdatedAt: action.completedAt,
           ...(action.firstBetWon ? { firstBetWon: true } : {}),
+          ...(action.lifetimeStats ? { lifetimeStats: action.lifetimeStats } : {}),
         },
       };
     case "metadata":
@@ -757,6 +967,11 @@ export function useDepositHistory(userAddress?: string, enabled = true) {
       };
 
       publishEntries(mapDepositEntries(deposits, epochsMap, rewardsMap));
+      if (depositsJson.lifetimeStats) {
+        publishDepositLifetimeStats(normalizedUser, depositsJson.lifetimeStats);
+      } else if (deposits.length === 0) {
+        publishDepositLifetimeStats(normalizedUser, null);
+      }
       const completedAt = Date.now();
       if (mountedRef.current && isCurrentRequest()) {
         dispatchSnapshot({
@@ -766,6 +981,7 @@ export function useDepositHistory(userAddress?: string, enabled = true) {
           completedAt,
           provenance,
           ...(depositsJson.firstBetWon ? { firstBetWon: true } : {}),
+          ...(depositsJson.lifetimeStats ? { lifetimeStats: depositsJson.lifetimeStats } : {}),
         });
       }
 
@@ -855,6 +1071,9 @@ export function useDepositHistory(userAddress?: string, enabled = true) {
     cacheSavedAtRef.current[normalizedUser] = cached.savedAt;
     cachedEntriesRef.current[normalizedUser] = cached.data;
     cachedProvenanceRef.current[normalizedUser] = cached.provenance;
+    if (cached.lifetimeStats && !getDepositLifetimeStatsSnapshot(normalizedUser)) {
+      publishDepositLifetimeStats(normalizedUser, cached.lifetimeStats);
+    }
     dispatchSnapshot({
       type: "activate",
       owner: normalizedUser,
@@ -862,6 +1081,7 @@ export function useDepositHistory(userAddress?: string, enabled = true) {
       data: cached.data,
       savedAt: cached.savedAt,
       provenance: cached.provenance,
+      ...(cached.lifetimeStats ? { lifetimeStats: cached.lifetimeStats } : {}),
     });
 
     const refreshDelayMs = getDepositHistoryRefreshDelay(cached.savedAt);
@@ -911,7 +1131,12 @@ export function useDepositHistory(userAddress?: string, enabled = true) {
     ) {
       return;
     }
-    saveCachedDeposits(owner, snapshot.data, provenance);
+    saveCachedDeposits(
+      owner,
+      snapshot.data,
+      provenance,
+      snapshot.readState.lifetimeStats,
+    );
     cacheSavedAtRef.current[owner] = now;
     cachedEntriesRef.current[owner] = snapshot.data;
     cachedProvenanceRef.current[owner] = provenance;
@@ -930,10 +1155,12 @@ export function useDepositHistory(userAddress?: string, enabled = true) {
       }),
     [enabled, normalizedRenderedUser, snapshot],
   );
-  const totalDeposited = useMemo(
-    () => (visibleHistory.data ?? []).reduce((sum, entry) => sum + entry.amountNum, 0),
-    [visibleHistory.data],
-  );
+  const totalDeposited = useMemo(() => {
+    if (visibleHistory.readState.lifetimeStats) {
+      return visibleHistory.readState.lifetimeStats.totalDeposited;
+    }
+    return (visibleHistory.data ?? []).reduce((sum, entry) => sum + entry.amountNum, 0);
+  }, [visibleHistory.data, visibleHistory.readState.lifetimeStats]);
 
   return useMemo(
     () => ({ ...visibleHistory, totalDeposited, fetch: fetchFromApi, refresh }),

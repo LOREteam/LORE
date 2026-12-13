@@ -3,12 +3,22 @@
 import { log } from "../lib/logger";
 import { useState, useCallback, useEffect, useMemo, useRef } from "react";
 import { usePublicClient, useAccount } from "wagmi";
-import { decodeFunctionData, encodeFunctionData, getAddress } from "viem";
-import { APP_CHAIN_ID, CONTRACT_ADDRESS, GAME_ABI, REWARD_SCAN_CHUNK_SIZE, TX_RECEIPT_TIMEOUT_MS } from "../lib/constants";
+import { decodeFunctionData, encodeFunctionData, getAbiItem, getAddress } from "viem";
+import {
+  APP_CHAIN_ID,
+  CONTRACT_ADDRESS,
+  CONTRACT_DEPLOY_BLOCK,
+  GAME_ABI,
+  GAME_EVENTS_ABI,
+  REWARD_SCAN_CHUNK_SIZE,
+  TX_RECEIPT_TIMEOUT_MS,
+} from "../lib/constants";
 import type { RewardScanVerificationState, UnclaimedWin } from "../lib/types";
 import { isUserRejection } from "../lib/utils";
 import { getExplorerTxUrl } from "../lib/explorerLinks";
 import { normalizeCacheTimestamp } from "../lib/cacheTimestamp";
+import { fetchWithTimeout } from "../lib/fetchWithTimeout";
+import { readJsonResponse } from "../lib/readJsonResponse";
 import {
   chunkRewardScanItems,
   collectOpenRewardScanWins,
@@ -56,9 +66,209 @@ const CLAIM_GAS_FALLBACK = 200_000n;
 const CLAIM_GAS_BUFFER = 20_000n;
 const CLAIM_GAS_HEADROOM_BPS = 12_000n;
 const BPS_DENOMINATOR = 10_000n;
+export const FUSAKA_TX_GAS_CAP = 16_000_000n;
+export const SAFE_CLAIM_TX_GAS_CAP = 15_900_000n;
 const REWARD_SCAN_CHUNK_SIZE_NUMBER = Number(REWARD_SCAN_CHUNK_SIZE);
 /** How long before a background re-scan is triggered after using cached data. */
 const REWARD_SCAN_CACHE_RESCAN_MS = 15 * 60_000; // 15 minutes
+const OLD_ACTIVE_BET_CANDIDATE_MAX_PAGES = 5;
+const OLD_ACTIVE_BET_CANDIDATE_PAGE_LIMIT = 200;
+const OLD_ACTIVE_BET_LOG_CHUNK_BLOCKS = 50_000n;
+const OLD_ACTIVE_BET_MIN_LOG_CHUNK_BLOCKS = 1_000n;
+const OLD_ACTIVE_BET_MAX_LOG_RPC_CALLS = 20;
+
+const BATCH_BET_PLACED_EVENT = getAbiItem({
+  abi: GAME_EVENTS_ABI,
+  name: "BatchBetPlaced",
+});
+
+export class ClaimBatchGasCapError extends Error {
+  constructor(estimatedGas: bigint) {
+    super(`Batch claim gas (${estimatedGas.toString()}) exceeds Fusaka EIP-7825 16M tx gas cap`);
+    this.name = "ClaimBatchGasCapError";
+  }
+}
+
+export function planSafeClaimBatchGas(estimatedGas: bigint, batchSize: number): {
+  splitBatch: boolean;
+  gas: bigint;
+} {
+  if (batchSize > 1 && estimatedGas >= FUSAKA_TX_GAS_CAP) {
+    return { splitBatch: true, gas: SAFE_CLAIM_TX_GAS_CAP };
+  }
+  return {
+    splitBatch: false,
+    gas: estimatedGas >= FUSAKA_TX_GAS_CAP ? SAFE_CLAIM_TX_GAS_CAP : estimatedGas,
+  };
+}
+
+export async function recoverOldActiveBetEpochs({
+  userAddress,
+  minEpoch,
+  activeBetTotal,
+  existingEpochs,
+  isStandingEpoch,
+  publicClient,
+  fetchImpl = fetchWithTimeout,
+  isAborted,
+}: {
+  userAddress: `0x${string}`;
+  minEpoch: bigint;
+  activeBetTotal: bigint;
+  existingEpochs: ReadonlySet<string>;
+  isStandingEpoch?: (epoch: bigint) => boolean;
+  publicClient: {
+    multicall: (args: {
+      contracts: Array<{
+        address: `0x${string}`;
+        abi: typeof GAME_ABI;
+        functionName: "getClaimableSummary";
+        args: readonly [`0x${string}`, readonly bigint[]];
+      }>;
+    }) => Promise<Array<{ status?: string; result?: unknown }>>;
+    getBlockNumber?: () => Promise<bigint>;
+    getLogs?: (args: {
+      address: `0x${string}`;
+      event: typeof BATCH_BET_PLACED_EVENT;
+      args: { user: `0x${string}` };
+      fromBlock: bigint;
+      toBlock: bigint;
+    }) => Promise<Array<{ args?: { epoch?: bigint | number | string } }>>;
+  };
+  fetchImpl?: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
+  isAborted?: () => boolean;
+}): Promise<UnclaimedWin[]> {
+  if (activeBetTotal <= 0n || minEpoch <= 1n) return [];
+  const recovered: UnclaimedWin[] = [];
+  let foundTotalWei = 0n;
+  const checkedEpochs = new Set<string>(existingEpochs);
+
+  const checkCandidates = async (candidateEpochNums: number[]): Promise<boolean> => {
+    const filtered: bigint[] = [];
+    for (const epNum of candidateEpochNums) {
+      if (!Number.isSafeInteger(epNum) || epNum <= 0) continue;
+      const epBig = BigInt(epNum);
+      if (epBig >= minEpoch) continue;
+      if (isStandingEpoch?.(epBig)) continue;
+      const key = String(epNum);
+      if (checkedEpochs.has(key)) continue;
+      checkedEpochs.add(key);
+      filtered.push(epBig);
+    }
+    if (filtered.length === 0) return false;
+
+    for (let offset = 0; offset < filtered.length; offset += 100) {
+      if (isAborted?.()) return false;
+      const chunk = filtered.slice(offset, offset + 100);
+      const summaryResults = await publicClient.multicall({
+        contracts: chunk.map((ep) => ({
+          address: CONTRACT_ADDRESS,
+          abi: GAME_ABI,
+          functionName: "getClaimableSummary" as const,
+          args: [userAddress, [ep]] as const,
+        })),
+      });
+      if (isAborted?.()) return false;
+      chunk.forEach((ep, index) => {
+        const entry = summaryResults[index];
+        if (!entry || entry.status !== "success" || !Array.isArray(entry.result) || entry.result.length < 2) {
+          return;
+        }
+        const [winWei, nearMissWei] = entry.result as [bigint, bigint];
+        const remainingWei = (winWei > 0n ? winWei : 0n) + (nearMissWei > 0n ? nearMissWei : 0n);
+        if (remainingWei > 0n) {
+          recovered.push({ epoch: ep.toString(), amountWei: remainingWei.toString() });
+          foundTotalWei += remainingWei;
+        }
+      });
+      if (foundTotalWei >= activeBetTotal) return true;
+    }
+    return foundTotalWei >= activeBetTotal;
+  };
+
+  let cursor: number | null =
+    minEpoch <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(minEpoch) : null;
+  for (let pageIndex = 0; pageIndex < OLD_ACTIVE_BET_CANDIDATE_MAX_PAGES && cursor !== null; pageIndex += 1) {
+    if (isAborted?.()) return recovered;
+    try {
+      const response = await fetchImpl(
+        `/api/claim-candidates?user=${encodeURIComponent(userAddress)}&limit=${OLD_ACTIVE_BET_CANDIDATE_PAGE_LIMIT}&cursor=${cursor}`,
+        { cache: "no-store" },
+      );
+      if (!response.ok) break;
+      const payload = await readJsonResponse<{
+        epochs?: unknown[];
+        hasMore?: boolean;
+        nextCursor?: number | null;
+      }>(response);
+      if (!payload || !Array.isArray(payload.epochs) || payload.epochs.length === 0) break;
+      const pageEpochs = payload.epochs
+        .map((val) => Number(val))
+        .filter((val) => Number.isSafeInteger(val) && val > 0);
+      if (await checkCandidates(pageEpochs)) {
+        return recovered;
+      }
+      if (!payload.hasMore || typeof payload.nextCursor !== "number" || payload.nextCursor >= cursor) {
+        break;
+      }
+      cursor = payload.nextCursor;
+    } catch {
+      break;
+    }
+  }
+
+  if (
+    foundTotalWei < activeBetTotal &&
+    !isAborted?.() &&
+    typeof publicClient.getLogs === "function" &&
+    typeof publicClient.getBlockNumber === "function"
+  ) {
+    try {
+      let toBlock = await publicClient.getBlockNumber();
+      let chunkBlocks = OLD_ACTIVE_BET_LOG_CHUNK_BLOCKS;
+      let rpcCalls = 0;
+      while (toBlock >= CONTRACT_DEPLOY_BLOCK && rpcCalls < OLD_ACTIVE_BET_MAX_LOG_RPC_CALLS) {
+        if (isAborted?.()) return recovered;
+        const candidateFrom = toBlock >= chunkBlocks - 1n ? toBlock - chunkBlocks + 1n : 0n;
+        const fromBlock = candidateFrom > CONTRACT_DEPLOY_BLOCK ? candidateFrom : CONTRACT_DEPLOY_BLOCK;
+        rpcCalls += 1;
+        try {
+          const logs = await publicClient.getLogs({
+            address: CONTRACT_ADDRESS,
+            event: BATCH_BET_PLACED_EVENT,
+            args: { user: userAddress },
+            fromBlock,
+            toBlock,
+          });
+          const logEpochs: number[] = [];
+          for (const entry of logs) {
+            const rawEpoch = entry.args?.epoch;
+            const epNum = typeof rawEpoch === "bigint" ? Number(rawEpoch) : Number(rawEpoch ?? 0);
+            if (Number.isSafeInteger(epNum) && epNum > 0) logEpochs.push(epNum);
+          }
+          if (logEpochs.length > 0 && (await checkCandidates(logEpochs))) {
+            return recovered;
+          }
+          if (fromBlock <= CONTRACT_DEPLOY_BLOCK) break;
+          toBlock = fromBlock - 1n;
+        } catch {
+          if (chunkBlocks > OLD_ACTIVE_BET_MIN_LOG_CHUNK_BLOCKS) {
+            chunkBlocks = chunkBlocks / 2n;
+            if (chunkBlocks < OLD_ACTIVE_BET_MIN_LOG_CHUNK_BLOCKS) {
+              chunkBlocks = OLD_ACTIVE_BET_MIN_LOG_CHUNK_BLOCKS;
+            }
+          } else {
+            break;
+          }
+        }
+      }
+    } catch {
+      // Best-effort log fallback.
+    }
+  }
+
+  return recovered;
+}
 
 type RewardScanCacheEnvelope = {
   cacheVersion?: number;
@@ -594,7 +804,8 @@ export function useRewardScanner(
           to: CONTRACT_ADDRESS,
           data,
         });
-        return (estimatedGas * CLAIM_GAS_HEADROOM_BPS) / BPS_DENOMINATOR + CLAIM_GAS_BUFFER;
+        const withHeadroom = (estimatedGas * CLAIM_GAS_HEADROOM_BPS) / BPS_DENOMINATOR + CLAIM_GAS_BUFFER;
+        return planSafeClaimBatchGas(withHeadroom, 1).gas;
       } catch {
         return CLAIM_GAS_FALLBACK;
       }
@@ -621,7 +832,8 @@ export function useRewardScanner(
           to: CONTRACT_ADDRESS,
           data,
         });
-        return (estimatedGas * CLAIM_GAS_HEADROOM_BPS) / BPS_DENOMINATOR + CLAIM_GAS_BUFFER;
+        const withHeadroom = (estimatedGas * CLAIM_GAS_HEADROOM_BPS) / BPS_DENOMINATOR + CLAIM_GAS_BUFFER;
+        return planSafeClaimBatchGas(withHeadroom, 1).gas;
       } catch {
         return batchFallbackGas;
       }
@@ -662,6 +874,12 @@ export function useRewardScanner(
         args: [epochArgs],
       });
 
+      const rawGas = await estimateBatchClaimGas(epochIds);
+      const gasPlan = planSafeClaimBatchGas(rawGas, epochIds.length);
+      if (gasPlan.splitBatch) {
+        throw new ClaimBatchGasCapError(rawGas);
+      }
+
       if (publicClient && address) {
         await publicClient.simulateContract({
           address: CONTRACT_ADDRESS,
@@ -672,8 +890,7 @@ export function useRewardScanner(
         });
       }
 
-      const gas = await estimateBatchClaimGas(epochIds);
-      return { data, gas };
+      return { data, gas: gasPlan.gas };
     },
     [address, estimateBatchClaimGas, publicClient],
   );
@@ -996,6 +1213,7 @@ export function useRewardScanner(
           if (activeBetTotal > 0n && startEpoch >= 1n) {
             const isStandingEpoch = (ep: bigint) =>
               hasStandingWindow && ep >= soFrom && ep <= soLimit;
+            let foundNonStandingWei = 0n;
             let activeBetFound = false;
 
             // Fast check cached wins first so a previously found active bet resolves in 1 multicall.
@@ -1031,7 +1249,8 @@ export function useRewardScanner(
                     const remainingWei = (winWei > 0n ? winWei : 0n) + (nearMissWei > 0n ? nearMissWei : 0n);
                     if (remainingWei > 0n) {
                       wins.push({ epoch: w.epoch, amountWei: remainingWei.toString() });
-                      if (remainingWei >= activeBetTotal) activeBetFound = true;
+                      foundNonStandingWei += remainingWei;
+                      if (foundNonStandingWei >= activeBetTotal) activeBetFound = true;
                     }
                   });
                 }
@@ -1045,7 +1264,11 @@ export function useRewardScanner(
                   try {
                     const ep = BigInt(epochKey);
                     if (!isStandingEpoch(ep) && amountWei > 0n) {
-                      return true;
+                      foundNonStandingWei += amountWei;
+                      if (foundNonStandingWei >= activeBetTotal) {
+                        activeBetFound = true;
+                        return true;
+                      }
                     }
                   } catch {
                     // ignore malformed key
@@ -1054,6 +1277,22 @@ export function useRewardScanner(
                 return false;
               });
               if (scanAbortRef.current || requestId !== requestIdRef.current) return;
+            }
+
+            if (!activeBetFound && minEpoch > 1n) {
+              const recoveredOlder = await recoverOldActiveBetEpochs({
+                userAddress: address as `0x${string}`,
+                minEpoch,
+                activeBetTotal: activeBetTotal > foundNonStandingWei ? activeBetTotal - foundNonStandingWei : 1n,
+                existingEpochs: new Set(wins.map((w) => w.epoch)),
+                isStandingEpoch,
+                publicClient,
+                isAborted: () => scanAbortRef.current || requestId !== requestIdRef.current,
+              });
+              if (scanAbortRef.current || requestId !== requestIdRef.current) return;
+              for (const recoveredWin of recoveredOlder) {
+                wins.push(recoveredWin);
+              }
             }
           }
         }

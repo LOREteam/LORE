@@ -45,6 +45,7 @@ import { classifyCanaryContractError } from "./lib/canary-contract-error";
 import { assertTrustedHealthCredentialOrigin } from "./health-credential-origin.mjs";
 import { fetchCanaryHealthPayloadPair } from "./live-canary-health-policy.mjs";
 import { sanitizeSupportLogPayload } from "../app/lib/sentrySanitize";
+import { resolveActiveBlockhashWindow } from "../app/lib/eip2935BlockhashWindow";
 import { recordLineaEstimateGasShadow } from "../app/lib/lineaEstimateGasShadow";
 import {
   assertCanaryApprovalPostcondition,
@@ -1452,12 +1453,20 @@ async function resolveIfNeeded(params: {
   if (epochData[6]) {
     const revealBlock = BigInt(epochData[4]);
     if (currentBlock <= revealBlock) return;
-    resolveAction = currentBlock > revealBlock + 255n ? "recommitResolve" : "revealResolve";
+    const blockhashWindow = await resolveActiveBlockhashWindow(publicClient, {
+      chainId: APP_CHAIN.id,
+      targetBlock: revealBlock,
+    });
+    resolveAction = currentBlock > revealBlock + blockhashWindow ? "recommitResolve" : "revealResolve";
   } else if (!emptyEpoch) {
     const epochEndBlock = BigInt(await publicClient.readContract({ address: CONTRACT_ADDRESS, abi: GAME_ABI, functionName: "epochEndBlock" }) as bigint | number);
     const fastTarget = epochEndBlock + 1n;
     if (currentBlock <= fastTarget) return;
-    resolveAction = currentBlock > fastTarget + 255n ? "commitResolve" : "resolveEpoch";
+    const blockhashWindow = await resolveActiveBlockhashWindow(publicClient, {
+      chainId: APP_CHAIN.id,
+      targetBlock: fastTarget,
+    });
+    resolveAction = currentBlock > fastTarget + blockhashWindow ? "commitResolve" : "resolveEpoch";
   }
   const epochKey = epoch.toString();
   const now = Date.now();
