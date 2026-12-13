@@ -25,7 +25,7 @@ export interface AutoMineUiState {
 }
 
 export interface ManualBetLifecycleStage {
-  step: "settling" | "approving" | "signing" | "confirming" | "confirmed";
+  step: "preparing" | "settling" | "approving" | "signing" | "confirming" | "confirmed";
   hadApproval: boolean;
   txHash: `0x${string}` | null;
 }
@@ -38,7 +38,9 @@ export interface UseMiningOptions {
   refetchGridEpochData?: () => void;
   preferredAddress?: `0x${string}` | string | null;
   ensurePreferredWallet?: () => Promise<void> | void;
+  getExternalWalletProvider?: () => Promise<{ request: (args: { method: string; params?: unknown[] }) => Promise<unknown> } | null>;
   sendTransactionSilent?: SilentSendFn;
+  sessionTransport?: import("../lib/sessionExecutionTransport").SessionExecutionTransport | null;
   refreshSession?: RefreshSessionFn;
   onAutoMineBetConfirmed?: () => void;
   onNotify?: MiningNotifyFn;

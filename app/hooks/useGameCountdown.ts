@@ -162,12 +162,15 @@ export function useGameCountdown({
         if (ve && !lge && !rev) {
           setLockedGridEpoch(ve);
         }
-        if (directReadsEnabled) {
+        // T-41: When block-based countdown drives the round, useGameData handles block-zero refetch
+        // so we avoid firing duplicate zero-boundary RPC bursts from both timers.
+        if (directReadsEnabled && !latestRef.current.hasBlockCountdown) {
           latestRef.current.refetchEpoch();
           latestRef.current.refetchGridEpochData();
           latestRef.current.refetchEpochEndTime();
         }
       } else if (
+        !latestRef.current.hasBlockCountdown &&
         shouldTriggerZeroCountdownRefetch({
           nextTimeLeft,
           liveContractReadsEnabled: latestRef.current.liveContractReadsEnabled,

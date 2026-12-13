@@ -1,5 +1,6 @@
 import { concatHex, encodeAbiParameters, getAddress, keccak256 } from "viem";
 import type { BetStorageRow, EpochStorageRow } from "../../server/storage";
+import { APP_CHAIN_ID, CONTRACT_ADDRESS } from "./constants";
 import { computeWinningAmountWei, parseLineaAmountWei } from "./tokenAmountMath";
 
 export const SEASON_MERKLE_META_KEY = "season:merkle:latest:v1";
@@ -9,7 +10,13 @@ export const SEASON_XP_STAKE_UNIT_LINEA = 100;
 export const SEASON_XP_MAX_STAKE_BONUS_PER_EPOCH = 250;
 // Linea produces ~1 block every 2 seconds (~43,200 blocks per UTC calendar day).
 export const SEASON_XP_BLOCKS_PER_DAY = 43_200;
+export const SEASON_XP_SECONDS_PER_DAY = 86_400;
 const WEI_FIXTURE_INTEGER_RE = /^\d+$/;
+
+export interface BlockTimestampSample {
+  blockNumber: number;
+  timestampSec: number;
+}
 
 export interface SeasonXpMinerSummary {
   rank: number;
@@ -22,6 +29,8 @@ export interface SeasonXpMinerSummary {
   streakDays: number;
   streakMultiplier: number;
   estSharePct: number;
+  verifiedHuman?: boolean;
+  pohMultiplier?: number;
 }
 
 export interface SeasonXpUserSummary {
@@ -34,6 +43,18 @@ export interface SeasonXpUserSummary {
   streakDays: number;
   streakMultiplier: number;
   estSharePct: number;
+  verifiedHuman?: boolean;
+  pohMultiplier?: number;
+}
+
+export interface SeasonXpPohMetrics {
+  enabled: boolean;
+  xpMultiplier: number;
+  verifiedMiners: number;
+  totalMiners: number;
+  verifiedUserTransactions: number;
+  totalUserTransactions: number;
+  verifiedTxSharePct: number;
 }
 
 export interface SeasonMerkleAllocation {
@@ -59,16 +80,30 @@ export function getStreakMultiplier(streakDays: number): number {
   return 2.0;
 }
 
+export interface SeasonMerkleDomain {
+  chainId?: bigint | number;
+  contractAddress?: `0x${string}`;
+}
+
 export function computeSeasonXpDoubleLeaf(
   week: bigint,
   userAddress: `0x${string}`,
   amountWei: bigint,
+  domain?: SeasonMerkleDomain,
 ): `0x${string}` {
+  const chainId = BigInt(domain?.chainId ?? APP_CHAIN_ID);
+  const contractAddress = getAddress(domain?.contractAddress ?? CONTRACT_ADDRESS);
   const checksummed = getAddress(userAddress);
   const inner = keccak256(
     encodeAbiParameters(
-      [{ type: "uint256" }, { type: "address" }, { type: "uint256" }],
-      [week, checksummed, amountWei],
+      [
+        { type: "uint256" },
+        { type: "address" },
+        { type: "uint256" },
+        { type: "address" },
+        { type: "uint256" },
+      ],
+      [chainId, contractAddress, week, checksummed, amountWei],
     ),
   );
   return keccak256(concatHex([inner]));
@@ -85,11 +120,15 @@ export function buildSeasonMerkleSnapshot({
   miners,
   totalBudgetWei,
   now = Date.now(),
+  chainId = APP_CHAIN_ID,
+  contractAddress = CONTRACT_ADDRESS,
 }: {
   week: number;
   miners: readonly Pick<SeasonXpMinerSummary, "address" | "xp">[];
   totalBudgetWei: bigint;
   now?: number;
+  chainId?: bigint | number;
+  contractAddress?: `0x${string}`;
 }): SeasonMerkleSnapshot | null {
   if (!Number.isSafeInteger(week) || week < 1 || totalBudgetWei <= 0n) return null;
 
@@ -124,7 +163,10 @@ export function buildSeasonMerkleSnapshot({
     .map((item) => ({
       address: item.address,
       amountWei: item.amountWei,
-      leaf: computeSeasonXpDoubleLeaf(BigInt(week), item.address, item.amountWei),
+      leaf: computeSeasonXpDoubleLeaf(BigInt(week), item.address, item.amountWei, {
+        chainId,
+        contractAddress,
+      }),
     }))
     .sort((a, b) => (BigInt(a.leaf) <= BigInt(b.leaf) ? -1 : 1));
 
@@ -285,6 +327,7 @@ export interface SeasonXpUserEpochContribution {
   winningTileStakeWei: bigint;
   hasWinningTileBet: boolean;
   minBlockNumber: number | null;
+  txCount?: number;
 }
 
 export interface SeasonXpEpochSummary {
@@ -318,6 +361,53 @@ function computeMaxConsecutiveActiveDays(dayBuckets: ReadonlySet<number>): numbe
   return Math.max(1, Math.min(7, longest));
 }
 
+export function computeEpochActiveDayBucket(
+  anchorBlock: number | null,
+  blockTimestamps?: ReadonlyMap<number, number>,
+  sortedTimestampSamples?: readonly BlockTimestampSample[],
+): number | null {
+  if (anchorBlock === null || !Number.isFinite(anchorBlock) || anchorBlock <= 0) return null;
+
+  const directTimestamp = blockTimestamps?.get(anchorBlock);
+  if (typeof directTimestamp === "number" && Number.isFinite(directTimestamp) && directTimestamp > 0) {
+    return Math.floor(directTimestamp / SEASON_XP_SECONDS_PER_DAY);
+  }
+
+  if (sortedTimestampSamples && sortedTimestampSamples.length > 0) {
+    let low = 0;
+    let high = sortedTimestampSamples.length - 1;
+    while (low <= high) {
+      const mid = (low + high) >> 1;
+      const sample = sortedTimestampSamples[mid]!;
+      if (sample.blockNumber === anchorBlock) {
+        return Math.floor(sample.timestampSec / SEASON_XP_SECONDS_PER_DAY);
+      }
+      if (sample.blockNumber < anchorBlock) {
+        low = mid + 1;
+      } else {
+        high = mid - 1;
+      }
+    }
+    const left = high >= 0 ? sortedTimestampSamples[high] : undefined;
+    const right = low < sortedTimestampSamples.length ? sortedTimestampSamples[low] : undefined;
+    if (left && right && right.blockNumber > left.blockNumber) {
+      const ratio = (anchorBlock - left.blockNumber) / (right.blockNumber - left.blockNumber);
+      const interpolatedSec = left.timestampSec + ratio * (right.timestampSec - left.timestampSec);
+      return Math.floor(interpolatedSec / SEASON_XP_SECONDS_PER_DAY);
+    }
+    const fallbackSecondsPerBlock = SEASON_XP_SECONDS_PER_DAY / SEASON_XP_BLOCKS_PER_DAY;
+    const anchor = left ?? right;
+    if (anchor) {
+      const estimatedSec = anchor.timestampSec + (anchorBlock - anchor.blockNumber) * fallbackSecondsPerBlock;
+      if (estimatedSec > 0) {
+        return Math.floor(estimatedSec / SEASON_XP_SECONDS_PER_DAY);
+      }
+    }
+  }
+
+  return Math.floor(anchorBlock / SEASON_XP_BLOCKS_PER_DAY);
+}
+
 export function summarizeSeasonXpEpoch(
   epochKey: string,
   epochRow: EpochStorageRow | undefined,
@@ -332,9 +422,11 @@ export function summarizeSeasonXpEpoch(
   let weiFixture = false;
   let winningTileTotalWei = 0n;
   const users = new Map<string, SeasonXpUserEpochContribution>();
+  const txKeysByUser = new Map<string, Set<string>>();
   const addressCache = new Map<string, string | null>();
 
-  for (const bet of bets) {
+  for (let betIndex = 0; betIndex < bets.length; betIndex += 1) {
+    const bet = bets[betIndex]!;
     let normalizedAddr = addressCache.get(bet.user);
     if (normalizedAddr === undefined) {
       try {
@@ -361,6 +453,14 @@ export function summarizeSeasonXpEpoch(
         : Number(betTotalWei) / 1e18;
 
     const userKey = normalizedAddr.toLowerCase();
+    let userTxKeys = txKeysByUser.get(userKey);
+    if (!userTxKeys) {
+      userTxKeys = new Set<string>();
+      txKeysByUser.set(userKey, userTxKeys);
+    }
+    const normalizedTxKey = bet.txHash?.trim() ? bet.txHash.trim().toLowerCase() : `row:${betIndex}`;
+    userTxKeys.add(normalizedTxKey);
+
     const existing = users.get(userKey);
     const hasWinTile = Boolean(winningTile > 0 && bet.tileIds.includes(winningTile));
     const betBlockNumber = parsePositiveBlockNumber(bet.blockNumber);
@@ -369,6 +469,7 @@ export function summarizeSeasonXpEpoch(
       existing.totalStakeWei += betTotalWei;
       existing.winningTileStakeWei += betWinWei;
       existing.hasWinningTileBet ||= hasWinTile;
+      existing.txCount = userTxKeys.size;
       if (betBlockNumber !== null && (existing.minBlockNumber === null || betBlockNumber < existing.minBlockNumber)) {
         existing.minBlockNumber = betBlockNumber;
       }
@@ -380,6 +481,7 @@ export function summarizeSeasonXpEpoch(
         winningTileStakeWei: betWinWei,
         hasWinningTileBet: hasWinTile,
         minBlockNumber: betBlockNumber,
+        txCount: userTxKeys.size,
       });
     }
   }
@@ -399,18 +501,39 @@ export function scoreSeasonXpFromEpochSummaries({
   epochSummaries,
   targetAddress,
   miningHourEpochSet,
+  verifiedHumanAddresses,
+  pohEnabled = false,
+  pohXpMultiplier = 1.25,
+  blockTimestamps,
+  timestampSamples,
 }: {
   epochs: Record<string, EpochStorageRow>;
   epochSummaries: Iterable<SeasonXpEpochSummary>;
   targetAddress?: string | null;
   miningHourEpochSet?: ReadonlySet<string>;
+  verifiedHumanAddresses?: ReadonlySet<string>;
+  pohEnabled?: boolean;
+  pohXpMultiplier?: number;
+  blockTimestamps?: ReadonlyMap<number, number>;
+  timestampSamples?: readonly BlockTimestampSample[];
 }): {
   leaderboard: SeasonXpMinerSummary[];
   allMiners: SeasonXpMinerSummary[];
   totalXp: number;
   activeMiners: number;
   userSummary: SeasonXpUserSummary | null;
+  pohMetrics: SeasonXpPohMetrics;
 } {
+  const sortedTimestampSamples = timestampSamples && timestampSamples.length > 0
+    ? [...timestampSamples]
+        .filter((s) => Number.isFinite(s.blockNumber) && s.blockNumber > 0 && Number.isFinite(s.timestampSec) && s.timestampSec > 0)
+        .sort((a, b) => a.blockNumber - b.blockNumber)
+    : undefined;
+  const effectivePohActive = Boolean(pohEnabled || (verifiedHumanAddresses && verifiedHumanAddresses.size > 0));
+  const boundedPohMultiplier =
+    Number.isFinite(pohXpMultiplier) && pohXpMultiplier >= 1.0 && pohXpMultiplier <= 2.0
+      ? Number(pohXpMultiplier.toFixed(2))
+      : 1.25;
   const byUserEpochs = new Map<
     string,
     {
@@ -444,8 +567,12 @@ export function scoreSeasonXpFromEpochSummaries({
     }
   }
 
+  let verifiedMiners = 0;
+  let verifiedUserTransactions = 0;
+  let totalUserTransactions = 0;
+
   const scored: Array<Omit<SeasonXpMinerSummary, "rank" | "estSharePct">> = [];
-  for (const userRecord of byUserEpochs.values()) {
+  for (const [userKey, userRecord] of byUserEpochs.entries()) {
     const orderedEpochs = userRecord.entries.sort((a, b) => {
       if (a.epochNum !== b.epochNum) return a.epochNum - b.epochNum;
       return a.epochKey.localeCompare(b.epochKey);
@@ -454,12 +581,15 @@ export function scoreSeasonXpFromEpochSummaries({
     let rawXp = 0;
     let wins = 0;
     let rareHits = 0;
+    let userTxCount = 0;
     const activeDayBuckets = new Set<number>();
 
     for (const { epochKey, weiFixture, winningTileTotalWei, resolvedBlockNumber, contribution: epochAgg } of orderedEpochs) {
+      userTxCount += Math.max(1, epochAgg.txCount ?? 1);
       const anchorBlock = epochAgg.minBlockNumber ?? resolvedBlockNumber;
-      if (anchorBlock !== null) {
-        activeDayBuckets.add(Math.floor(anchorBlock / SEASON_XP_BLOCKS_PER_DAY));
+      const dayBucket = computeEpochActiveDayBucket(anchorBlock, blockTimestamps, sortedTimestampSamples);
+      if (dayBucket !== null) {
+        activeDayBuckets.add(dayBucket);
       }
 
       let epochXp =
@@ -478,7 +608,10 @@ export function scoreSeasonXpFromEpochSummaries({
         wins += 1;
         epochXp += 30;
 
-        const poolStr = epochRow.rewardPool && epochRow.rewardPool !== "0" ? epochRow.rewardPool : epochRow.totalPool;
+        const poolStr =
+          epochRow.rewardPool !== undefined && epochRow.rewardPool !== ""
+            ? epochRow.rewardPool
+            : epochRow.totalPool;
         const rewardPoolWei = parseEpochPoolWei(poolStr, weiFixture);
         if (
           rewardPoolWei > 0n &&
@@ -497,10 +630,18 @@ export function scoreSeasonXpFromEpochSummaries({
       rawXp += epochXp;
     }
 
+    totalUserTransactions += userTxCount;
+    const isVerifiedHuman = Boolean(verifiedHumanAddresses?.has(userKey));
+    if (isVerifiedHuman) {
+      verifiedMiners += 1;
+      verifiedUserTransactions += userTxCount;
+    }
+
     const roundsPlayed = orderedEpochs.length;
     const streakDays = computeMaxConsecutiveActiveDays(activeDayBuckets);
     const streakMultiplier = getStreakMultiplier(streakDays);
-    const xp = Math.round(rawXp * streakMultiplier);
+    const appliedPohMultiplier = isVerifiedHuman ? boundedPohMultiplier : 1.0;
+    const xp = Math.round(rawXp * streakMultiplier * appliedPohMultiplier);
     scored.push({
       address: userRecord.address,
       xp,
@@ -509,6 +650,7 @@ export function scoreSeasonXpFromEpochSummaries({
       rareHits,
       streakDays,
       streakMultiplier,
+      ...(isVerifiedHuman ? { verifiedHuman: true, pohMultiplier: appliedPohMultiplier } : {}),
     });
   }
 
@@ -536,6 +678,7 @@ export function scoreSeasonXpFromEpochSummaries({
   const userHit = normalizedTarget
     ? ranked.find((row) => row.address.toLowerCase() === normalizedTarget)
     : undefined;
+  const targetIsVerified = Boolean(normalizedTarget && verifiedHumanAddresses?.has(normalizedTarget));
 
   const userSummary: SeasonXpUserSummary | null = normalizedTarget
     ? userHit
@@ -550,8 +693,22 @@ export function scoreSeasonXpFromEpochSummaries({
           streakDays: 0,
           streakMultiplier: 1.0,
           estSharePct: 0,
+          ...(targetIsVerified ? { verifiedHuman: true, pohMultiplier: boundedPohMultiplier } : {}),
         }
     : null;
+
+  const pohMetrics: SeasonXpPohMetrics = {
+    enabled: effectivePohActive,
+    xpMultiplier: effectivePohActive ? boundedPohMultiplier : 1.0,
+    verifiedMiners,
+    totalMiners: ranked.length,
+    verifiedUserTransactions,
+    totalUserTransactions,
+    verifiedTxSharePct:
+      totalUserTransactions > 0
+        ? Number(((verifiedUserTransactions / totalUserTransactions) * 100).toFixed(2))
+        : 0,
+  };
 
   return {
     leaderboard: ranked.slice(0, 25),
@@ -559,6 +716,7 @@ export function scoreSeasonXpFromEpochSummaries({
     totalXp,
     activeMiners: ranked.length,
     userSummary,
+    pohMetrics,
   };
 }
 
@@ -567,17 +725,28 @@ export function computeSeasonXpBoard({
   bets,
   targetAddress,
   miningHourEpochSet,
+  verifiedHumanAddresses,
+  pohEnabled = false,
+  pohXpMultiplier = 1.25,
+  blockTimestamps,
+  timestampSamples,
 }: {
   epochs: Record<string, EpochStorageRow>;
   bets: readonly BetStorageRow[];
   targetAddress?: string | null;
   miningHourEpochSet?: ReadonlySet<string>;
+  verifiedHumanAddresses?: ReadonlySet<string>;
+  pohEnabled?: boolean;
+  pohXpMultiplier?: number;
+  blockTimestamps?: ReadonlyMap<number, number>;
+  timestampSamples?: readonly BlockTimestampSample[];
 }): {
   leaderboard: SeasonXpMinerSummary[];
   allMiners: SeasonXpMinerSummary[];
   totalXp: number;
   activeMiners: number;
   userSummary: SeasonXpUserSummary | null;
+  pohMetrics: SeasonXpPohMetrics;
 } {
   const betsByEpoch = new Map<string, BetStorageRow[]>();
   for (const bet of bets) {
@@ -599,5 +768,10 @@ export function computeSeasonXpBoard({
     epochSummaries,
     targetAddress,
     miningHourEpochSet,
+    verifiedHumanAddresses,
+    pohEnabled,
+    pohXpMultiplier,
+    blockTimestamps,
+    timestampSamples,
   });
 }

@@ -8,7 +8,7 @@ import { buildV11JackpotTuple } from "../lib/v11Adapters";
 interface UseGameCoreReadsOptions {
   liveContractReadsEnabled: boolean;
   isPageVisible: boolean;
-  epochInterval: number;
+  epochInterval: number | false;
 }
 
 export function useGameCoreReads({
@@ -49,7 +49,7 @@ export function useGameCoreReads({
     contracts: coreContracts,
     query: {
       enabled: liveContractReadsEnabled,
-      refetchInterval: isPageVisible ? 15000 : 30000,
+      refetchInterval: isPageVisible ? 15000 : (epochInterval === false ? false : 30000),
     },
   });
 

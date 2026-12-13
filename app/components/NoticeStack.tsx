@@ -245,25 +245,30 @@ export const NoticeStack = React.memo(function NoticeStack({
     });
   }, [isPaused, notices]);
 
+  const [dismissedIds, setDismissedIds] = useState<ReadonlySet<number>>(() => new Set());
+
   const visibleNotices = useMemo(() => {
-    if (heldNotices.length === 0) return notices;
+    if (heldNotices.length === 0) {
+      if (dismissedIds.size === 0) return notices;
+      return notices.filter((item) => !dismissedIds.has(item.id));
+    }
     const incomingIds = new Set(notices.map((item) => item.id));
     const incomingSignatures = new Set(notices.map((item) => `${item.tone}:${item.message}`));
     const byId = new Map<number, NoticeItem>();
     for (const item of heldNotices) {
       const supersededByDuplicate =
         !incomingIds.has(item.id) && incomingSignatures.has(`${item.tone}:${item.message}`);
-      if (!supersededByDuplicate && !timersRef.current.get(item.id)?.dismissed) {
+      if (!supersededByDuplicate && !dismissedIds.has(item.id)) {
         byId.set(item.id, item);
       }
     }
     for (const item of notices) {
-      if (!timersRef.current.get(item.id)?.dismissed) {
+      if (!dismissedIds.has(item.id)) {
         byId.set(item.id, item);
       }
     }
     return [...byId.values()].slice(-MAX_RETAINED_NOTICES);
-  }, [heldNotices, notices]);
+  }, [dismissedIds, heldNotices, notices]);
 
   useEffect(() => {
     if (visibleNotices.length === 0) {
@@ -344,6 +349,16 @@ export const NoticeStack = React.memo(function NoticeStack({
       entry.dismissed = true;
       timersRef.current.delete(id);
     }
+    setDismissedIds((prev) => {
+      if (prev.has(id)) return prev;
+      const next = new Set(prev);
+      next.add(id);
+      if (next.size > 64) {
+        const oldest = next.values().next().value;
+        if (oldest !== undefined) next.delete(oldest);
+      }
+      return next;
+    });
     setHeldNotices((prev) =>
       prev.some((item) => item.id === id) ? prev.filter((item) => item.id !== id) : prev,
     );

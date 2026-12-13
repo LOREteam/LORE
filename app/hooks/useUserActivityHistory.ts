@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { getAddress } from "viem";
 import { fetchWithTimeout } from "../lib/fetchWithTimeout";
 import { readJsonResponse } from "../lib/readJsonResponse";
@@ -81,10 +81,13 @@ export function createUserActivityRequestGuard() {
   };
 }
 
-async function fetchActivity(address: string, cursor: string | null) {
+async function fetchActivity(address: string, cursor: string | null, signal?: AbortSignal) {
   const params = new URLSearchParams({ user: address });
   if (cursor) params.set("cursor", cursor);
-  const response = await fetchWithTimeout(`/api/activity?${params.toString()}`, { cache: "no-store" });
+  const response = await fetchWithTimeout(`/api/activity?${params.toString()}`, {
+    cache: "no-store",
+    signal,
+  });
   const payload = await readJsonResponse<ActivityPayload>(response);
   if (!response.ok || !payload || typeof payload.error === "string") {
     throw new Error(`Activity request failed (HTTP ${response.status})`);
@@ -111,14 +114,16 @@ export function useUserActivityHistory(walletAddress?: string | null) {
   const runningRef = useRef(false);
   const mountedRef = useRef(false);
   const nextCursorRef = useRef<string | null>(null);
+  const abortControllerRef = useRef<AbortController | null>(null);
   const requestGuardRef = useRef(createUserActivityRequestGuard());
-  const activeRequest = requestGuardRef.current.ensure(address);
-  const activeRequestAddress = activeRequest.address;
-  const activeRequestGeneration = activeRequest.generation;
 
   useEffect(() => {
     mountedRef.current = true;
-    return () => { mountedRef.current = false; };
+    return () => {
+      mountedRef.current = false;
+      abortControllerRef.current?.abort();
+      abortControllerRef.current = null;
+    };
   }, []);
 
   const load = useCallback(async (
@@ -129,22 +134,28 @@ export function useUserActivityHistory(walletAddress?: string | null) {
     if (!address || !requestGuardRef.current.isCurrent(request) ||
       runningRef.current || (mode === "more" && !cursor)) return;
     runningRef.current = true;
+    abortControllerRef.current?.abort();
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
     if (mountedRef.current) {
       setLoading(true);
       setError(null);
     }
     try {
-      const payload = await fetchActivity(address, mode === "more" ? cursor : null);
-      if (!mountedRef.current || !requestGuardRef.current.isCurrent(request)) return;
+      const payload = await fetchActivity(address, mode === "more" ? cursor : null, controller.signal);
+      if (controller.signal.aborted || !mountedRef.current || !requestGuardRef.current.isCurrent(request)) return;
       setItems((previous) => mode === "more" && previous !== null ? [...previous, ...payload.rows] : payload.rows);
       setHasMore(payload.hasMore);
       nextCursorRef.current = payload.nextCursor;
       setIndexedThroughBlock(payload.indexedThroughBlock);
     } catch {
-      if (mountedRef.current && requestGuardRef.current.isCurrent(request)) {
+      if (!controller.signal.aborted && mountedRef.current && requestGuardRef.current.isCurrent(request)) {
         setError(ACTIVITY_LOAD_ERROR);
       }
     } finally {
+      if (abortControllerRef.current === controller) {
+        abortControllerRef.current = null;
+      }
       if (requestGuardRef.current.isCurrent(request)) {
         if (mountedRef.current) setLoading(false);
         runningRef.current = false;
@@ -153,7 +164,9 @@ export function useUserActivityHistory(walletAddress?: string | null) {
   }, [address]);
 
   useEffect(() => {
-    const request = { address: activeRequestAddress, generation: activeRequestGeneration };
+    const request = requestGuardRef.current.activate(address);
+    abortControllerRef.current?.abort();
+    abortControllerRef.current = null;
     runningRef.current = false;
     setItems(null);
     setError(null);
@@ -161,16 +174,26 @@ export function useUserActivityHistory(walletAddress?: string | null) {
     nextCursorRef.current = null;
     setIndexedThroughBlock("0");
     if (address) void load("refresh", request);
-  }, [activeRequestAddress, activeRequestGeneration, address, load]);
+    return () => {
+      abortControllerRef.current?.abort();
+      abortControllerRef.current = null;
+    };
+  }, [address, load]);
 
-  return {
-    address,
-    items,
-    loading,
-    error,
-    hasMore,
-    indexedThroughBlock,
-    refresh: () => load("refresh"),
-    loadMore: () => load("more"),
-  };
+  const refresh = useCallback(() => load("refresh"), [load]);
+  const loadMore = useCallback(() => load("more"), [load]);
+
+  return useMemo(
+    () => ({
+      address,
+      items,
+      loading,
+      error,
+      hasMore,
+      indexedThroughBlock,
+      refresh,
+      loadMore,
+    }),
+    [address, error, hasMore, indexedThroughBlock, items, loadMore, loading, refresh],
+  );
 }

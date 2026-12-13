@@ -353,7 +353,7 @@ export function useMiningReinvest({
             if (r.status !== "success") throw new Error(`Dormant wakeup reverted (tx: ${receiptHash})`);
             return "confirmed" as const;
           };
-          const [epTuple, liveEp] = await Promise.all([
+          const [epTuple, liveEp, soloPaused] = await Promise.all([
             publicClient.readContract({
               address: CONTRACT_ADDRESS,
               abi: GAME_ABI,
@@ -365,11 +365,17 @@ export function useMiningReinvest({
               abi: GAME_ABI,
               functionName: "currentEpoch",
             }) as Promise<bigint>,
+            publicClient.readContract({
+              address: CONTRACT_ADDRESS,
+              abi: GAME_ABI,
+              functionName: "isSoloStandingPaused",
+            }).catch(() => false) as Promise<boolean>,
           ]);
           const parsedCurrent = parseEpochWakeupState(epTuple);
           if (liveEp > actualCurrentEpoch) {
             targetEpoch = liveEp;
-          } else if (parsedCurrent.totalPool === 0n) {
+          } else if (parsedCurrent.totalPool === 0n || Boolean(soloPaused)) {
+            // T-33: when isSoloStandingPaused() is true, reinvest into currentEpoch to unlock resolution.
             targetEpoch = actualCurrentEpoch;
           } else {
             const nextCandidate = actualCurrentEpoch + 1n;
@@ -394,36 +400,41 @@ export function useMiningReinvest({
           args: [targetEpoch, tileMask, amountWei, claimEpochs],
         });
 
-        await publicClient.simulateContract({
-          address: CONTRACT_ADDRESS,
-          abi: GAME_ABI,
-          functionName: "reinvestBetsBitmapForEpoch",
-          args: [targetEpoch, tileMask, amountWei, claimEpochs],
-          account: actorAddr,
-        });
+        const [_, lineaEst] = await Promise.all([
+          publicClient.simulateContract({
+            address: CONTRACT_ADDRESS,
+            abi: GAME_ABI,
+            functionName: "reinvestBetsBitmapForEpoch",
+            args: [targetEpoch, tileMask, amountWei, claimEpochs],
+            account: actorAddr,
+          }),
+          estimateLineaGasAndFees({
+            publicClient,
+            account: actorAddr,
+            to: CONTRACT_ADDRESS,
+            abi: GAME_ABI as Abi,
+            functionName: "reinvestBetsBitmapForEpoch",
+            args: [targetEpoch, tileMask, amountWei, claimEpochs],
+          }),
+        ]);
+        void _;
 
         let gas = MIN_GAS_REINVEST;
         let overrides: GasOverrides | undefined;
-        const lineaEst = await estimateLineaGasAndFees({
-          publicClient,
-          account: actorAddr,
-          to: CONTRACT_ADDRESS,
-          abi: GAME_ABI as Abi,
-          functionName: "reinvestBetsBitmapForEpoch",
-          args: [targetEpoch, tileMask, amountWei, claimEpochs],
-        });
         if (lineaEst && lineaEst.gasLimit > 0n) {
           gas = getBufferedMiningGasLimit(lineaEst.gasLimit, MIN_GAS_REINVEST, 25_000n);
           if (lineaEst.baseFeePerGas !== undefined && lineaEst.priorityFeePerGas !== undefined) {
+            const bufferedBaseFee = (lineaEst.baseFeePerGas * 130n + 99n) / 100n;
+            // T-32: reinvest is a bet (not a user exit), so do NOT bypass normal priority cap.
             overrides = getLineaFeeOverrides(
               {
-                maxFeePerGas: lineaEst.baseFeePerGas * 2n + lineaEst.priorityFeePerGas,
+                maxFeePerGas: bufferedBaseFee + lineaEst.priorityFeePerGas,
                 maxPriorityFeePerGas: lineaEst.priorityFeePerGas,
               },
               APP_CHAIN_ID,
               105n,
               100n,
-              { preserveQuotedPriority: true },
+              { trustQuotedPriority: true },
             );
           }
         } else {

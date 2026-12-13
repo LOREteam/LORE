@@ -13,6 +13,7 @@ export type KeeperEligibilityObservation = {
   epochEndBlock?: bigint;
   headBlock?: bigint;
   totalPool: bigint;
+  totalStandingEscrow?: bigint;
   isResolved: boolean;
 };
 
@@ -61,8 +62,8 @@ const MAX_KEEPER_FINALITY_BLOCKS = 1_000_000n;
 const KEEPER_SIGNED_TX_FEE_CAPS: Readonly<
   Record<number, { maxFeePerGas: bigint; maxCostWei: bigint }>
 > = {
-  59144: { maxFeePerGas: parseGwei("1"), maxCostWei: parseEther("0.001") },
-  59141: { maxFeePerGas: parseGwei("2"), maxCostWei: parseEther("0.002") },
+  59144: { maxFeePerGas: parseGwei("2"), maxCostWei: parseEther("0.001") },
+  59141: { maxFeePerGas: parseGwei("4"), maxCostWei: parseEther("0.002") },
 };
 
 export function assertKeeperReceiptFinality(
@@ -262,6 +263,7 @@ export function fingerprintKeeperEligibility(value: KeeperEligibilityObservation
     value.endTime.toString(),
     ...(value.epochEndBlock !== undefined ? [value.epochEndBlock.toString()] : []),
     value.totalPool.toString(),
+    ...(value.totalStandingEscrow !== undefined ? [value.totalStandingEscrow.toString()] : []),
     value.isResolved ? "1" : "0",
   ].join(":");
 }

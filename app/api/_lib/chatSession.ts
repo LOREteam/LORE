@@ -9,6 +9,7 @@ const SIGNING_CONTEXT = "lore-chat-session-v2\0";
 const SESSION_COOKIE_MAX_LENGTH = 1024;
 const SESSION_COOKIE_PART_RE = /^[A-Za-z0-9_-]+$/;
 const SESSION_MAX_FUTURE_SKEW_MS = 60_000;
+const MIN_SESSION_SECRET_LENGTH = 32;
 export const CHAT_AUTH_SESSION_ABSOLUTE_TTL_MS = 7 * 24 * 60 * 60 * 1_000;
 let missingSecretWarningShown = false;
 let developmentSessionSecret: string | null = null;
@@ -17,7 +18,14 @@ function getSessionSecret() {
   const configured =
     process.env.CHAT_AUTH_SECRET?.trim() ||
     process.env.NEXTAUTH_SECRET?.trim();
-  if (configured) return configured;
+  if (configured) {
+    if (process.env.NODE_ENV === "production" && configured.length < MIN_SESSION_SECRET_LENGTH) {
+      throw new Error(
+        `CHAT_AUTH_SECRET or NEXTAUTH_SECRET must be at least ${MIN_SESSION_SECRET_LENGTH} characters in production.`,
+      );
+    }
+    return configured;
+  }
 
   if (process.env.NODE_ENV === "production") {
     throw new Error("CHAT_AUTH_SECRET or NEXTAUTH_SECRET must be configured in production.");
@@ -38,7 +46,28 @@ type SessionPayload = {
   address: string;
   expiresAt: number;
   absoluteExpiresAt?: number;
+  jti?: string;
 };
+
+const MAX_REVOKED_CHAT_TOKENS = 4_096;
+const revokedChatTokens = new Map<string, number>();
+
+function pruneRevokedChatTokens(now: number) {
+  for (const [tokenId, expiresAt] of revokedChatTokens) {
+    if (expiresAt <= now) {
+      revokedChatTokens.delete(tokenId);
+    }
+  }
+  while (revokedChatTokens.size > MAX_REVOKED_CHAT_TOKENS) {
+    const oldestKey = revokedChatTokens.keys().next().value;
+    if (oldestKey === undefined) break;
+    revokedChatTokens.delete(oldestKey);
+  }
+}
+
+export function resetRevokedChatSessionsForTest() {
+  revokedChatTokens.clear();
+}
 
 function toBase64Url(value: string) {
   return Buffer.from(value, "utf8").toString("base64url");
@@ -112,12 +141,21 @@ function parse(raw: string): SessionPayload | null {
     if (absoluteExpiresAt === null) return null;
     const address = normalizeChatAuthAddress(parsed.address);
     if (!address) return null;
+    const jti = typeof parsed.jti === "string" && parsed.jti.length > 0 ? parsed.jti : undefined;
+    if (jti) {
+      const revokedUntil = revokedChatTokens.get(jti);
+      if (revokedUntil !== undefined) {
+        if (revokedUntil > now) return null;
+        revokedChatTokens.delete(jti);
+      }
+    }
     return {
       aud: SESSION_AUDIENCE,
       type: SESSION_TYPE,
       address,
       expiresAt,
       ...(absoluteExpiresAt !== undefined ? { absoluteExpiresAt } : {}),
+      ...(jti ? { jti } : {}),
     };
   } catch {
     return null;
@@ -143,6 +181,7 @@ export function issueChatSession(
     address: normalizedAddress,
     expiresAt,
     absoluteExpiresAt,
+    jti: randomBytes(12).toString("base64url"),
   });
   response.cookies.set(COOKIE_NAME, token, {
     httpOnly: true,
@@ -162,6 +201,16 @@ export function clearChatSession(response: NextResponse) {
     path: "/api/chat",
     expires: new Date(0),
   });
+}
+
+export function revokeChatSession(request: NextRequest, now = Date.now()): boolean {
+  const payload = readChatSession(request);
+  if (!payload?.jti) return false;
+  pruneRevokedChatTokens(now);
+  const revokeUntil = payload.absoluteExpiresAt ?? payload.expiresAt;
+  if (revokeUntil <= now) return false;
+  revokedChatTokens.set(payload.jti, revokeUntil);
+  return true;
 }
 
 export function readChatSession(request: NextRequest): SessionPayload | null {

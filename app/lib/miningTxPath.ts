@@ -129,6 +129,7 @@ export const SUPPORTED_MINING_TRANSACTION_TYPES = new Set(["legacy", "eip2930", 
 const ACTIVE_PENDING_BY_KEY = new Map<string, PendingMiningTxState>();
 const ACTIVE_KEY_BY_ACTOR = new Map<string, string>();
 const ACTOR_LOCK_RELEASES = new Map<string, () => void>();
+const IN_MEMORY_MUTATION_LOCKS = new Set<string>();
 
 function isSafeCurrentTime(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
@@ -514,6 +515,7 @@ export async function withPendingMiningApprovalLock<T>(
     { chainId: input.chainId, actor: input.actor },
     {
       ifAvailable: true,
+      allowSameTabFallback: true,
       errorFactory: (reason) => pendingMiningEoaLockError(reason, "token approval"),
     },
     operation,
@@ -751,7 +753,10 @@ async function acquirePendingActorLock(chainId: number, actor: `0x${string}`) {
   }
   const lease = await acquireEoaNonceLockLease(
     { chainId, actor },
-    { errorFactory: (reason) => pendingMiningEoaLockError(reason, "mining transaction") },
+    {
+      allowSameTabFallback: true,
+      errorFactory: (reason) => pendingMiningEoaLockError(reason, "mining transaction"),
+    },
   );
   ACTOR_LOCK_RELEASES.set(actorKey, lease.release);
   return actorKey;
@@ -762,18 +767,32 @@ function releasePendingActorLock(actorKey: string) {
   ACTOR_LOCK_RELEASES.delete(actorKey);
 }
 
+export function releasePendingMiningActorLock(chainId: number, actor: string) {
+  try {
+    releasePendingActorLock(pendingTxActorKey(chainId, actor));
+  } catch {
+    // Ignore invalid actor identity on defensive release.
+  }
+}
+
 async function withPendingMiningActorMutationLock<T>(
   chainId: number,
   actor: `0x${string}`,
   operation: () => Promise<T>,
 ): Promise<T> {
+  const actorKey = pendingTxActorKey(chainId, actor);
   const locks = typeof navigator !== "undefined" ? navigator.locks : undefined;
   if (!locks) {
-    throw new PendingMiningTxSafetyError(
-      "Web Locks are required for cross-tab-safe mining state changes in this browser.",
-    );
+    if (IN_MEMORY_MUTATION_LOCKS.has(actorKey)) {
+      throw new PendingMiningTxSafetyError("Another tab is reconciling mining state for this actor.");
+    }
+    IN_MEMORY_MUTATION_LOCKS.add(actorKey);
+    try {
+      return await operation();
+    } finally {
+      IN_MEMORY_MUTATION_LOCKS.delete(actorKey);
+    }
   }
-  const actorKey = pendingTxActorKey(chainId, actor);
   return locks.request(
     `lineaore:pending-mining-mutation:${actorKey}`,
     { ifAvailable: true, mode: "exclusive" },
@@ -1287,6 +1306,79 @@ async function isResolvedEmptyEpoch(
   }
 }
 
+// T-39: Single-use short-lived memo bridging immediate post-receipt `recoverPendingMiningTx`
+// -> `recoverAndClearPendingMiningTx` calls on the exact same two-RPC client pair & finalized state,
+// avoiding ~14 duplicate RPC calls right after a verified confirmation.
+const CONFIRMED_RECOVERY_HANDOFF_TTL_MS = 5_000;
+const recentConfirmedRecoveries = new WeakMap<
+  PendingMiningTxClient,
+  WeakMap<PendingMiningTxClient, Map<string, number>>
+>();
+
+function buildConfirmedRecoveryHandoffKey(
+  state: PendingMiningTxState,
+  finalityBlocks: bigint | null,
+): string {
+  return JSON.stringify([
+    state.chainId,
+    state.contract,
+    state.actor,
+    state.hash ?? null,
+    state.nonce ?? null,
+    state.calldata ?? null,
+    state.expectedEpoch ?? null,
+    state.tileIds ?? null,
+    state.amountRawPerTile ?? null,
+    state.baselineBets ?? null,
+    state.ts,
+    finalityBlocks === null ? "null" : finalityBlocks.toString(),
+  ]);
+}
+
+function recordConfirmedRecoveryHandoff(
+  clients: PendingMiningTxClients,
+  state: PendingMiningTxState,
+  finalityBlocks: bigint | null,
+  nowMs: number,
+): void {
+  const [c0, c1] = clients;
+  let inner = recentConfirmedRecoveries.get(c0);
+  if (!inner) {
+    inner = new WeakMap();
+    recentConfirmedRecoveries.set(c0, inner);
+  }
+  let entries = inner.get(c1);
+  if (!entries) {
+    entries = new Map();
+    inner.set(c1, entries);
+  }
+  if (entries.size >= 32) {
+    for (const [k, exp] of entries) {
+      if (exp <= nowMs) entries.delete(k);
+    }
+    if (entries.size >= 32) {
+      const oldestKey = entries.keys().next().value;
+      if (oldestKey !== undefined) entries.delete(oldestKey);
+    }
+  }
+  entries.set(buildConfirmedRecoveryHandoffKey(state, finalityBlocks), nowMs + CONFIRMED_RECOVERY_HANDOFF_TTL_MS);
+}
+
+function consumeConfirmedRecoveryHandoff(
+  clients: PendingMiningTxClients,
+  state: PendingMiningTxState,
+  finalityBlocks: bigint | null,
+  nowMs: number,
+): boolean {
+  const entries = recentConfirmedRecoveries.get(clients[0])?.get(clients[1]);
+  if (!entries) return false;
+  const key = buildConfirmedRecoveryHandoffKey(state, finalityBlocks);
+  const expiresAt = entries.get(key);
+  if (expiresAt === undefined) return false;
+  entries.delete(key);
+  return expiresAt > nowMs;
+}
+
 export async function recoverPendingMiningTx(
   clients: PendingMiningTxClients,
   state: PendingMiningTxState,
@@ -1354,7 +1446,10 @@ export async function recoverPendingMiningTx(
       const index = tile - 1;
       return BigInt(bets[0][index]) >= BigInt(state.baselineBets[index]) + BigInt(state.amountRawPerTile);
     });
-    if (deltaMatches) return "confirmed";
+    if (deltaMatches) {
+      recordConfirmedRecoveryHandoff(clients, state, finalityBlocks, Date.now());
+      return "confirmed";
+    }
 
     // Handle V11 empty-epoch rollover: submitting `expectedEpoch = N` right as empty epoch N
     // expires closes N empty (`totalPool == 0, winningTile == 0, resolved == true`) and lands
@@ -1376,6 +1471,7 @@ export async function recoverPendingMiningTx(
         observationsAgree(nextBets[0], nextBets[1]) &&
         state.tileIds.every((tile) => BigInt(nextBets[0][tile - 1]) >= BigInt(state.amountRawPerTile))
       ) {
+        recordConfirmedRecoveryHandoff(clients, state, finalityBlocks, Date.now());
         return "confirmed";
       }
     }
@@ -1408,7 +1504,9 @@ export async function recoverAndClearPendingMiningTx(
         if (!current || !pendingStateEquals(current, normalized)) {
           return "manual-reconciliation-required";
         }
-        const recovery = await recoverPendingMiningTx(clients, current, now, finalityBlocks);
+        const recovery = consumeConfirmedRecoveryHandoff(clients, current, finalityBlocks, Date.now())
+          ? "confirmed"
+          : await recoverPendingMiningTx(clients, current, now, finalityBlocks);
         if (recovery !== "clear" && recovery !== "confirmed") return recovery;
         if (!clearVerifiedPendingMiningTxState(current)) {
           return "manual-reconciliation-required";

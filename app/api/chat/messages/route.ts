@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
 import {
   getChatMessages,
@@ -72,6 +73,24 @@ function sortChatMessagesAsc<T extends { timestamp: number; id?: string }>(rows:
   });
 }
 
+function externalizeMessageAvatar<T extends { id?: string; sender: string; senderAvatar: string | null }>(
+  message: T,
+): T {
+  const avatar = message.senderAvatar;
+  if (!avatar || !avatar.startsWith("data:image/")) return message;
+  const wallet = message.sender.toLowerCase();
+  if (!/^0x[0-9a-f]{40}$/.test(wallet)) return message;
+  const version = createHash("sha256").update(avatar).digest("hex").slice(0, 16);
+  const msgQuery =
+    typeof message.id === "string" && /^[a-zA-Z0-9_-]{1,64}$/.test(message.id)
+      ? `&msg=${encodeURIComponent(message.id)}`
+      : "";
+  return {
+    ...message,
+    senderAvatar: `/api/chat/avatar?wallet=${wallet}&v=${version}${msgQuery}`,
+  };
+}
+
 export async function POST(request: NextRequest) {
   const rateLimited = await enforceSharedRateLimit(request, {
     bucket: "api-chat-messages",
@@ -140,11 +159,15 @@ export async function POST(request: NextRequest) {
       verifiedProfile?.customAvatar ?? verifiedProfile?.avatar ?? null,
       MAX_AVATAR_LENGTH,
     );
+    const persistedSenderAvatar = externalizeMessageAvatar({
+      sender,
+      senderAvatar,
+    }).senderAvatar;
 
     const message = insertChatMessage({
       sender,
       senderName,
-      senderAvatar,
+      senderAvatar: persistedSenderAvatar,
       text,
       timestamp: Date.now(),
     });
@@ -152,7 +175,10 @@ export async function POST(request: NextRequest) {
     invalidateCachedChatMessages(cacheKey);
 
     finishRouteMetric(metric, 200);
-    return applyNoStoreHeaders(NextResponse.json({ ok: true, message } satisfies ChatMessageWritePayload), { varyCookie: true });
+    return applyNoStoreHeaders(
+      NextResponse.json({ ok: true, message: externalizeMessageAvatar(message) } satisfies ChatMessageWritePayload),
+      { varyCookie: true },
+    );
   } catch (error) {
     logRouteError(ROUTE_METRIC_KEY, error, { method: "POST" });
     invalidateCachedChatMessages(cacheKey);
@@ -193,7 +219,7 @@ export async function GET(request: NextRequest) {
             cacheKey,
             ttlMs: CHAT_MESSAGES_CACHE_MS,
             build: async () => {
-              const messages = sortChatMessagesAsc(getChatMessages());
+              const messages = sortChatMessagesAsc(getChatMessages()).map(externalizeMessageAvatar);
               return { messages };
             },
             toPayload: (result) => result,

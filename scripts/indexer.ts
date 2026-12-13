@@ -7,7 +7,8 @@
  * Or with --watch flag for continuous mode (polls every 15s).
  */
 import "dotenv/config";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import { hostname } from "node:os";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -37,9 +38,13 @@ import {
   parseOptionalPositiveIntegerEnv,
   parseOptionalPositiveIntegerInRangeEnv,
 } from "../config/envParsing";
-import { getIndexerFinalityTargetBlock } from "../app/lib/indexerFinality";
+import {
+  getIndexerFinalityTargetBlock,
+  parseIndexerFinalityBlockTag,
+} from "../app/lib/indexerFinality";
 import { parseIndexerWatchFailureLimit, recordIndexerWatchFailure } from "../app/lib/indexerWatchPolicy";
 import {
+  closeDatabaseGracefully,
   db,
   installDbProcessShutdownHandlers,
   registerDbShutdownHook,
@@ -47,6 +52,7 @@ import {
 import {
   acquireIndexerLease,
   commitIndexerChunk,
+  getMetaBigInt,
   heartbeatIndexerLease,
   patchJsonPath,
   putJsonPath,
@@ -128,6 +134,9 @@ const RPC_CALL_TIMEOUT_MS = parseOptionalPositiveIntegerEnv(process.env.INDEXER_
 const MIN_ADAPTIVE_LOG_RANGE_BLOCKS = parseOptionalNonNegativeBigIntEnv(process.env.INDEXER_MIN_ADAPTIVE_LOG_RANGE_BLOCKS, 1n);
 const INDEXER_FINALITY_BLOCKS = parseRequiredRuntimeFinalityBlocks(
   process.env.INDEXER_FINALITY_BLOCKS,
+);
+const INDEXER_FINALITY_BLOCK_TAG = parseIndexerFinalityBlockTag(
+  process.env.INDEXER_FINALITY_BLOCK_TAG,
 );
 const WATCH_FAILURE_LIMIT = parseIndexerWatchFailureLimit(process.env.INDEXER_WATCH_FAILURE_LIMIT);
 const RECONCILE_INTERVAL_MS = parseOptionalPositiveIntegerEnv(
@@ -245,7 +254,7 @@ const indexerRpc = createIndexerRpc({
 
 const {
   readWithExactIndexerRpcAgreement,
-  readAgreedHeadBlockNumber,
+  readAgreedFinalityTargetBlock,
   readCanonicalBlockTimestampMs,
   readCanonicalBlockHash,
   fetchCanonicalChunk,
@@ -321,18 +330,59 @@ const {
   runIndexedMaintenance,
 } = indexerMaintenance;
 
+const IDLE_CANONICAL_VERIFY_INTERVAL_MS = 60_000;
+const IDLE_STATUS_HEARTBEAT_INTERVAL_MS = 60_000;
+let lastVerifiedIdleCheckpoint: IndexerBlockCheckpoint | null = null;
+let lastVerifiedIdleAtMs = 0;
+let lastIdleRunStatusSignature = "";
+let lastIdleRunStatusWrittenAtMs = 0;
+
+function writeIdleRunStatusIfNeeded(status: IndexerRunStatus) {
+  const now = Date.now();
+  const signature = `${status.lastProcessedBlock}:${status.targetBlock ?? "null"}:${status.totalLogs}`;
+  if (
+    signature === lastIdleRunStatusSignature &&
+    now - lastIdleRunStatusWrittenAtMs < IDLE_STATUS_HEARTBEAT_INTERVAL_MS
+  ) {
+    return;
+  }
+  setIndexerStatus("indexerRunStatus", status);
+  lastIdleRunStatusSignature = signature;
+  lastIdleRunStatusWrittenAtMs = now;
+}
+
 // Main loop
-async function runOnce(budget: IndexerRpcWorkBudget) {
+async function runOnce(budget: IndexerRpcWorkBudget): Promise<{ totalLogs: number; headBlock: bigint }> {
   assertActiveIndexerLease();
   let lastBlock = await getLastBlock();
-  const headBlock = await readAgreedHeadBlockNumber(budget);
-  const currentBlock = getIndexerFinalityTargetBlock(headBlock, INDEXER_FINALITY_BLOCKS);
+  const { headBlock, targetBlock: currentBlock } = await readAgreedFinalityTargetBlock({
+    blockTag: INDEXER_FINALITY_BLOCK_TAG,
+    finalityBlocks: INDEXER_FINALITY_BLOCKS,
+    budget,
+  });
 
   let previousCheckpoint: IndexerBlockCheckpoint | null = null;
   if (currentBlock !== null) {
-    const recovered = await recoverCanonicalIndexerState(lastBlock, budget);
-    lastBlock = recovered.lastBlock;
-    previousCheckpoint = recovered.checkpoint;
+    const nowMs = Date.now();
+    const canReuseIdleVerification =
+      currentBlock <= lastBlock &&
+      lastVerifiedIdleCheckpoint !== null &&
+      BigInt(lastVerifiedIdleCheckpoint.blockNumber) === lastBlock &&
+      nowMs - lastVerifiedIdleAtMs < IDLE_CANONICAL_VERIFY_INTERVAL_MS;
+    if (canReuseIdleVerification) {
+      previousCheckpoint = lastVerifiedIdleCheckpoint;
+    } else {
+      const recovered = await recoverCanonicalIndexerState(lastBlock, budget);
+      lastBlock = recovered.lastBlock;
+      previousCheckpoint = recovered.checkpoint;
+      if (recovered.checkpoint !== null && BigInt(recovered.checkpoint.blockNumber) === lastBlock) {
+        lastVerifiedIdleCheckpoint = recovered.checkpoint;
+        lastVerifiedIdleAtMs = Date.now();
+      } else {
+        lastVerifiedIdleCheckpoint = null;
+        lastVerifiedIdleAtMs = 0;
+      }
+    }
   }
 
   const fromBlock = lastBlock + 1n;
@@ -352,9 +402,9 @@ async function runOnce(budget: IndexerRpcWorkBudget) {
       totalChunks: 0,
       lastProcessedBlock: lastBlock.toString(),
     };
-    setIndexerStatus("indexerRunStatus", status);
+    writeIdleRunStatusIfNeeded(status);
     await updateCurrentEpochMeta(headBlock, budget);
-    return 0;
+    return { totalLogs: 0, headBlock };
   }
 
   const catchupChunkBlocks = getIndexerCatchupChunkBlocks();
@@ -386,8 +436,8 @@ async function runOnce(budget: IndexerRpcWorkBudget) {
       totalChunks: 0,
       lastProcessedBlock: lastBlock.toString(),
     };
-    setIndexerStatus("indexerRunStatus", status);
-    return 0;
+    writeIdleRunStatusIfNeeded(status);
+    return { totalLogs: 0, headBlock };
   }
 
   if (runPlan.capped) {
@@ -513,6 +563,13 @@ async function runOnce(budget: IndexerRpcWorkBudget) {
       // vault events, standing orders, reinvests, season claims, governance).
       writeParsedIndexerLogs(parsed);
       appendMiningHourEpochsInTransaction(miningHourEpochsMatched);
+      const currentRepairCursor = getMetaBigInt("repairCursorBlock");
+      if (
+        (currentRepairCursor === null && start <= INDEXER_START_BLOCK) ||
+        (currentRepairCursor !== null && currentRepairCursor >= start && currentRepairCursor <= end)
+      ) {
+        storagePut("gamedata/_meta/repairCursorBlock", (end + 1n).toString());
+      }
       if (end === currentBlock) {
         setMetaJson(INDEXER_CATCHUP_CHUNK_BLOCKS_META_KEY, null);
       }
@@ -525,21 +582,24 @@ async function runOnce(budget: IndexerRpcWorkBudget) {
       blockNumber: end.toString(),
       blockHash: canonicalChunk.blockHash,
     };
+    lastVerifiedIdleCheckpoint = previousCheckpoint;
+    lastVerifiedIdleAtMs = Date.now();
     console.log(`[indexer] Chunk ${chunkIndex}/${chunkCount} committed to local SQLite`);
-    await updateCurrentEpochMeta(end, budget);
-    setIndexerStatus("indexerRunStatus", {
-      startedAt,
-      lastHeartbeatAt: Date.now(),
-      fromBlock: fromBlock.toString(),
-      toBlock: runTargetBlock.toString(),
-      headBlock: headBlock.toString(),
-      finalityBlocks: INDEXER_FINALITY_BLOCKS.toString(),
-      targetBlock: currentBlock.toString(),
-      totalLogs,
-      currentChunk: chunkIndex,
-      totalChunks: chunkCount,
-      lastProcessedBlock: end.toString(),
-    } satisfies IndexerRunStatus);
+    if (chunkIndex < chunkCount) {
+      setIndexerStatus("indexerRunStatus", {
+        startedAt,
+        lastHeartbeatAt: Date.now(),
+        fromBlock: fromBlock.toString(),
+        toBlock: runTargetBlock.toString(),
+        headBlock: headBlock.toString(),
+        finalityBlocks: INDEXER_FINALITY_BLOCKS.toString(),
+        targetBlock: currentBlock.toString(),
+        totalLogs,
+        currentChunk: chunkIndex,
+        totalChunks: chunkCount,
+        lastProcessedBlock: end.toString(),
+      } satisfies IndexerRunStatus);
+    }
   }
 
   console.log(`[indexer] Finished runOnce with ${totalLogs} logs`);
@@ -559,7 +619,9 @@ async function runOnce(budget: IndexerRpcWorkBudget) {
     lastProcessedBlock: runTargetBlock.toString(),
   };
   setIndexerStatus("indexerRunStatus", status);
-  return totalLogs;
+  lastIdleRunStatusSignature = `${status.lastProcessedBlock}:${status.targetBlock ?? "null"}:${status.totalLogs}`;
+  lastIdleRunStatusWrittenAtMs = Date.now();
+  return { totalLogs, headBlock };
 }
 
 async function runIndexerPass() {
@@ -570,8 +632,14 @@ async function runIndexerPass() {
     maxSplitNodes: INDEXER_RUN_MAX_SPLIT_NODES,
     maxElapsedMs: INDEXER_RUN_MAX_ELAPSED_MS,
   });
-  await runOnce(budget);
-  const head = await readAgreedHeadBlockNumber(budget);
+  const passResult = await runOnce(budget);
+  const head = passResult.headBlock ?? (
+    await readAgreedFinalityTargetBlock({
+      blockTag: INDEXER_FINALITY_BLOCK_TAG,
+      finalityBlocks: INDEXER_FINALITY_BLOCKS,
+      budget,
+    })
+  ).headBlock;
   const target = getIndexerFinalityTargetBlock(head, INDEXER_FINALITY_BLOCKS);
   if (target === null) {
     await updateCurrentEpochMeta(head, budget);
@@ -580,17 +648,32 @@ async function runIndexerPass() {
   }
 }
 
-async function main() {
-  const isWatch = process.argv.includes("--watch");
-  const leaseOwnerToken = randomUUID();
+function buildPidScopedIndexerLeaseOwnerToken() {
+  const hostTag = createHash("sha256")
+    .update(hostname())
+    .digest("hex")
+    .slice(0, 12);
+  return `pid-${process.pid}-${hostTag}-${randomUUID()}`;
+}
+
+export async function runIndexerService(options?: {
+  watch?: boolean;
+  signal?: AbortSignal;
+}) {
+  const isWatch = options?.watch ?? process.argv.includes("--watch");
+  const signal = options?.signal;
+  const leaseOwnerToken = buildPidScopedIndexerLeaseOwnerToken();
   if (!acquireIndexerLease(leaseOwnerToken, INDEXER_LEASE_TTL_MS)) {
     throw new Error("indexer lease is already held for this storage scope");
   }
 
   activeIndexerLeaseOwnerToken = leaseOwnerToken;
   let leaseLost = false;
+  let shuttingDown = false;
   let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
   let watchTimer: ReturnType<typeof setInterval> | null = null;
+  let resolveWatchDone: (() => void) | null = null;
+  let rejectWatchDone: ((err: unknown) => void) | null = null;
 
   const markLeaseLost = () => {
     if (leaseLost) return;
@@ -599,6 +682,10 @@ async function main() {
     if (watchTimer !== null) clearInterval(watchTimer);
     console.error("[indexer] SQLite indexer lease lost; stopping without further indexed writes.");
     process.exitCode = 1;
+    if (signal) {
+      rejectWatchDone?.(new IndexerLeaseError("indexer lease is unavailable or lost"));
+      return;
+    }
     if (isWatch) {
       setImmediate(() => process.exit(1));
     }
@@ -653,8 +740,32 @@ async function main() {
 
   installDbProcessShutdownHandlers();
   const unregisterShutdownHook = registerDbShutdownHook(() => {
+    shuttingDown = true;
     stopAndReleaseLease(false);
   });
+
+  const handleGracefulStop = () => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    unregisterShutdownHook();
+    stopAndReleaseLease(false);
+    if (signal) {
+      resolveWatchDone?.();
+      return;
+    }
+    closeDatabaseGracefully();
+    process.exit(0);
+  };
+
+  const onIpcMessage = (msg: unknown) => {
+    if (msg && typeof msg === "object" && (msg as { type?: unknown }).type === "shutdown") {
+      handleGracefulStop();
+    }
+  };
+  if (!signal && typeof process.send === "function") {
+    process.on("message", onIpcMessage);
+  }
+  signal?.addEventListener("abort", handleGracefulStop, { once: true });
 
   try {
     assertActiveIndexerLease();
@@ -667,7 +778,7 @@ async function main() {
 
     await runIndexerPass();
 
-    if (!isWatch) {
+    if (!isWatch || signal?.aborted || shuttingDown) {
       unregisterShutdownHook();
       stopAndReleaseLease(true);
       return;
@@ -677,8 +788,15 @@ async function main() {
     let running = false;
     let consecutiveFailures = 0;
     let watchPasses = 0;
+    const watchDonePromise = signal
+      ? new Promise<void>((resolveDone, rejectDone) => {
+          resolveWatchDone = resolveDone;
+          rejectWatchDone = rejectDone;
+        })
+      : null;
+
     watchTimer = setInterval(async () => {
-      if (running || leaseLost) return;
+      if (running || leaseLost || shuttingDown || signal?.aborted) return;
       running = true;
       try {
         assertActiveIndexerLease();
@@ -693,8 +811,8 @@ async function main() {
           }
         }
       } catch (err) {
-        if (leaseLost) {
-          process.exitCode = 1;
+        if (leaseLost || shuttingDown || signal?.aborted) {
+          process.exitCode = shuttingDown || signal?.aborted ? 0 : 1;
           return;
         }
         if (isIndexerOperatorBlockedError(err)) {
@@ -703,6 +821,10 @@ async function main() {
             describeIndexerError(err),
           );
           stopAndReleaseLease(false);
+          if (signal) {
+            rejectWatchDone?.(err);
+            return;
+          }
           process.exit(INDEXER_OPERATOR_BLOCKED_EXIT_CODE);
         }
         if (isIndexerRpcWorkBudgetError(err)) {
@@ -711,6 +833,10 @@ async function main() {
             describeIndexerError(err),
           );
           stopAndReleaseLease(false);
+          if (signal) {
+            rejectWatchDone?.(err);
+            return;
+          }
           process.exit(1);
         }
         const failure = recordIndexerWatchFailure(consecutiveFailures, WATCH_FAILURE_LIMIT);
@@ -722,16 +848,34 @@ async function main() {
         if (failure.shouldRestart) {
           console.error("[indexer] Persistent watch failure threshold reached; exiting for supervisor restart.");
           stopAndReleaseLease(false);
+          if (signal) {
+            rejectWatchDone?.(err);
+            return;
+          }
           process.exit(1);
         }
       } finally {
         running = false;
       }
     }, POLL_INTERVAL_MS);
+
+    if (watchDonePromise) {
+      await watchDonePromise;
+    }
   } catch (error) {
+    unregisterShutdownHook();
     stopAndReleaseLease(false);
     throw error;
+  } finally {
+    signal?.removeEventListener("abort", handleGracefulStop);
+    if (!signal && typeof process.send === "function") {
+      process.off("message", onIpcMessage);
+    }
   }
+}
+
+async function main() {
+  return runIndexerService();
 }
 
 export {

@@ -251,6 +251,218 @@ function verifyGeneratedUtilityYulSafe(generatedSources) {
   return true;
 }
 
+const YUL_STORE_RE =
+  /\b(?:mstore|mstore8|mcopy|calldatacopy|codecopy|extcodecopy|returndatacopy|sstore|tstore)\b/;
+const YUL_KEYWORDS = new Set([
+  "let",
+  "if",
+  "for",
+  "switch",
+  "case",
+  "default",
+  "function",
+  "leave",
+  "break",
+  "continue",
+  "true",
+  "false",
+]);
+
+function findMatchingDelimiter(text, openIndex, openChar, closeChar) {
+  let depth = 0;
+  for (let i = openIndex; i < text.length; i += 1) {
+    if (text[i] === openChar) depth += 1;
+    else if (text[i] === closeChar) {
+      depth -= 1;
+      if (depth === 0) return i;
+    }
+  }
+  return -1;
+}
+
+function tokenizeYul(source) {
+  const clean = stripSolidityCommentsAndStrings(source);
+  const tokens = [];
+  const tokenRe = /:=|->|[{}(),]|0x[0-9a-fA-F]+|\d+|[A-Za-z_$][A-Za-z0-9_$.]*/g;
+  for (const match of clean.matchAll(tokenRe)) {
+    const value = match[0];
+    if (value === ":=" || value === "->" || value.length === 1 && "{}(),".includes(value)) {
+      tokens.push({ type: "punct", value });
+    } else if (/^(?:0x[0-9a-fA-F]+|\d+)$/.test(value)) {
+      tokens.push({ type: "num", value });
+    } else {
+      tokens.push({ type: "ident", value });
+    }
+  }
+  return tokens;
+}
+
+function findMatchingToken(tokens, openIndex, openValue, closeValue) {
+  let depth = 0;
+  for (let i = openIndex; i < tokens.length; i += 1) {
+    if (tokens[i].value === openValue) depth += 1;
+    else if (tokens[i].value === closeValue) {
+      depth -= 1;
+      if (depth === 0) return i;
+    }
+  }
+  return -1;
+}
+
+function verifyYulBlockNoStaleOverlap(yulBlock) {
+  if (typeof yulBlock !== "string") return false;
+  const openBrace = yulBlock.indexOf("{");
+  if (openBrace === -1 || findMatchingDelimiter(yulBlock, openBrace, "{", "}") !== yulBlock.trimEnd().length - 1) {
+    return false;
+  }
+  if (!YUL_STORE_RE.test(yulBlock)) {
+    return true;
+  }
+  const tokens = tokenizeYul(yulBlock);
+  for (let i = 0; i < tokens.length; i += 1) {
+    if (tokens[i].type === "ident" && tokens[i].value === "function") {
+      return false;
+    }
+    if (tokens[i].type === "ident" && tokens[i].value === "for") {
+      const initStart = i + 1;
+      if (tokens[initStart]?.value !== "{") return false;
+      const initEnd = findMatchingToken(tokens, initStart, "{", "}");
+      if (initEnd === -1) return false;
+      for (let k = initStart + 1; k < initEnd; k += 1) {
+        if (tokens[k].type === "ident" && tokens[k].value === "let") return false;
+      }
+      let postStart = initEnd + 1;
+      while (postStart < tokens.length && tokens[postStart].value !== "{") postStart += 1;
+      if (postStart >= tokens.length) return false;
+      const postEnd = findMatchingToken(tokens, postStart, "{", "}");
+      if (postEnd === -1) return false;
+      for (let k = postStart + 1; k < postEnd; k += 1) {
+        if (tokens[k].type === "ident" && tokens[k].value === "let") return false;
+      }
+      const bodyStart = postEnd + 1;
+      if (tokens[bodyStart]?.value !== "{") return false;
+      const bodyEnd = findMatchingToken(tokens, bodyStart, "{", "}");
+      if (bodyEnd === -1) return false;
+      for (let k = bodyStart + 1; k < bodyEnd; k += 1) {
+        if (tokens[k].type === "ident" && tokens[k].value === "let") return false;
+      }
+    }
+  }
+
+  const declaredSeen = new Set();
+  const reassignedVars = new Set();
+  const letDecls = [];
+  for (let i = 0; i < tokens.length; i += 1) {
+    if (tokens[i].type === "ident" && tokens[i].value === "let") {
+      const vars = [];
+      let cursor = i + 1;
+      while (cursor < tokens.length && tokens[cursor].type === "ident") {
+        const name = tokens[cursor].value;
+        vars.push(name);
+        if (declaredSeen.has(name)) {
+          reassignedVars.add(name);
+        }
+        declaredSeen.add(name);
+        cursor += 1;
+        if (tokens[cursor]?.value === ",") {
+          cursor += 1;
+        } else {
+          break;
+        }
+      }
+      if (vars.length === 0) return false;
+      if (tokens[cursor]?.value === ":=") {
+        const rhsStart = cursor + 1;
+        const refs = [];
+        let rhsEnd = rhsStart;
+        if (tokens[rhsStart]?.type === "ident" && tokens[rhsStart + 1]?.value === "(") {
+          rhsEnd = findMatchingToken(tokens, rhsStart + 1, "(", ")");
+          if (rhsEnd === -1) return false;
+          for (let k = rhsStart; k <= rhsEnd; k += 1) {
+            if (
+              tokens[k].type === "ident" &&
+              !YUL_KEYWORDS.has(tokens[k].value) &&
+              tokens[k + 1]?.value !== "("
+            ) {
+              refs.push(tokens[k].value);
+            }
+          }
+        } else if (tokens[rhsStart]?.type === "ident" && !YUL_KEYWORDS.has(tokens[rhsStart].value)) {
+          refs.push(tokens[rhsStart].value);
+        } else if (tokens[rhsStart]?.type !== "num") {
+          return false;
+        }
+        letDecls.push({ vars, refs });
+        i = rhsEnd;
+      } else {
+        for (const name of vars) reassignedVars.add(name);
+        i = cursor - 1;
+      }
+      continue;
+    }
+    if (tokens[i].value === ":=") {
+      let lhs = i - 1;
+      while (lhs >= 0 && tokens[lhs].type === "ident") {
+        reassignedVars.add(tokens[lhs].value);
+        lhs -= 1;
+        if (lhs >= 0 && tokens[lhs].value === ",") {
+          lhs -= 1;
+        } else {
+          break;
+        }
+      }
+    }
+  }
+
+  for (const decl of letDecls) {
+    if (decl.vars.some((name) => !reassignedVars.has(name))) {
+      if (decl.refs.some((ref) => reassignedVars.has(ref))) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+function extractInlineAssemblyBlocks(cleanSource) {
+  const blocks = [];
+  const re = /\bassembly\b/g;
+  let match;
+  while ((match = re.exec(cleanSource)) !== null) {
+    const openBrace = cleanSource.indexOf("{", match.index + match[0].length);
+    if (openBrace === -1) return null;
+    const header = cleanSource.slice(match.index + match[0].length, openBrace).trim();
+    if (header !== "" && !/^(?:""\s*)?(?:\(\s*(?:""\s*(?:,\s*""\s*)*)?\))?$/.test(header)) {
+      return null;
+    }
+    const closeBrace = findMatchingDelimiter(cleanSource, openBrace, "{", "}");
+    if (closeBrace === -1) return null;
+    blocks.push(cleanSource.slice(openBrace, closeBrace + 1));
+    re.lastIndex = closeBrace + 1;
+  }
+  return blocks;
+}
+
+function verifyGeneratedUtilityYulNoStaleOverlap(generatedSources) {
+  if (!verifyGeneratedUtilityYulSafe(generatedSources)) return false;
+  for (const source of generatedSources) {
+    const yul = source.contents;
+    const fnRe = /\bfunction\s+[A-Za-z0-9_$]+\s*\([^)]*\)(?:\s*->\s*[A-Za-z0-9_$,\s]+)?\s*\{/g;
+    let match;
+    while ((match = fnRe.exec(yul)) !== null) {
+      const openBrace = match.index + match[0].length - 1;
+      const closeBrace = findMatchingDelimiter(yul, openBrace, "{", "}");
+      if (closeBrace === -1) return false;
+      const fnBody = yul.slice(openBrace, closeBrace + 1);
+      if (!verifyYulBlockNoStaleOverlap(fnBody)) {
+        return false;
+      }
+      fnRe.lastIndex = closeBrace + 1;
+    }
+  }
+  return true;
+}
+
 const VERIFIED_NON_APPLICABLE_ADVISORIES = {
   "0.8.36": {
     ABIDecodeStaticArrayMemoryAliasing: ({ compilerConfig, sourceUnits }) => {
@@ -279,6 +491,24 @@ const VERIFIED_NON_APPLICABLE_ADVISORIES = {
       }
       const generatedSources = options.generatedSources ?? compileUtilityYulSources(artifacts);
       return verifyGeneratedUtilityYulSafe(generatedSources);
+    },
+    UnusedStoreEliminatorStaleOverlap: (artifacts, options = {}) => {
+      const { compilerConfig, compilationManifest, sourceUnits } = artifacts;
+      const contractClean = sourceUnits.get(CONTRACT_UNIT_PATH)?.clean || "";
+      if (compilerConfig.settings?.viaIR !== false || compilationManifest.settings?.viaIR !== false) {
+        return false;
+      }
+      if (/\bassembly\b/.test(contractClean)) {
+        return false;
+      }
+      for (const unit of sourceUnits.values()) {
+        const blocks = extractInlineAssemblyBlocks(unit.clean);
+        if (blocks === null || !blocks.every((block) => verifyYulBlockNoStaleOverlap(block))) {
+          return false;
+        }
+      }
+      const generatedSources = options.generatedSources ?? compileUtilityYulSources(artifacts);
+      return verifyGeneratedUtilityYulNoStaleOverlap(generatedSources);
     },
     MisorderedNamedParametersInRequireWithCustomErrors: ({ compilerConfig, compilationManifest, sourceUnits }) =>
       compilerConfig.settings?.viaIR === false &&

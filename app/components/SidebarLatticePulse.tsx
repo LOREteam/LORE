@@ -67,7 +67,6 @@ interface SidebarLatticePulseProps {
 }
 
 const PRESENCE_POLL_MS = 35_000;
-const SURGE_PITY_ROUNDS = 120;
 
 function getOrCreateTabSessionId(): string {
   if (typeof window === "undefined") return "ssr";
@@ -446,7 +445,7 @@ export const SidebarLatticePulse = React.memo(function SidebarLatticePulse({
                   text={
                     data.biggestWin
                       ? `Largest single-round win this season: ${data.biggestWin} LINEA (Peak pool: ${maxPoolStr ?? "—"} LINEA, Avg: ${avgPoolStr ?? "—"} LINEA). Click for Leaderboards.`
-                      : `Open Leaderboards (Surge odds: 1/${SURGE_PITY_ROUNDS}).`
+                      : "Open Leaderboards (Surge odds: volume-weighted, EV-capped <=1/60)."
                   }
                 />
               </div>

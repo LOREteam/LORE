@@ -54,7 +54,9 @@ export function runProcessModelBehaviorTests() {
       ["directory-package", { packageContents: "directory" }, /package script "start" is missing/],
       ["oversized-package", { packageContents: `${baselinePackage}\n${"x".repeat(512 * 1024)}\n` }, /package script "start" is missing/],
       ["malformed-package", { packageContents: "{ invalid-json" }, /package script "start" is missing/],
-      ["wrong-runtime-script", { ecosystemContents: baselineEcosystem.replace('script: "npm"', 'script: "node"') }, /lore-site: script must be npm/],
+      ["wrong-runtime-script", { ecosystemContents: baselineEcosystem.replace('script: "node_modules/next/dist/bin/next"', 'script: "npm"') }, /lore-site: script must be "node_modules\/next\/dist\/bin\/next"/],
+      ["missing-memory-cap", { ecosystemContents: baselineEcosystem.replace('max_memory_restart: "1G",', "") }, /lore-site: max_memory_restart is missing/],
+      ["missing-kill-timeout", { ecosystemContents: baselineEcosystem.replace("kill_timeout: 10000,", "kill_timeout: 1000,") }, /lore-site: kill_timeout must be >= 5000/],
       ["extra-lore-app", { ecosystemContents: baselineEcosystem.replace("apps: [", 'apps: [{ name: "lore-extra" },') }, /unexpected lore PM2 apps: lore-extra/],
     ];
 

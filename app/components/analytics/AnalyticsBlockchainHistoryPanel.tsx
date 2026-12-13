@@ -307,7 +307,7 @@ export const AnalyticsBlockchainHistoryPanel = React.memo(function AnalyticsBloc
                     </div>
                   </div>
                   <div
-                    className="grid grid-cols-5 gap-1.5 lg:grid-cols-[repeat(25,minmax(0,1fr))]"
+                    className="grid grid-cols-5 gap-1.5 xl:grid-cols-[repeat(25,minmax(0,1fr))]"
                     role="list"
                     aria-label="Tile win frequency summary"
                   >
@@ -329,10 +329,10 @@ export const AnalyticsBlockchainHistoryPanel = React.memo(function AnalyticsBloc
                           title={titleText}
                           className={`flex flex-col items-center justify-center rounded border px-1 py-1 text-center ${cellClass}`}
                         >
-                          <span className="lore-nums text-xs lg:text-[11px] font-bold leading-none tabular-nums">
+                          <span className="lore-nums text-xs xl:text-[11px] font-bold leading-none tabular-nums">
                             #{tileNumber}
                           </span>
-                          <span className="lore-nums mt-0.5 text-xs lg:text-[10px] leading-none tabular-nums opacity-85">
+                          <span className="lore-nums mt-0.5 text-xs xl:text-[10px] leading-none tabular-nums opacity-85">
                             {hits > 0 ? `${hits}x` : "0"}
                           </span>
                         </div>

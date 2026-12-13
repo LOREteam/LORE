@@ -371,7 +371,13 @@ async function main() {
       "a raw storage-error logging mutant must be killed",
     );
 
-    assert.ok(fakeRpcCalls > 0, "viem transport ranking must be contained by the fake RPC");
+    assert.equal(fakeRpcCalls, 0, "dataBridge import must not emit unsolicited background viem ranking pings (T-23)");
+    await assert.rejects(
+      dataBridge.publicClient.getBlockNumber(),
+      /hermetic fake RPC rejected/,
+      "explicit dataBridge RPC reads must be contained by the fake RPC",
+    );
+    assert.ok(fakeRpcCalls > 0, "explicit dataBridge RPC reads must hit the fake RPC");
     assert.equal(networkCalls, 0, "storage and bridge behavior probe must make no external calls");
     console.log(JSON.stringify({
       status: "pass",

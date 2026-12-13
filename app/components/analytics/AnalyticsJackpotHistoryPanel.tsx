@@ -2,6 +2,7 @@
 
 import React, { useMemo } from "react";
 import type { JackpotHistoryEntry } from "../../hooks/useJackpotHistory";
+import { useDemoMode } from "../../hooks/useDemoMode";
 import { getExplorerTxUrl } from "../../lib/explorerLinks";
 import { loadingQuotes } from "../../lib/loreTexts";
 import { LoreText } from "../LoreText";
@@ -34,6 +35,7 @@ export const AnalyticsJackpotHistoryPanel = React.memo(function AnalyticsJackpot
   jackpotHistoryLoading,
   onRefreshJackpotHistory,
 }: AnalyticsJackpotHistoryPanelProps) {
+  const { demoState } = useDemoMode();
   const rows = useMemo(
     () =>
       jackpotHistory.map((entry, index) => ({
@@ -77,7 +79,17 @@ export const AnalyticsJackpotHistoryPanel = React.memo(function AnalyticsJackpot
         }
       />
 
-      {jackpotHistoryError && jackpotHistory.length === 0 ? (
+      {demoState.enabled && jackpotHistory.length === 0 ? (
+        <div className="flex flex-col items-center gap-2 rounded-xl border border-amber-300/32 bg-[#1c1f26]/94 px-4 py-6 text-center">
+          <UiBadge tone="amber" size="xs" dot>Demo Mode</UiBadge>
+          <span className="text-[13px] font-semibold text-[#f3ece1]">
+            Live on-chain jackpot history is paused in Demo Mode
+          </span>
+          <span className="max-w-md text-xs text-[#cbbda9]">
+            Exit Demo Mode or connect to Linea to inspect verified Surge and Grand jackpot payouts on-chain.
+          </span>
+        </div>
+      ) : jackpotHistoryError && jackpotHistory.length === 0 ? (
         <div role="alert" className="flex flex-col items-center gap-2 rounded-xl border border-amber-400/35 bg-[#1f2229]/95 px-4 py-5 text-center">
           <svg aria-hidden="true" className="h-5 w-5 text-amber-300" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
             <path strokeLinecap="round" strokeLinejoin="round" d="M12 9v3.75m-9.303 3.376c-.866 1.5.217 3.374 1.948 3.374h14.71c1.73 0 2.813-1.874 1.948-3.374L13.949 3.378c-.866-1.5-3.032-1.5-3.898 0L2.697 16.126zM12 15.75h.007v.008H12v-.008z" />

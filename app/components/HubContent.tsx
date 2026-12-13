@@ -120,9 +120,17 @@ const MiningHourBanner = React.memo(function MiningHourBanner({
     if (!config?.enabled) return;
     setNowMs(Date.now());
     const tick = window.setInterval(() => {
+      if (typeof document !== "undefined" && document.hidden) return;
       setNowMs(Date.now());
     }, 1000);
-    return () => window.clearInterval(tick);
+    const handleVisibility = () => {
+      if (!document.hidden) setNowMs(Date.now());
+    };
+    document.addEventListener("visibilitychange", handleVisibility);
+    return () => {
+      window.clearInterval(tick);
+      document.removeEventListener("visibilitychange", handleVisibility);
+    };
   }, [config?.enabled]);
 
   const banner = React.useMemo(
@@ -413,14 +421,22 @@ export const HubContent = React.memo(function HubContent({
       !walletAddress ||
       !walletConnected ||
       !liveStateReady ||
-      selectedTilesForEstimate.length === 0 ||
+      selectedTilesForEstimate.length === 0
+    ) {
+      setFeeEstimate(null);
+      setFeeEstimateUnavailable(false);
+      return;
+    }
+    // T-42: Mark fee estimate unavailable (not perpetually "Calculating...") when estimation is
+    // skipped for 2-step approval, insufficient balance, already-bet round, or invalid amount.
+    if (
       needsFirstApproval ||
       manualBetForm.manualInsufficient ||
       alreadyBetInCurrentRound ||
       Boolean(manualBetForm.betAmountError)
     ) {
       setFeeEstimate(null);
-      setFeeEstimateUnavailable(false);
+      setFeeEstimateUnavailable(true);
       return;
     }
 
@@ -531,7 +547,7 @@ export const HubContent = React.memo(function HubContent({
     <>
       <section
         aria-label="Mining game stage"
-        className="gameplay-stage relative max-[899px]:mb-4 lg:flex lg:min-h-0 lg:flex-1 lg:flex-col"
+        className="gameplay-stage relative max-[899px]:mb-4 max-[899px]:pb-44 sm:max-[899px]:pb-40 lg:flex lg:min-h-0 lg:flex-1 lg:flex-col"
       >
         {readOnlyPresentation && (
           <div

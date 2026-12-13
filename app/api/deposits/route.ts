@@ -17,7 +17,13 @@ import {
 } from "../_lib/runtimeMetrics";
 import { loadRewardMapsForUserEpochs } from "../_lib/rewardSummary";
 import * as storageModule from "../../../server/storage";
-import { getCanonicalLastIndexedBlock, getMetaBigInt, getMetaNumber, getUserBetsMap } from "../../../server/storage";
+import {
+  getCanonicalLastIndexedBlock,
+  getMetaBigInt,
+  getMetaNumber,
+  getUserBetsMap,
+  type UserLifetimeAchievementStats,
+} from "../../../server/storage";
 import {
   CONTRACT_ADDRESS,
   CONTRACT_DEPLOY_BLOCK,
@@ -91,10 +97,13 @@ type EpochInfoRow = {
 
 type RewardInfoRow = {
   reward: string;
+  winReward?: string;
+  nearMissReward?: string;
   winningTile: number;
   rewardPool: string;
   winningTilePool: string;
   userWinningAmount: string;
+  adjacentUserStake?: string;
 };
 
 type DepositsSuccessPayload = {
@@ -107,6 +116,7 @@ type DepositsSuccessPayload = {
   rewards?: Record<string, RewardInfoRow>;
   rewardsStatus?: "available" | "unavailable";
   firstBetWon?: boolean;
+  lifetimeStats?: UserLifetimeAchievementStats;
 };
 
 type DepositsErrorPayload = {
@@ -305,6 +315,7 @@ async function fetchDepositsFromChain(
   const normalizedUser = checksumUser.toLowerCase();
   const betLogs = betSig ? await getLogsByTopicAndUser(checksumUser, fromBlock, toBlock) : [];
   const byKey = new Map<string, DepositRow>();
+  const seenLogKeys = new Set<string>();
   const all = [...betLogs];
   all.sort((a, b) => {
     const aBlock = a.blockNumber ?? 0n;
@@ -339,6 +350,9 @@ async function fetchDepositsFromChain(
           log.logIndex,
         );
         if (identity === null) continue;
+        const logDedupeKey = `${txHash}:${identity.logIndex}`;
+        if (seenLogKeys.has(logDedupeKey)) continue;
+        seenLogKeys.add(logDedupeKey);
         const key = identity.id;
         const perTileStr = formatUnits(args.amountPerTile, 18);
         const amounts = tileIds.map(() => perTileStr);
@@ -573,15 +587,25 @@ async function buildDepositsPayload(
   }
 
   deposits = sortDepositsDesc(deposits).slice(0, 5000);
+  const lifetimeStats =
+    typeof storageModule.getUserLifetimeAchievementStats === "function"
+      ? storageModule.getUserLifetimeAchievementStats(user)
+      : undefined;
+  const lifetimeStatsField =
+    lifetimeStats && (deposits.length > 0 || lifetimeStats.uniqueEpochsCount > 0)
+      ? { lifetimeStats }
+      : {};
   const firstBetWon =
-    deposits.length > 0 && typeof storageModule.getUserEarliestBetWon === "function"
-      ? storageModule.getUserEarliestBetWon(user)
-      : false;
+    lifetimeStats
+      ? lifetimeStats.firstBetWon === true
+      : deposits.length > 0 && typeof storageModule.getUserEarliestBetWon === "function"
+        ? storageModule.getUserEarliestBetWon(user)
+        : false;
   const firstBetWonField = firstBetWon ? { firstBetWon: true } : {};
 
   if (!includeRewards || deposits.length === 0) {
     return {
-      payload: { deposits, ...provenance, ...firstBetWonField },
+      payload: { deposits, ...provenance, ...firstBetWonField, ...lifetimeStatsField },
       recoveryNeeded: shouldAttemptRecovery,
     };
   }
@@ -601,6 +625,7 @@ async function buildDepositsPayload(
         deposits,
         ...provenance,
         ...firstBetWonField,
+        ...lifetimeStatsField,
         epochs: {},
         rewards: {},
         rewardsStatus: "unavailable",
@@ -608,8 +633,14 @@ async function buildDepositsPayload(
       recoveryNeeded: shouldAttemptRecovery,
     };
   }
+  let slotReleased = false;
+  const releaseSlotOnce = () => {
+    if (slotReleased) return;
+    slotReleased = true;
+    releaseRewardSlot();
+  };
   try {
-    const rewardSummaryPromise = loadRewardMapsForUserEpochs(user, epochs);
+    const rewardSummaryPromise = loadRewardMapsForUserEpochs(user, epochs).finally(releaseSlotOnce);
     // Avoid unhandled rejection if the timeout wins while reward enrichment finishes warming cache in the background.
     void rewardSummaryPromise.catch(() => {});
     let timeoutHandle: ReturnType<typeof setTimeout> | null = null;
@@ -627,6 +658,7 @@ async function buildDepositsPayload(
           deposits,
           ...provenance,
           ...firstBetWonField,
+          ...lifetimeStatsField,
           epochs: {},
           rewards: {},
           rewardsStatus: "unavailable",
@@ -639,6 +671,7 @@ async function buildDepositsPayload(
         deposits,
         ...provenance,
         ...firstBetWonField,
+        ...lifetimeStatsField,
         epochs: rewardSummary.epochs,
         rewards: rewardSummary.rewards,
         rewardsStatus: "available",
@@ -646,20 +679,20 @@ async function buildDepositsPayload(
       recoveryNeeded: shouldAttemptRecovery,
     };
   } catch (error) {
+    releaseSlotOnce();
     logRouteError(ROUTE_METRIC_KEY, error, { user, includeRewards, phase: "reward-enrichment" });
     return {
       payload: {
         deposits,
         ...provenance,
         ...firstBetWonField,
+        ...lifetimeStatsField,
         epochs: {},
         rewards: {},
         rewardsStatus: "unavailable",
       },
       recoveryNeeded: shouldAttemptRecovery,
     };
-  } finally {
-    releaseRewardSlot();
   }
 }
 
@@ -724,12 +757,13 @@ export async function GET(request: NextRequest) {
   }
   const now = Date.now();
   const cached = depositsRouteCache.getFresh(cacheKey, now);
-  if (cached) {
+  const cachedWatermark = depositsCacheWatermarks.getFresh(cacheKey, now);
+  if (cached && cachedWatermark === currentWatermark) {
     markRouteCacheHit(ROUTE_METRIC_KEY);
     finishRouteMetric(metric, 200);
     return jsonNoStore(cached);
   }
-  const staleCache = depositsRouteCache.getStale(cacheKey);
+  const staleCache = cached ?? depositsRouteCache.getStale(cacheKey);
   if (staleCache) {
     markRouteStaleServed(ROUTE_METRIC_KEY);
     startDepositsRefresh(cacheKey, user, includeRewards);

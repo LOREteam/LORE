@@ -8,8 +8,11 @@ import {
 } from "../../lib/lineaFees";
 import {
   estimateLineaGasAndFees,
-  recordLineaEstimateGasShadow,
 } from "../../lib/lineaEstimateGasShadow";
+import {
+  resolveActiveBlockhashWindow,
+  type BlockhashWindowProbeClient,
+} from "../../lib/eip2935BlockhashWindow";
 import {
   assertKeeperReceiptFinality,
   assertKeeperSignedTransactionIntegrity,
@@ -58,8 +61,8 @@ import {
 
 const INSUFFICIENT_FUNDS_RETRY_MS = 300_000;
 const RESOLVE_RECEIPT_TIMEOUT_MS = 25_000;
-const BOOTSTRAP_STALE_PENDING_EXPIRY_MS = 30 * 60 * 1000;
-const RESOLVE_GAS_BUFFER_PERCENT = 150n;
+const BOOTSTRAP_STALE_PENDING_EXPIRY_MS = 60_000;
+const RESOLVE_GAS_BUFFER_PERCENT = 120n;
 const ZERO_CONTENT_LENGTH_RE = /^0$/;
 const BOOTSTRAP_PENDING_RESOLVE_META_KEY = "bootstrap:pendingResolve:v1";
 const BOOTSTRAP_KEEPER_DAILY_BUDGET_POLICY = getKeeperDailyBudgetPolicy(
@@ -283,7 +286,11 @@ async function readBootstrapResolveStep(
       blockNumber: headBlock,
     });
     if (Boolean(soloPausedRaw)) return { step: "solo_standing_paused", revealBlock: 0n, headBlock };
-    if (headBlock > fastTarget + 255n) {
+    const blockhashWindow = await resolveActiveBlockhashWindow(
+      client as unknown as BlockhashWindowProbeClient,
+      { chainId: APP_CHAIN.id, targetBlock: fastTarget },
+    );
+    if (headBlock > fastTarget + blockhashWindow) {
       return { step: "commitResolve", revealBlock: fastTarget, headBlock };
     }
     return { step: "resolveEpoch", revealBlock: fastTarget, headBlock };
@@ -298,7 +305,11 @@ async function readBootstrapResolveStep(
     blockNumber: headBlock,
   });
   if (Boolean(soloPausedRaw)) return { step: "solo_standing_paused", revealBlock: 0n, headBlock };
-  if (headBlock > revealBlock + 255n) {
+  const blockhashWindow = await resolveActiveBlockhashWindow(
+    client as unknown as BlockhashWindowProbeClient,
+    { chainId: APP_CHAIN.id, targetBlock: revealBlock },
+  );
+  if (headBlock > revealBlock + blockhashWindow) {
     return { step: "recommitResolve", revealBlock, headBlock };
   }
   return { step: "revealResolve", revealBlock, headBlock };
@@ -804,54 +815,10 @@ export async function POST(request: Request) {
       }
     }
 
-    const nonceObservation = await readAgreedBootstrapNonce(
-      clients,
-      account.address,
-    );
-    let { latestNonce, pendingNonce } = nonceObservation;
-    if (pendingNonce > latestNonce) {
-      // A dedicated bootstrap key should only have route-owned pending work.
-      // Without a durable matching record, never replace or cancel that nonce.
-      return json({
-        ok: true,
-        action: "noop",
-        reason: "bootstrap_pending_nonce_unbound",
-        currentEpoch: currentEpoch.toString(),
-        retryAfter: Math.max(1, Math.ceil(RESOLVE_THROTTLE_MS / 1000)),
-      });
-    }
-
-    const resolveStep = await readAgreedBootstrapResolveStep(
-      clients,
-      currentEpoch,
-    );
-    if (resolveStep.step === "already_resolved") {
-      return json({
-        ok: true,
-        action: "noop",
-        reason: "epoch_already_resolved",
-        currentEpoch: currentEpoch.toString(),
-      });
-    }
-    if (resolveStep.step === "solo_standing_paused") {
-      return json({
-        ok: true,
-        action: "noop",
-        reason: "solo_standing_paused",
-        currentEpoch: currentEpoch.toString(),
-      });
-    }
-    if (resolveStep.step === "wait_reveal") {
-      return json({
-        ok: true,
-        action: "noop",
-        reason: "reveal_block_not_reached",
-        currentEpoch: currentEpoch.toString(),
-        revealBlock: resolveStep.revealBlock.toString(),
-        headBlock: resolveStep.headBlock.toString(),
-        retryAfter: 2,
-      });
-    }
+    // Avoid duplicate unlocked nonce/step agreement RPC reads; acquire the resolve lock first
+    // and perform the authoritative eligibility, nonce, and step checks once under the lock (T-27).
+    let latestNonce = 0;
+    let pendingNonce = 0;
 
     if (!(await acquireResolveLock(currentEpoch))) {
       return json({
@@ -954,23 +921,6 @@ export async function POST(request: Request) {
 
       const publicClient = clients[0];
       const broadcastClient = getBootstrapBroadcastClient();
-      const gasEstimate = await publicClient.estimateContractGas({
-        account: account.address,
-        address: CONTRACT_ADDRESS,
-        abi: BOOTSTRAP_RESOLVE_ABI,
-        functionName: resolveAction,
-        args: [currentEpoch],
-      });
-      await recordLineaEstimateGasShadow({
-        publicClient,
-        account: account.address,
-        to: CONTRACT_ADDRESS,
-        abi: BOOTSTRAP_RESOLVE_ABI,
-        functionName: resolveAction,
-        args: [currentEpoch],
-        baselineGas: gasEstimate,
-        tag: "bootstrap-resolve",
-      });
       const lineaEstimate = await estimateLineaGasAndFees({
         publicClient: publicClient as unknown as PublicClient,
         account: account.address,
@@ -978,7 +928,17 @@ export async function POST(request: Request) {
         abi: BOOTSTRAP_RESOLVE_ABI as unknown as Abi,
         functionName: resolveAction,
         args: [currentEpoch],
-      }).catch(() => null);
+      });
+      const gasEstimate =
+        lineaEstimate && lineaEstimate.gasLimit > 0n
+          ? lineaEstimate.gasLimit
+          : await publicClient.estimateContractGas({
+              account: account.address,
+              address: CONTRACT_ADDRESS,
+              abi: BOOTSTRAP_RESOLVE_ABI,
+              functionName: resolveAction,
+              args: [currentEpoch],
+            });
       const keeperBalance = await publicClient.getBalance({ address: account.address });
       const feeBumpSteps = [{ maxFeeBumpPercent: 115n, priorityBumpPercent: 100n }] as const;
       for (const bumpStep of feeBumpSteps) {
@@ -987,7 +947,7 @@ export async function POST(request: Request) {
           lineaEstimate.baseFeePerGas !== undefined &&
           lineaEstimate.priorityFeePerGas !== undefined
             ? {
-                maxFeePerGas: lineaEstimate.baseFeePerGas * 2n + lineaEstimate.priorityFeePerGas,
+                maxFeePerGas: lineaEstimate.baseFeePerGas + lineaEstimate.priorityFeePerGas,
                 maxPriorityFeePerGas: lineaEstimate.priorityFeePerGas,
               }
             : await publicClient.estimateFeesPerGas();

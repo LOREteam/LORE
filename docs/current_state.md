@@ -1,6 +1,6 @@
 # Current State
 
-Last updated: 2026-12-08.
+Last updated: 2026-12-14.
 
 This file is the current repository truth. Historical detail is retained under
 [`docs/archive/`](archive/). The active queue is
@@ -9,13 +9,13 @@ criteria are archived in [`docs/archive/testnet-hardening-plan.md`](archive/test
 
 ## Release-candidate snapshot
 
-- Branch: `comprehensive_project_audit_optimization` (V11.6 contract/backend/frontend/UX/tooling optimization wave deployed on Linea Sepolia).
-- Deployed Linea Sepolia (`59141`) contract is **LineaOreV11 (V11.6: >250-epoch standing-order settlement & 21,835 B runtime / 2,741 B EIP-170 headroom)** at
-  `0x753fcc552851e2de58151254101d16de26df13ce` (deploy block `34096315`, deploy tx
-  `0x5454b0f66c0163ce4390f16c00f6378dbebb5186a65f97cff54007952d0cf307`, pinned in `config/lineaV11SepoliaDeploymentManifest.json` at `sourceArtifactGitSha` `816cefefbdde89e1c26c7ec7e0557726b8634017`).
+- Branch: `comprehensive_project_audit_optimization` (V11.8 Wave 5 audit optimization release deployed on Linea Sepolia).
+- Deployed Linea Sepolia (`59141`) contract is **LineaOreV11 (V11.8: 24h-timelocked bounded economics `minBet`/`targetSurgeVolume`/`targetGrandVolume` packed in 1 slot, immutable `JACKPOT_EV_FLOOR_MULTIPLIER = 60`, volume-weighted jackpots, 70/30 missed-tile jackpot routing, 1-slot packed clock/activeBets/standingOrders, `getLiveSnapshot()`, EIP-2935 historical blockhash fallback, domain-separated Season XP + `toVault`, `23,271 B` runtime / `1,305 B` EIP-170 headroom)** at
+  `0xc313a3029b16f776c03b773e277f1b4360020716` (deploy block `34214197`, deploy tx
+  `0xa87158bb5358fdac0c891754a2f6cfcf868fd9f30f8f47814ca6d6bcc52a6a32`, pinned in `config/lineaV11SepoliaDeploymentManifest.json` at `sourceArtifactGitSha` `0db54a1a7bf755516abe8fb91e0a38c422f4f469`).
   `contracts/LineaOreV11.compilation.json` and `scripts/check-contract-compilation-provenance.mjs --target=v11`
-  verify reproducible `solc 0.8.36` compilation provenance and `0` applicable compiler advisories.
-  Prior Sepolia V11.5 (`0xb5a2ef4521b47654f2c7939465af0514a7a8916f`, block `34073689`), V11.4 (`0x935d811157e8d789794f64ec5efcccedef4c2ffb`, block `34069356`), and V11.3 (`0x7ac83443b19c1673358ee994ad3e945757c43647`, block `33999512`) are archived in `historicalContractAddresses`.
+  verify reproducible `solc 0.8.36` compilation provenance and `0` applicable compiler advisories (`0/8`, including `UnusedStoreEliminatorStaleOverlap`).
+  Prior Sepolia V11.7 (`0xd56e9e555c29b4366d263c6fbeaa9fd684908c6d`, block `34205026`), V11.6 (`0x753fcc552851e2de58151254101d16de26df13ce`, block `34096315`), V11.5 (`0xb5a2ef4521b47654f2c7939465af0514a7a8916f`, block `34073689`), V11.4 (`0x935d811157e8d789794f64ec5efcccedef4c2ffb`, block `34069356`), and V11.3 (`0x7ac83443b19c1673358ee994ad3e945757c43647`, block `33999512`) are archived in `historicalContractAddresses`.
   Previous Sepolia deployments (`0xf38f9bfafbf03eb6ae9ba35e905d6d947de98fba`,
   `0x985c71613bb73fac5653c253a8ba37cd0ec8ab9a`, `0x9fd7501d426c72fd8eeb6cc4f765547877e05e82`,
   V11.1 `0x04ea2a646699ca02dfc87bf3aece1900687b0ee0`, V11.2 30-block `0x427a8bf3661d9786b16630061675b28f1c454515`,
@@ -31,10 +31,10 @@ criteria are archived in [`docs/archive/testnet-hardening-plan.md`](archive/test
   records the earlier V11.1/V11.2 staging scope while preserving and `.gitignore`-excluding the `31`
   historical campaign files under `artifacts/final-sha-local-gates-12c4909c/` and
   `artifacts/test-campaign-2026-08-20/`.
-- On `2026-11-28`, `proof:deps` and `proof:deps:all` reached `0` high and `0` critical
+- On `2026-12-13`, `proof:deps` and `proof:deps:all` remain at `0` high and `0` critical
   advisories (`js-yaml 4.3.2`, `zod 4.6.7`), and `scripts/check-solidity-compiler-advisories.mjs`
-  formally verifies all `7` `solc 0.8.36` bug-database entries as non-applicable
-  against SHA-256-checked V11 sources and generated `#utility.yul` (`0` applicable bugs).
+  formally verifies all `8` `solc 0.8.36` bug-database entries as non-applicable
+  against SHA-256-checked V11 sources, inline assembly blocks, and generated `#utility.yul` (`0` applicable bugs).
 - On `2026-11-27`, with explicit owner authorization, the obsolete local V10
   database (`data/lore-v10.sqlite`, `319488` bytes) and repo-local recovery
   directories (`.tmp/protected-db-recovery-exact-20260823/`,
@@ -195,8 +195,8 @@ at `C:\Users\bogda\lore-db-backups\lore-v10-20261125-319488.sqlite`
 | Current local business suite | The full isolated suite passed on the current dirty worktree after correcting a synchronous negative assertion and removing three dotenv import-time signing-environment side effects. It used an owned OS-temp SQLite path; it does not repair or validate the pre-run protected DB trio. | Pass locally; mutable worktree evidence only |
 | Pre-doc local gate packet | At `7905dc764`: P1 hardening `42/42` in `139491ms`; TypeScript `typegen` plus `tsc`, standalone V10 and V9 local invariants, global-stats `10000+`, leaderboard `110003`, and the hermetic wrapper passed. | Pass locally only; not final immutable-SHA evidence |
 | Read-only browser smoke | Local read-only Playwright smoke passed; screenshot: `artifacts/smoke-browser/sha7905-current-readonly.png`. It did not sign, create a wallet, approve, bet, claim, or send a transaction. | Local UI evidence only, not launch, hosted, or live-wallet proof |
-| V11 local suite | `test:contract:v11`, `test:p1-hardening:all`, `test:logic`, `typecheck`, `eslint`, `build:sealed`, `proof:deps` / `proof:deps:all` (`0` high, GHSA-ID allowlist empty), `proof:contract-compiler-advisories:v11` (`solc 0.8.36` `0/7` applicable), and `verify-v11-sepolia-deployment-manifest.mjs` + `verify-v11-mainnet-deployment-manifest.mjs`. | Pass locally; detached clean-SHA CI & hosted gates remain open |
-| Sepolia V11.6 deployed target | Deployed Linea Sepolia target in `config/lineaV11SepoliaDeploymentManifest.json` is V11.6 `0x753fcc552851e2de58151254101d16de26df13ce` at block `34096315` (tx `0x5454b0f66c0163ce4390f16c00f6378dbebb5186a65f97cff54007952d0cf307`, `sourceArtifactGitSha: 816cefefbdde89e1c26c7ec7e0557726b8634017`). Historical Sepolia targets (`0xb5a2ef45...`, `0x935d8111...`, `0x7ac83443...`, `0x5447fbc8...`, `0x427a8bf3...`, `0x04ea2a64...`, `0xf38f9bfa...`, `0x985c7161...`, `0x9fd7501d...`) are archived in `historicalContractAddresses`. | Deployed Sepolia V11.6 verified |
+| V11 local suite | `test:contract:v11`, `test:p1-hardening:all`, `test:logic`, `typecheck`, `eslint`, `build:sealed`, `proof:deps` / `proof:deps:all` (`0` high, GHSA-ID allowlist empty), `proof:contract-compiler-advisories:v11` (`solc 0.8.36` `0/8` applicable), and `verify-v11-sepolia-deployment-manifest.mjs` + `verify-v11-mainnet-deployment-manifest.mjs`. | Pass locally; detached clean-SHA CI & hosted gates remain open |
+| Sepolia V11.8 deployed target | Deployed Linea Sepolia target in `config/lineaV11SepoliaDeploymentManifest.json` is V11.8 `0xc313a3029b16f776c03b773e277f1b4360020716` at block `34214197` (tx `0xa87158bb5358fdac0c891754a2f6cfcf868fd9f30f8f47814ca6d6bcc52a6a32`, `sourceArtifactGitSha: 0db54a1a7bf755516abe8fb91e0a38c422f4f469`). Historical Sepolia targets (`0xd56e9e55...`, `0x753fcc55...`, `0xb5a2ef45...`, `0x935d8111...`, `0x7ac83443...`, `0x5447fbc8...`, `0x427a8bf3...`, `0x04ea2a64...`, `0xf38f9bfa...`, `0x985c7161...`, `0x9fd7501d...`) are archived in `historicalContractAddresses`. | Deployed Sepolia V11.8 verified |
 | Production HTTPS | A fresh guest in-app browser navigation on 2026-08-23 failed at TLS with `ERR_CERT_COMMON_NAME_INVALID`; the safety interstitial was not bypassed. | External hosting/domain remediation; Privy/modal QA remains blocked |
 | Privy embedded modal | `@privy-io/react-auth` is upgraded and locked at `3.52.1` (re-opening live HTTPS verification against the historical `3.27.2` upstream `Submit` / `24x24` close-target exception recorded in [`docs/privy-upstream-accessibility-boundary.md`](privy-upstream-accessibility-boundary.md)). The focused app-owned boundary test passes `17` cases without DOM/CSS or `node_modules` overrides. | Upgraded to `3.52.1`; real public-HTTPS keyboard/mobile/connect/recovery QA remains open |
 | Supported Standard security scan | Supported entitlement remains unavailable locally | External entitlement blocker |

@@ -67,8 +67,8 @@ const faqData: FAQItem[] = [
     category: "Jackpots",
     q: "How do the Surge and Grand Jackpots work?",
     a: [
-      "Every non-empty round allocates 1.50% of fresh stake into the Surge Jackpot and 1.50% into the Grand Jackpot. Both pools grow continuously until won.",
-      "Surge (constant 1/120 odds per active round) and Grand (constant 1/4,320 odds per active round) only roll and release on rounds with at least 2 unique players and a winner on the winning tile — idle AFK time, solo rounds, or pity-sniping bots can never drain either pool.",
+      "Every non-empty round allocates 1.50% of fresh stake into the Surge Jackpot and 1.50% into the Grand Jackpot. Both pools grow continuously until won, and missed-tile rounds also overflow 70% into Surge and 30% into Grand.",
+      "Surge (volume-weighted, 30,000 LINEA target — 1/120 at a 250 LINEA round) and Grand (volume-weighted, 1,080,000 LINEA target — 1/4,320 at a 250 LINEA round) are EV-capped (<= 1.667% per round) and only roll and release on rounds with at least 2 unique players and a winner on the winning tile — idle AFK time, solo rounds, multi-wallet dust farms, or pity-sniping bots can never drain either pool.",
     ],
   },
   {
@@ -76,13 +76,13 @@ const faqData: FAQItem[] = [
     q: "When exactly does a jackpot trigger?",
     a: [
       "The contract checks jackpots only when an epoch is resolved with at least 2 unique players in the round and at least one winner on the winning tile.",
-      "Triggers use deterministic V11.5 block-anchored randomness: each round runs for configurable epochBlocks (timelocked 5-600 blocks; 30 blocks on Linea Mainnet, 10 blocks on Linea Sepolia testnet) until epochEndBlock, and the entropy block is epochEndBlock + 1, strictly after the last possible bet. Every eligible round rolls the same independent odds (1/120 Surge, 1/4,320 Grand); if neither hits, both pools keep accumulating.",
+      "Triggers use deterministic V11.7 block-anchored randomness: each round runs for configurable epochBlocks (timelocked 5-14,400 blocks; 30 blocks on Linea Mainnet, 10 blocks on Linea Sepolia testnet) until epochEndBlock, and the entropy block is epochEndBlock + 1, strictly after the last possible bet. Each eligible round rolls volume-weighted EV-capped odds (freshPool / max(targetVolume, 60 * pool)) with no pity cliff; if neither hits, both pools keep accumulating.",
     ],
   },
   {
     category: "Jackpots",
     q: "Can a jackpot trigger on a round where nobody hit the winning tile?",
-    a: "No. Jackpots only trigger when there are at least 2 unique players in the round and at least one winner on the winning tile. If nobody bet on the winning tile, the base reward (94%) goes into the rollover pool, and the jackpot pools remain untouched.",
+    a: "No. Jackpots only trigger when there are at least 2 unique players in the round and at least one winner on the winning tile. In V11.7, if nobody bet on the winning tile, the 94% base reward flows 70% into the Surge Jackpot pool and 30% into the Grand Jackpot pool without deducting fees twice.",
   },
   {
     category: "Jackpots",
@@ -93,17 +93,17 @@ const faqData: FAQItem[] = [
     category: "Jackpots",
     q: "How should I think about randomness risk?",
     a: [
-      "LineaOreV11 (V11.5) uses block-anchored post-expiry randomness: betting closes at a fixed block (epochEndBlock) and the winning tile is derived from blockhash(epochEndBlock + 1), epoch number, totalPool, and contract address. That block is strictly after the last possible bet and unknown while betting is open, so nobody can preview or reroll the outcome with late bets. Once it is mined, the next player's bet targeting epoch + 1 settles the round in a single transaction; if a round stays dormant past 255 blocks it falls back to commitResolve -> revealResolve (with recommitResolve recovery).",
+      "LineaOreV11 (V11.7) uses block-anchored post-expiry randomness: betting closes at a fixed block (epochEndBlock) and the winning tile is derived from blockHash(epochEndBlock + 1), epoch number, totalPool, and contract address. That block is strictly after the last possible bet and unknown while betting is open, so nobody can preview or reroll the outcome with late bets. Once it is mined, the next player's bet targeting epoch + 1 settles the round in a single transaction (using native 255-block blockhash() or EIP-2935 history up to 8,191 blocks); if a round stays dormant past that window it falls back to commitResolve -> revealResolve (with recommitResolve recovery).",
       "Entropy still relies on Linea blockhashes and sequencer ordering rather than an external VRF oracle.",
     ],
   },
   {
     category: "Jackpots",
-    q: "What is the rollover pool?",
+    q: "What happens on a no-winner round (previously rollover)?",
     a: [
-      "When nobody bets on the winning tile in a round, the 94% base reward doesn't disappear - it flows into the rollover pool.",
-      "The rollover pool is added in full to the NEXT round's base reward, making it bigger. It is not charged protocol, Near-Miss, Season XP, or jackpot percentages a second time.",
-      "Fresh bets in that next round still fund the Surge and Grand jackpots normally.",
+      "When nobody bets on the winning tile in a round, the 94% base reward doesn't disappear — in V11.7 it flows 70% into the Surge Jackpot pool and 30% into the Grand Jackpot pool.",
+      "Routing missed rounds into the jackpots eliminates single-wallet rollover sniping and grows both jackpots faster without charging protocol, Near-Miss, Season XP, or jackpot percentages a second time.",
+      "Fresh bets in the next round still fund the Surge and Grand jackpots normally.",
     ],
   },
 
@@ -125,28 +125,28 @@ const faqData: FAQItem[] = [
   {
     category: "Betting & Strategy",
     q: "Can I cancel or change a bet after placing it?",
-    a: "No. Once a bet is on-chain, it's final. Double-check the tile and amount before clicking.",
+    a: "Once a manual bet for the current round is on-chain, it is final and cannot be changed or cancelled. However, prepaid Batch Standing Orders can be cancelled anytime via cancelStandingOrder() for a 100% refund of remaining unplayed future rounds.",
   },
   {
     category: "Betting & Strategy",
     q: "What happens to my bet if no one bets on the winning tile?",
     a: [
-      "The 94% base reward rolls over to the next epoch, making the next round's pool bigger. The jackpot accruals (1.50% Surge + 1.50% Grand) still go to the jackpot pools as normal, and Near-Miss (0.95%) still settles to players on tiles orthogonally adjacent to the winning tile.",
-      "Your losing bet is already part of the pool - it feeds winners, Near-Miss consolation, jackpots, Season XP, and rollover.",
+      "In V11.7, the 94% base reward overflows 70% into the Surge Jackpot pool and 30% into the Grand Jackpot pool without double fees. The standard jackpot accruals (1.50% Surge + 1.50% Grand) still go to the jackpot pools as normal, and Near-Miss (0.95%) still settles to players on tiles orthogonally adjacent to the winning tile.",
+      "Your losing bet is already part of the pool - it feeds winners, Near-Miss consolation, jackpots, and Season XP.",
     ],
   },
   {
     category: "Betting & Strategy",
     q: "Does the Auto-Miner give better odds than manual play?",
-    a: "No. Auto-Miner picks tiles randomly - it doesn't have any edge. Its advantage is convenience: set it up, walk away, and it plays hundreds of rounds for you without clicking. More rounds = more chances to be in a jackpot round.",
+    a: "No. Auto-Miner picks tiles randomly - it doesn't have any edge. Its advantage is convenience: set it up, walk away, and it plays hundreds of rounds for you without clicking (with optional Auto-reinvest rewards into Vault). More rounds = more chances to be in a jackpot round.",
   },
   {
     category: "Betting & Strategy",
     q: "What's the fee breakdown on each round?",
     a: [
-      "94.00% of fresh stake - base reward for winning-tile players, plus 100% of any rollover and any triggered jackpot",
-      "1.50% - accrues to the Surge Jackpot pool (constant 1/120 odds per active multi-player round)",
-      "1.50% - accrues to the Grand Jackpot pool (constant 1/4,320 odds per active multi-player round)",
+      "94.00% of fresh stake - base reward for winning-tile players (or 70% Surge / 30% Grand overflow if nobody hit the winning tile), plus any triggered jackpot",
+      "1.50% - accrues to the Surge Jackpot pool (volume-weighted, 30,000 LINEA target, EV-capped <= 1.667%)",
+      "1.50% - accrues to the Grand Jackpot pool (volume-weighted, 1,080,000 LINEA target, EV-capped <= 1.667%)",
       "0.95% - Near-Miss pool shared among players on tiles orthogonally adjacent to the winning tile",
       "1.00% - Weekly Season XP Merkle pool distributed via weekly leaderboards",
       "1.05% - protocol & keeper: 1.00% treasury fee + 0.05% resolver gas rebate (credited to Vault for the next-epoch auto-resolve bettor or single-transaction resolver caller; split 0.02%/0.03% during emergency commit-reveal fallback, 0% token burn)",
@@ -238,7 +238,7 @@ const faqData: FAQItem[] = [
   {
     category: "Chat & Social",
     q: "How do I set my chat name and avatar?",
-    a: "Open the chat widget, then click the gear icon. You can set a custom name and upload an avatar. Your profile is linked to your wallet and synced to chat profile storage, so it restores even after local cache clear.",
+    a: "Open the chat widget, then click the profile icon. You can set a custom name and upload an avatar. Your profile is linked to your wallet and synced to chat profile storage, so it restores even after local cache clear.",
   },
   {
     category: "Chat & Social",
@@ -313,32 +313,25 @@ export const FAQ = React.memo(function FAQ({ initialCategory, initialOpenIndex }
           subtitle="Practical answers to real questions. For the full mechanics and lore, see the White Paper."
           actions={
             <>
-              <button
-                type="button"
+              <UiButton
                 data-testid="faq-tutorial-trigger"
                 onClick={handleOpenTutorial}
-                className={cn(
-                  "lore-display inline-flex min-h-11 min-w-11 items-center justify-center rounded-xl border border-[#8c6b4d]/42 bg-[#201a24] px-3.5 py-2 text-xs font-bold tracking-[0.03em] text-[#f3ece1] transition-colors hover:border-amber-300/55 hover:bg-[#2a222f]",
-                  uiTokens.focusRing,
-                )}
+                variant="secondary"
+                size="sm"
+                className="lore-display min-h-11 min-w-11 px-3.5 text-xs font-bold tracking-[0.03em]"
               >
                 3-Step Guide
-              </button>
-              <button
-                type="button"
+              </UiButton>
+              <UiButton
                 data-testid="faq-demo-toggle"
                 onClick={() => setDemoEnabled(!demoState.enabled)}
                 aria-pressed={demoState.enabled}
-                className={cn(
-                  "inline-flex min-h-11 min-w-11 items-center justify-center rounded-xl border px-3.5 py-2 text-[13px] font-bold transition-colors",
-                  uiTokens.focusRing,
-                  demoState.enabled
-                    ? "border-amber-300/65 bg-[#362617] text-amber-100 hover:bg-[#43301d]"
-                    : "border-emerald-400/50 bg-[#183329] text-emerald-100 hover:border-emerald-300/75 hover:bg-[#204236]",
-                )}
+                variant={demoState.enabled ? "warning" : "primary"}
+                size="sm"
+                className="min-h-11 min-w-11 px-3.5 font-bold"
               >
                 {demoState.enabled ? "Exit Demo Mode" : "Try Demo Mode"}
-              </button>
+              </UiButton>
               {demoState.enabled && (
                 <Link
                   href="/"
@@ -352,7 +345,7 @@ export const FAQ = React.memo(function FAQ({ initialCategory, initialOpenIndex }
                     }
                   }}
                   className={cn(
-                    "inline-flex min-h-11 min-w-11 items-center justify-center rounded-xl border border-[#8c6b4d]/45 bg-[#261e26] px-3.5 py-2 text-[13px] font-semibold text-amber-100 transition-colors hover:border-amber-300/55 hover:bg-[#312631]",
+                    "inline-flex min-h-11 min-w-11 items-center justify-center rounded-xl border border-[#8c6b4d]/45 bg-[#22252d] px-3.5 py-2 text-[13px] font-semibold text-amber-100 transition-colors hover:border-amber-300/55 hover:bg-[#2b2f38]",
                     uiTokens.focusRing,
                   )}
                 >
@@ -363,11 +356,11 @@ export const FAQ = React.memo(function FAQ({ initialCategory, initialOpenIndex }
           }
         />
 
-        {/* Category tabs */}
+        {/* Category tabs — fits all 6 categories cleanly on one row on desktop */}
         <div
           role="group"
           aria-label="FAQ categories"
-          className="flex flex-wrap gap-2 rounded-xl border border-[#8c6b4d]/38 bg-[#18141d]/94 p-2.5 shadow-[inset_0_1px_0_rgba(255,232,198,0.06),0_8px_20px_rgba(4,2,6,0.4)]"
+          className="flex flex-wrap lg:flex-nowrap items-center gap-1.5 rounded-xl border border-[#8c6b4d]/40 bg-[#181a20]/95 p-2 shadow-[inset_0_1px_0_rgba(255,232,198,0.08),0_8px_20px_rgba(0,0,0,0.45)]"
         >
           {categories.map((cat) => {
             const isActive = activeCategory === cat;
@@ -376,9 +369,9 @@ export const FAQ = React.memo(function FAQ({ initialCategory, initialOpenIndex }
                 key={cat}
                 onClick={() => { setActiveCategory(cat); setOpenIdx(null); }}
                 variant={isActive ? "warning" : "ghost"}
-                size="sm"
+                size="xs"
                 aria-pressed={isActive}
-                className="min-h-11 min-w-11 px-3.5 py-2 text-[13px] font-semibold"
+                className="min-h-11 lg:min-h-9 lg:flex-auto whitespace-nowrap px-2.5 py-1.5 text-xs font-semibold gap-1.5"
               >
                 <svg
                   aria-hidden="true"
@@ -390,7 +383,7 @@ export const FAQ = React.memo(function FAQ({ initialCategory, initialOpenIndex }
                 >
                   <path strokeLinecap="round" strokeLinejoin="round" d={categoryIcons[cat] || categoryIcons["Getting Started"]} />
                 </svg>
-                {cat}
+                <span>{cat}</span>
               </UiButton>
             );
           })}
@@ -410,8 +403,8 @@ export const FAQ = React.memo(function FAQ({ initialCategory, initialOpenIndex }
                 className={cn(
                   "overflow-hidden transition-colors duration-150",
                   isOpen
-                    ? "border-amber-300/45 bg-[#221b24]/96"
-                    : "border-[#8c6b4d]/38 bg-[#18141d]/94 hover:border-[#8c6b4d]/55",
+                    ? "border-amber-300/45 bg-[#21242d]/96"
+                    : "border-[#8c6b4d]/38 bg-[#181a20]/95 hover:border-[#8c6b4d]/58",
                 )}
               >
                 <button

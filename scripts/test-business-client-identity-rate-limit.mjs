@@ -111,13 +111,49 @@ export async function runClientIdentityAndRateLimitTests() {
       }));
       assert.equal(invalidTrustedForward.weak, true, "invalid trusted proxy IPs must fail closed");
 
-      const trustedIpv6 = clientIdentity.getClientIdentity(new Request("https://play.example/api/live-state", {
+      const unconfiguredCfSpoof = clientIdentity.getClientIdentity(new Request("https://play.example/api/live-state", {
         headers: {
           "cf-connecting-ip": "2001:db8::7",
           "x-lore-proxy-secret": "test-proxy-secret-with-at-least-32-characters",
         },
       }));
-      assert.deepEqual(trustedIpv6, { key: "cf:2001:db8::7", weak: false });
+      assert.equal(
+        unconfiguredCfSpoof.weak,
+        true,
+        "cf-connecting-ip must not be auto-trusted when TRUST_PROXY_IP_HEADER is unset",
+      );
+
+      withTemporaryEnv(
+        {
+          TRUST_PROXY_HEADERS: "1",
+          TRUST_PROXY_SECRET: "test-proxy-secret-with-at-least-32-characters",
+          TRUST_PROXY_IP_HEADER: "cf-connecting-ip",
+        },
+        () => {
+          const trustedIpv6 = clientIdentity.getClientIdentity(new Request("https://play.example/api/live-state", {
+            headers: {
+              "cf-connecting-ip": "2001:db8::7",
+              "x-lore-proxy-secret": "test-proxy-secret-with-at-least-32-characters",
+            },
+          }));
+          assert.deepEqual(trustedIpv6, { key: "cf:2001:db8:0:0::/64", weak: false });
+          const sameSlash64 = clientIdentity.getClientIdentity(new Request("https://play.example/api/live-state", {
+            headers: {
+              "cf-connecting-ip": "2001:db8::9999",
+              "x-lore-proxy-secret": "test-proxy-secret-with-at-least-32-characters",
+            },
+          }));
+          assert.equal(sameSlash64.key, trustedIpv6.key, "IPv6 addresses in the same /64 must share one bucket");
+        },
+      );
+
+      const hexMappedPrivateXff = clientIdentity.getClientIdentity(new Request("https://play.example/api/live-state", {
+        headers: {
+          "x-forwarded-for": "203.0.113.5, ::ffff:7f00:1",
+          "x-lore-proxy-secret": "test-proxy-secret-with-at-least-32-characters",
+        },
+      }));
+      assert.deepEqual(hexMappedPrivateXff, { key: "xff:203.0.113.5", weak: false });
 
       const wrongSecret = clientIdentity.getClientIdentity(new Request("https://play.example/api/live-state", {
         headers: {
@@ -206,13 +242,9 @@ export async function runClientIdentityAndRateLimitTests() {
     now: 120_001,
     maxEntries: 2,
   });
-  assert.equal(fullLocalDecision.allowed, false, "an active local state map at capacity must fail closed");
-  assert.equal(fullLocalState.size, 2, "capacity rejection must not grow the local state map");
-  assert.equal(
-    sharedRateLimit.normalizeRetryAfterSeconds(fullLocalDecision.retryAfterSeconds),
-    60,
-    "capacity rejection must bind Retry-After to the current window",
-  );
+  assert.equal(fullLocalDecision.allowed, true, "a full local state map must LRU-evict instead of self-DoSing new keys");
+  assert.equal(fullLocalState.size, 2, "LRU eviction must keep the local state map strictly bounded");
+  assert.deepEqual([...fullLocalState.keys()], ["active-b", "active-c"]);
 
   const expiredLocalState = new Map([
     ["expired-a", { count: 9, windowStartedAt: 60_000, resetAt: 120_000 }],
@@ -237,13 +269,13 @@ export async function runClientIdentityAndRateLimitTests() {
     resetAt: 180_000,
   });
 
-  const weakStateBlockedByLocalCapacity = new Map();
+  const weakStateEvictedAtCapacity = new Map();
   const localStateAtCapacity = new Map([
     ["active-a", activeWindowState],
     ["active-b", activeWindowState],
   ]);
   const localCapacityDecision = sharedRateLimit.consumeWeakIdentityRateLimitState({
-    weakBucketMap: weakStateBlockedByLocalCapacity,
+    weakBucketMap: weakStateEvictedAtCapacity,
     localMap: localStateAtCapacity,
     bucket: "api-weak-local-cap",
     key: "new-client",
@@ -253,13 +285,9 @@ export async function runClientIdentityAndRateLimitTests() {
     maxWeakEntries: 2,
     maxLocalEntries: 2,
   });
-  assert.equal(localCapacityDecision.allowed, false);
-  assert.equal(
-    weakStateBlockedByLocalCapacity.size,
-    0,
-    "a rejected per-client insert must not consume the weak shared-bucket allowance",
-  );
+  assert.equal(localCapacityDecision.allowed, true, "weak-identity local map at capacity must LRU-evict cleanly");
   assert.equal(localStateAtCapacity.size, 2);
+  assert.equal(localStateAtCapacity.has("api-weak-local-cap:new-client"), true);
 
   const weakBucketState = new Map();
   const weakClientState = new Map();
@@ -301,10 +329,10 @@ export async function runClientIdentityAndRateLimitTests() {
     ["active-bucket-a", activeWindowState],
     ["active-bucket-b", activeWindowState],
   ]);
-  const untouchedLocalState = new Map();
+  const evictedWeakLocalState = new Map();
   const weakCapacityDecision = sharedRateLimit.consumeWeakIdentityRateLimitState({
     weakBucketMap: fullWeakBucketState,
-    localMap: untouchedLocalState,
+    localMap: evictedWeakLocalState,
     bucket: "active-bucket-c",
     key: "client-c",
     limit: 1,
@@ -313,9 +341,9 @@ export async function runClientIdentityAndRateLimitTests() {
     maxWeakEntries: 2,
     maxLocalEntries: 20,
   });
-  assert.equal(weakCapacityDecision.allowed, false, "an active weak-bucket map at capacity must fail closed");
+  assert.equal(weakCapacityDecision.allowed, true, "weak-bucket map at capacity must LRU-evict without exceeding cap");
   assert.equal(fullWeakBucketState.size, 2);
-  assert.equal(untouchedLocalState.size, 0, "weak map capacity must be checked before local state insertion");
+  assert.equal(fullWeakBucketState.has("active-bucket-c"), true);
 
   const proxySecret = "behavior-proxy-secret-with-at-least-32-characters";
   await withTemporaryEnvAsync(

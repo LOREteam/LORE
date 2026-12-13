@@ -244,9 +244,14 @@ export async function runGasShadowBehaviorTests() {
   assert.equal(miningGasPolicy.getBufferedMiningGasLimit(100n, 100n, 1n), 126n);
   assert.equal(miningGasPolicy.getBufferedMiningGasLimit(100n, 200n, 1n), 200n);
   const hugeBaseline = 9_007_199_254_740_993n;
+  assert.equal(miningGasPolicy.MAX_EIP7825_TX_GAS, 16_000_000n);
   assert.equal(
     miningGasPolicy.getBufferedMiningGasLimit(hugeBaseline, 0n, 7n),
-    11_258_999_068_426_248n,
+    miningGasPolicy.MAX_EIP7825_TX_GAS,
+  );
+  assert.equal(
+    miningGasPolicy.getBufferedMiningGasLimit(15_900_000n, 100_000n, 500_000n),
+    16_000_000n,
   );
   assert.equal(miningGasPolicy.getDynamicPlaceBatchMinGas(1, false), 152_000n);
   assert.equal(miningGasPolicy.getDynamicPlaceBatchMinGas(25, true), 550_000n);

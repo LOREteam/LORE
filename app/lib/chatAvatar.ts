@@ -21,6 +21,8 @@ export type ChatAvatarId = (typeof CHAT_AVATAR_IDS)[number];
 
 const CHAT_CUSTOM_AVATAR_DATA_URL =
   /^data:image\/(?:png|jpeg|jpg|webp|gif);base64,[a-z0-9+/=]+$/i;
+const CHAT_CUSTOM_AVATAR_ROUTE_URL =
+  /^\/api\/chat\/avatar\?wallet=0x[0-9a-f]{40}&v=[0-9a-f]{16}(?:&msg=[a-zA-Z0-9_-]{1,64})?$/;
 const MAX_CUSTOM_AVATAR_DIMENSION = 512;
 const MAX_CUSTOM_AVATAR_PIXELS = MAX_CUSTOM_AVATAR_DIMENSION * MAX_CUSTOM_AVATAR_DIMENSION;
 
@@ -121,6 +123,10 @@ export function isSupportedChatAvatarDataUrl(value: string | null | undefined): 
     dimensions.width <= MAX_CUSTOM_AVATAR_DIMENSION &&
     dimensions.height <= MAX_CUSTOM_AVATAR_DIMENSION &&
     dimensions.width * dimensions.height <= MAX_CUSTOM_AVATAR_PIXELS;
+}
+
+export function isSupportedChatAvatarUrl(value: string | null | undefined): boolean {
+  return typeof value === "string" && CHAT_CUSTOM_AVATAR_ROUTE_URL.test(value);
 }
 
 export function sanitizePresetChatAvatar(value: unknown): string | null {

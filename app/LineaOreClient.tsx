@@ -10,6 +10,8 @@ import { WalletShell } from "./components/WalletShell";
 import { OfflineBanner } from "./components/OfflineBanner";
 import { NoticeStack } from "./components/NoticeStack";
 import { ForegroundCrystals, PageBackdrop } from "./components/PageBackdrop";
+import { CrystalRainOverlay } from "./components/CrystalRainOverlay";
+import { VictoryCard3DModal } from "./components/VictoryCard3DModal";
 import { FloatingActions } from "./components/FloatingActions";
 import type { ChatQuickBetProps } from "./components/chat/ChatWindow";
 import type { LiveStateApiResponse } from "./hooks/useGameLiveStateSnapshot";
@@ -118,9 +120,11 @@ export default function LineaOreClient({
           Skip to main content
         </a>
         <NoticeStack notices={notices} onDismiss={dismissNotice} />
+        <CrystalRainOverlay reducedMotion={reducedMotion} />
+        <VictoryCard3DModal reducedMotion={reducedMotion} />
         <OfflineBanner />
         <PageBackdrop motionReady={motionReady} reducedMotion={reducedMotion} />
-        {ForegroundCrystals ? <ForegroundCrystals /> : null}
+        {ForegroundCrystals ? <ForegroundCrystals reducedMotion={reducedMotion} /> : null}
 
       <Sidebar {...sidebarProps} mobileOpen={mobileSidebarOpen} onMobileClose={closeMobileSidebar} />
 

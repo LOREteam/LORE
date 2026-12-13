@@ -4,7 +4,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { encodeFunctionData, formatUnits, type Abi, type PublicClient } from "viem";
 import { APP_CHAIN_ID, CONTRACT_ADDRESS, GAME_ABI, LINEA_TOKEN_ADDRESS, TOKEN_ABI, TX_RECEIPT_TIMEOUT_MS } from "../lib/constants";
 import { readTokenApprovalMode, resolvePreferredApprovalAmount } from "../lib/approvalPolicy";
-import { trySendEip5792AtomicBatch } from "../lib/eip5792Batch";
+import {
+  buildApproveAndCallEip5792Calls,
+  resolveConfiguredEip5792PaymasterService,
+  trySendEip5792AtomicBatch,
+} from "../lib/eip5792Batch";
 import { trySignEip2612Permit } from "../lib/eip2612Permit";
 import type { ExternalWalletEip1193Provider } from "../lib/externalWalletProviderContext";
 import { ensureExpiredEpochReadyForBet } from "../lib/mining/dormantEpochWakeup";
@@ -156,13 +160,13 @@ export async function resolveVaultTxGasAndFees({
     if (lineaEst.baseFeePerGas !== undefined && lineaEst.priorityFeePerGas !== undefined) {
       overrides = getLineaFeeOverrides(
         {
-          maxFeePerGas: lineaEst.baseFeePerGas * 2n + lineaEst.priorityFeePerGas,
+          maxFeePerGas: lineaEst.baseFeePerGas + lineaEst.priorityFeePerGas,
           maxPriorityFeePerGas: lineaEst.priorityFeePerGas,
         },
         APP_CHAIN_ID,
         105n,
         100n,
-        { preserveQuotedPriority: true },
+        isUserExitContractFunction(functionName) ? { preserveQuotedPriority: true } : undefined,
       );
     }
   } else {
@@ -229,6 +233,7 @@ interface UseVaultAndStandingOrderOptions {
   isPageVisible: boolean;
   roundEnded?: boolean;
   getExternalWalletProvider?: () => Promise<ExternalWalletEip1193Provider | null>;
+  getEmbeddedWalletProvider?: () => Promise<ExternalWalletEip1193Provider | null>;
   sendTransactionSilent?: SilentSendFn;
   writeContractAsync?: (args: unknown) => Promise<`0x${string}`>;
   ensureAllowance?: (
@@ -237,7 +242,7 @@ interface UseVaultAndStandingOrderOptions {
     approvalAmount?: bigint,
   ) => Promise<void>;
   notify?: MiningNotifyFn;
-  onStateMutated?: () => void;
+  onStateMutated?: (action: VaultActionKind) => void;
 }
 
 function formatLineaShort(wei: bigint): string {
@@ -253,6 +258,7 @@ export function useVaultAndStandingOrder({
   isPageVisible,
   roundEnded = false,
   getExternalWalletProvider,
+  getEmbeddedWalletProvider,
   sendTransactionSilent,
   writeContractAsync,
   ensureAllowance,
@@ -484,12 +490,18 @@ export function useVaultAndStandingOrder({
           });
         }
 
-        // For external wallets when allowance is insufficient:
-        // 1) In exact-approval mode, try EIP-2612 off-chain Permit (`depositWithPermit`) for 1-tx Vault deposit.
-        //    (Contract `depositWithPermit` always permits `amount`, so unlimited mode skips it to grant reusable allowance.)
-        // 2) Otherwise try EIP-5792 atomic batch (`approve + action`).
-        // 3) Otherwise fall back to standard 2-step `ensureAllowance` + action.
-        if (effectiveRequiredApprovalWei > 0n && !sendTransactionSilent) {
+        // When allowance is insufficient:
+        // 1) In exact-approval mode or embedded-wallet silent mode, try EIP-2612 off-chain Permit
+        //    (`depositWithPermit`) first for a 1-tx Vault deposit.
+        // 2) For external wallets, try EIP-5792 atomic batch (`approve + action`) so unlimited-mode
+        //    wallets with batch support can grant reusable allowance in 1 click.
+        // 3) If EIP-5792 did not run (e.g. standard MetaMask/Rabby EOA), fall back to EIP-2612
+        //    `depositWithPermit` for Vault deposits rather than forcing a 2-tx approve + deposit.
+        // 4) Otherwise fall back to standard 2-step `ensureAllowance` + action.
+        const canTryDepositPermit =
+          effectiveFunctionName === "deposit" &&
+          typeof effectiveArgs[0] === "bigint";
+        if (effectiveRequiredApprovalWei > 0n && (!sendTransactionSilent || canTryDepositPermit)) {
           let currentAllowance = 0n;
           try {
             const rawAllowance = await withMiningRpcTimeout(
@@ -507,16 +519,18 @@ export function useVaultAndStandingOrder({
             // Fall through to standard flow if allowance read fails.
           }
           if (currentAllowance < effectiveRequiredApprovalWei) {
-            const externalProvider = getExternalWalletProvider
+            const externalProvider = !sendTransactionSilent && getExternalWalletProvider
               ? await getExternalWalletProvider()
               : undefined;
 
-            if (
-              approvalMode === "exact" &&
-              effectiveFunctionName === "deposit" &&
-              typeof effectiveArgs[0] === "bigint"
-            ) {
-              const depositAmountWei = effectiveArgs[0];
+            const tryDepositPermitOnce = async () => {
+              if (!canTryDepositPermit || effectiveRequiredApprovalWei <= 0n) return;
+              const depositAmountWei = effectiveArgs[0] as bigint;
+              const permitProvider = sendTransactionSilent
+                ? (getEmbeddedWalletProvider ? await getEmbeddedWalletProvider() : null)
+                : externalProvider;
+              // Never fall back to window.ethereum when acting with an embedded wallet.
+              if (sendTransactionSilent && !permitProvider) return;
               const permitResult = await trySignEip2612Permit({
                 publicClient,
                 tokenAddress: LINEA_TOKEN_ADDRESS,
@@ -524,7 +538,7 @@ export function useVaultAndStandingOrder({
                 spender: CONTRACT_ADDRESS,
                 value: depositAmountWei,
                 chainId: APP_CHAIN_ID,
-                provider: externalProvider,
+                provider: permitProvider,
               });
               if (permitResult.supported) {
                 effectiveFunctionName = "depositWithPermit";
@@ -538,9 +552,13 @@ export function useVaultAndStandingOrder({
                 effectiveFallbackMinGas = 135_000n;
                 effectiveRequiredApprovalWei = 0n;
               }
+            };
+
+            if (canTryDepositPermit && (approvalMode === "exact" || sendTransactionSilent)) {
+              await tryDepositPermitOnce();
             }
 
-            if (effectiveRequiredApprovalWei > 0n) {
+            if (!sendTransactionSilent && effectiveRequiredApprovalWei > 0n) {
               const approveData = encodeFunctionData({
                 abi: TOKEN_ABI,
                 functionName: "approve",
@@ -561,11 +579,14 @@ export function useVaultAndStandingOrder({
                 batchResult = await trySendEip5792AtomicBatch({
                   chainId: APP_CHAIN_ID,
                   from: actor,
-                  calls: [
-                    { to: LINEA_TOKEN_ADDRESS, data: approveData },
-                    { to: CONTRACT_ADDRESS, data: actionData },
-                  ],
+                  calls: buildApproveAndCallEip5792Calls({
+                    tokenAddress: LINEA_TOKEN_ADDRESS,
+                    approveData,
+                    targetAddress: CONTRACT_ADDRESS,
+                    actionData,
+                  }),
                   provider: externalProvider,
+                  paymasterService: resolveConfiguredEip5792PaymasterService(),
                 });
               } finally {
                 batchLease?.release();
@@ -604,9 +625,13 @@ export function useVaultAndStandingOrder({
                 }
                 notify?.(successMessage, "success");
                 await refreshVaultState();
-                onStateMutated?.();
+                onStateMutated?.(action);
                 return true;
               }
+            }
+
+            if (canTryDepositPermit && effectiveRequiredApprovalWei > 0n) {
+              await tryDepositPermitOnce();
             }
           }
         }
@@ -695,7 +720,7 @@ export function useVaultAndStandingOrder({
 
         notify?.(successMessage, "success");
         await refreshVaultState();
-        onStateMutated?.();
+        onStateMutated?.(action);
         return true;
       } catch (error) {
         if (isUserRejection(error)) {
@@ -715,6 +740,7 @@ export function useVaultAndStandingOrder({
       actorAddress,
       agreementClients,
       ensureAllowance,
+      getEmbeddedWalletProvider,
       getExternalWalletProvider,
       notify,
       onStateMutated,
@@ -755,20 +781,51 @@ export function useVaultAndStandingOrder({
   );
 
   const claimAndWithdrawAll = useCallback(async () => {
+    const rawUnsettled = totalClaimable?.unsettledStandingEpochs ?? 0;
+    const boundedUnsettled = Math.min(250, Math.max(0, rawUnsettled));
+    const dynamicFallbackGas =
+      boundedUnsettled > 0
+        ? 120_000n + BigInt(boundedUnsettled) * 9_000n
+        : 180_000n;
+    if (rawUnsettled > 250) {
+      notify?.(
+        `You have ${rawUnsettled} unsettled batch rounds; this claim settles the first 250 rounds. Settle remaining rounds afterward.`,
+        "info",
+      );
+    }
     return sendContractTx(
       "claim",
       "claimAndWithdraw",
       [],
-      180_000n,
+      dynamicFallbackGas,
       "Claimed and withdrew Vault rewards to wallet.",
     );
-  }, [sendContractTx]);
+  }, [notify, sendContractTx, totalClaimable]);
 
   const placeStandingOrder = useCallback(
     async (tileIds: number[], amountPerTileWei: bigint, numEpochs: number, expectedEpoch?: bigint) => {
+      // T-37: Guard against UnsettledStandingOrder() revert before prompting wallet.
+      const unsettledStandingEpochs = totalClaimable?.unsettledStandingEpochs ?? 0;
+      if (unsettledStandingEpochs > 250) {
+        notify?.(
+          `Previous Batch order has ${unsettledStandingEpochs} unsettled rounds (>250). Click 'Settle' first before starting a new Batch order.`,
+          "warning",
+        );
+        return false;
+      }
+      // T-33: During Solo Guard pause, expired current epoch cannot roll to current + 1;
+      // route into actualCurrentEpoch so the 2nd player joins and resets the round window.
       const defaultTargetEpoch =
-        roundEnded && actualCurrentEpoch != null ? actualCurrentEpoch + 1n : actualCurrentEpoch;
-      const targetEpoch = expectedEpoch ?? defaultTargetEpoch;
+        roundEnded && actualCurrentEpoch != null && !isSoloStandingPaused
+          ? actualCurrentEpoch + 1n
+          : actualCurrentEpoch;
+      const targetEpoch =
+        isSoloStandingPaused &&
+        roundEnded &&
+        actualCurrentEpoch != null &&
+        expectedEpoch === actualCurrentEpoch + 1n
+          ? actualCurrentEpoch
+          : (expectedEpoch ?? defaultTargetEpoch);
       if (!targetEpoch || targetEpoch <= 0n) {
         notify?.("Current round is still syncing.", "warning");
         return false;
@@ -789,6 +846,8 @@ export function useVaultAndStandingOrder({
         numEpochs,
         amountPerTileWei,
       );
+      // T-37: Scale fallback gas linearly with tile count (25 tiles needs ~800k gas, not flat 340k).
+      const dynamicFallbackGas = 300_000n + count * 20_000n;
 
       return sendContractTx(
         "place-order",
@@ -796,13 +855,13 @@ export function useVaultAndStandingOrder({
         packedStandingWord !== null
           ? [packedStandingWord]
           : [targetEpoch, tileMask, amountPerTileWei, numEpochs],
-        340_000n,
+        dynamicFallbackGas,
         `Batch order activated for ${numEpochs} rounds.`,
         walletPullNeeded,
-        targetEpoch,
+        isSoloStandingPaused ? undefined : targetEpoch,
       );
     },
-    [actualCurrentEpoch, notify, roundEnded, sendContractTx, vaultBalanceWei],
+    [actualCurrentEpoch, isSoloStandingPaused, notify, roundEnded, sendContractTx, totalClaimable, vaultBalanceWei],
   );
 
   const cancelStandingOrder = useCallback(

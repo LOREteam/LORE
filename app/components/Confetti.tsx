@@ -74,14 +74,14 @@ export const Confetti = memo(function Confetti({ active, isMyWin, reducedMotion:
 
         ctx.save();
         ctx.translate(p.x, p.y);
-        ctx.rotate((p.rotation * Math.PI) / 180);
-        ctx.globalAlpha = p.opacity;
         ctx.fillStyle = p.color;
-
-        ctx.shadowColor = p.color;
-        ctx.shadowBlur = 8;
+        ctx.globalAlpha = p.opacity * 0.28;
         ctx.beginPath();
-        ctx.arc(0, 0, p.size / 2, 0, Math.PI * 2);
+        ctx.arc(0, 0, p.size * 0.95, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.globalAlpha = p.opacity;
+        ctx.beginPath();
+        ctx.arc(0, 0, p.size * 0.5, 0, Math.PI * 2);
         ctx.fill();
         ctx.restore();
       }

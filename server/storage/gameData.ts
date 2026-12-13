@@ -1,4 +1,9 @@
 import { getAddress } from "viem";
+import {
+  computeWinningAmountWei,
+  formatLineaWeiDisplayNumber,
+  normalizeTileAmounts,
+} from "../../app/lib/tokenAmountMath";
 import { prepareCached } from "../db";
 import {
   type BetStorageRow,
@@ -299,6 +304,273 @@ export function getUserEarliestBetWon(user: string): boolean {
   return tileIds.includes(winningTile);
 }
 
+export interface UserLifetimeAchievementStats {
+  totalDeposited: number;
+  maxSingleBet: number;
+  maxEpochSpend: number;
+  totalTilesPicked: number;
+  uniqueTilesMask: number;
+  multiTileBets: number;
+  uniqueEpochsCount: number;
+  winsCount: number;
+  lossesCount: number;
+  maxWinStreak: number;
+  maxReward: number;
+  maxRewardToEpochBetRatio: number;
+  firstBetWon: boolean | null;
+}
+
+const LIFETIME_TILE_POOL_QUERY_CHUNK_SIZE = 400;
+
+export function getUserLifetimeAchievementStats(user: string): UserLifetimeAchievementStats {
+  const normalized = normalizeWallet(user);
+  if (!normalized) {
+    return {
+      totalDeposited: 0,
+      maxSingleBet: 0,
+      maxEpochSpend: 0,
+      totalTilesPicked: 0,
+      uniqueTilesMask: 0,
+      multiTileBets: 0,
+      uniqueEpochsCount: 0,
+      winsCount: 0,
+      lossesCount: 0,
+      maxWinStreak: 0,
+      maxReward: 0,
+      maxRewardToEpochBetRatio: 0,
+      firstBetWon: null,
+    };
+  }
+
+  const betRows = prepareCached(`
+    SELECT b.epoch AS epoch,
+           b.tile_ids_json AS tile_ids_json,
+           b.amounts_json AS amounts_json,
+           b.total_amount AS total_amount,
+           e.winning_tile AS winning_tile,
+           e.reward_pool AS reward_pool
+    FROM ${SCOPED_BETS_TABLE} AS b
+    LEFT JOIN ${SCOPED_EPOCHS_TABLE} AS e
+      ON e.scope = b.scope AND e.epoch = b.epoch
+    WHERE b.scope = ? AND b.user = ?
+    ORDER BY b.epoch ASC, b.block_number ASC, b.id ASC
+  `).all(CURRENT_STORAGE_SCOPE, normalized) as Array<Record<string, unknown>>;
+
+  const claimRows = prepareCached(`
+    SELECT epoch, reward, win_amount
+    FROM ${SCOPED_REWARD_CLAIMS_TABLE}
+    WHERE scope = ? AND user = ?
+  `).all(CURRENT_STORAGE_SCOPE, normalized) as Array<Record<string, unknown>>;
+
+  const claimsWinWeiByEpoch = new Map<number, bigint>();
+  for (const claim of claimRows) {
+    const epochNum = Number(claim.epoch ?? 0);
+    if (!isSafePositiveInteger(epochNum)) continue;
+    const hasExplicitWinAmount =
+      claim.win_amount !== undefined &&
+      claim.win_amount !== null &&
+      String(claim.win_amount).trim() !== "";
+    const winWei = hasExplicitWinAmount
+      ? parseAmountWei(claim.win_amount)
+      : parseAmountWei(claim.reward);
+    if (winWei > 0n) {
+      claimsWinWeiByEpoch.set(epochNum, (claimsWinWeiByEpoch.get(epochNum) ?? 0n) + winWei);
+    }
+  }
+
+  let totalDepositedWei = 0n;
+  let maxSingleBetWei = 0n;
+  let totalTilesPicked = 0;
+  let uniqueTilesMask = 0;
+  let multiTileBets = 0;
+  let firstBetWon: boolean | null = null;
+
+  const epochOrder: number[] = [];
+  const epochSpendWei = new Map<number, bigint>();
+  const epochTiles = new Map<number, Set<number>>();
+  const resolvedEpochMeta = new Map<number, { winningTile: number; rewardPoolWei: bigint }>();
+  const epochWon = new Set<number>();
+  const epochUserWinningWei = new Map<number, bigint>();
+
+  for (let index = 0; index < betRows.length; index += 1) {
+    const row = betRows[index];
+    const epochNum = Number(row.epoch ?? 0);
+    if (!isSafePositiveInteger(epochNum)) continue;
+
+    const totalAmountStr = String(row.total_amount ?? "0");
+    const betTotalWei = parseAmountWei(totalAmountStr);
+    totalDepositedWei += betTotalWei;
+
+    if (!epochSpendWei.has(epochNum)) {
+      epochOrder.push(epochNum);
+    }
+    epochSpendWei.set(epochNum, (epochSpendWei.get(epochNum) ?? 0n) + betTotalWei);
+
+    const rawTileIds = parseJsonArray<number>(row.tile_ids_json);
+    const rawAmounts = row.amounts_json ? parseJsonArray<string>(row.amounts_json) : undefined;
+    const normalizedBet = normalizeTileAmounts(rawTileIds, rawAmounts, totalAmountStr);
+    const uniqueRowTiles = normalizedBet.tileIds;
+    for (const perTileAmount of normalizedBet.amounts) {
+      const tileAmountWei = parseAmountWei(perTileAmount);
+      if (tileAmountWei > maxSingleBetWei) {
+        maxSingleBetWei = tileAmountWei;
+      }
+    }
+    if (normalizedBet.amounts.length === 0 && betTotalWei > maxSingleBetWei) {
+      maxSingleBetWei = betTotalWei;
+    }
+
+    totalTilesPicked += uniqueRowTiles.length;
+    if (uniqueRowTiles.length > 1) {
+      multiTileBets += 1;
+    }
+
+    let tileSet = epochTiles.get(epochNum);
+    if (!tileSet) {
+      tileSet = new Set<number>();
+      epochTiles.set(epochNum, tileSet);
+    }
+    for (const tileId of uniqueRowTiles) {
+      tileSet.add(tileId);
+      uniqueTilesMask |= 1 << (tileId - 1);
+    }
+
+    const winningTile = Number(row.winning_tile ?? 0);
+    const isResolved = Number.isInteger(winningTile) && winningTile >= 1 && winningTile <= 25;
+    if (index === 0) {
+      firstBetWon = isResolved ? uniqueRowTiles.includes(winningTile) : null;
+    }
+
+    if (isResolved) {
+      if (!resolvedEpochMeta.has(epochNum)) {
+        resolvedEpochMeta.set(epochNum, {
+          winningTile,
+          rewardPoolWei: parseAmountWei(row.reward_pool),
+        });
+      }
+      if (uniqueRowTiles.includes(winningTile)) {
+        epochWon.add(epochNum);
+        const winAmountWei = computeWinningAmountWei(rawTileIds, rawAmounts, winningTile, totalAmountStr);
+        if (winAmountWei > 0n) {
+          epochUserWinningWei.set(epochNum, (epochUserWinningWei.get(epochNum) ?? 0n) + winAmountWei);
+        }
+      }
+    }
+  }
+
+  let maxEpochSpendWei = 0n;
+  for (const spendWei of epochSpendWei.values()) {
+    if (spendWei > maxEpochSpendWei) maxEpochSpendWei = spendWei;
+  }
+
+  let lossesCount = 0;
+  for (const epochNum of resolvedEpochMeta.keys()) {
+    if (!epochWon.has(epochNum)) {
+      lossesCount += 1;
+    }
+  }
+
+  let maxWinStreak = 0;
+  let currentStreak = 0;
+  for (const epochNum of epochOrder) {
+    if (!resolvedEpochMeta.has(epochNum)) continue;
+    const uniqueTilesInEpoch = epochTiles.get(epochNum)?.size ?? 0;
+    const isPrecisionRound = uniqueTilesInEpoch > 0 && uniqueTilesInEpoch <= 4;
+    if (isPrecisionRound && epochWon.has(epochNum)) {
+      currentStreak += 1;
+      if (currentStreak > maxWinStreak) {
+        maxWinStreak = currentStreak;
+      }
+    } else {
+      currentStreak = 0;
+    }
+  }
+
+  const unclaimedWinningEpochs: number[] = [];
+  for (const epochNum of epochWon) {
+    if (claimsWinWeiByEpoch.has(epochNum)) continue;
+    const meta = resolvedEpochMeta.get(epochNum);
+    if (meta && meta.rewardPoolWei > 0n && (epochUserWinningWei.get(epochNum) ?? 0n) > 0n) {
+      unclaimedWinningEpochs.push(epochNum);
+    }
+  }
+
+  const winningTilePoolWeiByEpoch = new Map<number, bigint>();
+  for (let offset = 0; offset < unclaimedWinningEpochs.length; offset += LIFETIME_TILE_POOL_QUERY_CHUNK_SIZE) {
+    const chunk = unclaimedWinningEpochs.slice(offset, offset + LIFETIME_TILE_POOL_QUERY_CHUNK_SIZE);
+    const placeholders = chunk.map(() => "?").join(", ");
+    const poolRows = prepareCached(`
+      SELECT epoch, tile_ids_json, amounts_json, total_amount
+      FROM ${SCOPED_BETS_TABLE}
+      WHERE scope = ? AND epoch IN (${placeholders})
+    `).all(CURRENT_STORAGE_SCOPE, ...chunk) as Array<Record<string, unknown>>;
+
+    for (const poolRow of poolRows) {
+      const epochNum = Number(poolRow.epoch ?? 0);
+      const meta = resolvedEpochMeta.get(epochNum);
+      if (!meta) continue;
+      const tileIds = parseJsonArray<number>(poolRow.tile_ids_json);
+      if (!tileIds.includes(meta.winningTile)) continue;
+      const amounts = poolRow.amounts_json ? parseJsonArray<string>(poolRow.amounts_json) : undefined;
+      const winningWei = computeWinningAmountWei(
+        tileIds,
+        amounts,
+        meta.winningTile,
+        String(poolRow.total_amount ?? "0"),
+      );
+      if (winningWei > 0n) {
+        winningTilePoolWeiByEpoch.set(epochNum, (winningTilePoolWeiByEpoch.get(epochNum) ?? 0n) + winningWei);
+      }
+    }
+  }
+
+  let maxRewardWei = 0n;
+  let maxRewardRatioScaled = 0n;
+  for (const epochNum of epochWon) {
+    let epochRewardWei = claimsWinWeiByEpoch.get(epochNum) ?? 0n;
+    if (epochRewardWei <= 0n) {
+      const meta = resolvedEpochMeta.get(epochNum);
+      const userWinWei = epochUserWinningWei.get(epochNum) ?? 0n;
+      const tilePoolWei = winningTilePoolWeiByEpoch.get(epochNum) ?? 0n;
+      if (meta && meta.rewardPoolWei > 0n && userWinWei > 0n && tilePoolWei >= userWinWei && tilePoolWei > 0n) {
+        epochRewardWei = (meta.rewardPoolWei * userWinWei) / tilePoolWei;
+      }
+    }
+    if (epochRewardWei <= 0n) continue;
+    if (epochRewardWei > maxRewardWei) {
+      maxRewardWei = epochRewardWei;
+    }
+    const spendWei = epochSpendWei.get(epochNum) ?? 0n;
+    if (spendWei > 0n) {
+      const ratioScaled = (epochRewardWei * 1_000_000n) / spendWei;
+      if (ratioScaled > maxRewardRatioScaled) {
+        maxRewardRatioScaled = ratioScaled;
+      }
+    }
+  }
+
+  const maxRewardToEpochBetRatio =
+    maxRewardRatioScaled > BigInt(Number.MAX_SAFE_INTEGER)
+      ? Number.MAX_SAFE_INTEGER / 1_000_000
+      : Number(maxRewardRatioScaled) / 1_000_000;
+
+  return {
+    totalDeposited: formatLineaWeiDisplayNumber(totalDepositedWei),
+    maxSingleBet: formatLineaWeiDisplayNumber(maxSingleBetWei),
+    maxEpochSpend: formatLineaWeiDisplayNumber(maxEpochSpendWei),
+    totalTilesPicked,
+    uniqueTilesMask,
+    multiTileBets,
+    uniqueEpochsCount: epochOrder.length,
+    winsCount: epochWon.size,
+    lossesCount,
+    maxWinStreak,
+    maxReward: formatLineaWeiDisplayNumber(maxRewardWei),
+    maxRewardToEpochBetRatio,
+    firstBetWon,
+  };
+}
+
 function collectStandingOrderParticipatingEpochs(
   normalizedUser: string,
   options: { beforeEpoch?: number | null; maxCollect?: number } = {},
@@ -474,6 +746,42 @@ export function getAllBetRows() {
   })) satisfies BetStorageRow[];
 }
 
+
+export function getBetRowsByUserAndEpochs(user: string, epochIds: number[]) {
+  const normalizedUser = normalizeWallet(user);
+  const normalizedIds = [...new Set(
+    epochIds.filter(isSafePositiveInteger),
+  )];
+  if (!normalizedUser || normalizedIds.length === 0) return [] satisfies BetStorageRow[];
+
+  const result: BetStorageRow[] = [];
+  const chunkSize = 400;
+  for (let offset = 0; offset < normalizedIds.length; offset += chunkSize) {
+    const slice = normalizedIds.slice(offset, offset + chunkSize);
+    const rows = prepareCached(`
+      SELECT user, epoch, tile_ids_json, amounts_json, total_amount, total_amount_num, tx_hash, block_number
+      FROM ${SCOPED_BETS_TABLE}
+      WHERE scope = ? AND user = ? AND epoch IN (SELECT value FROM json_each(?))
+      ORDER BY epoch DESC, block_number DESC, id DESC
+    `).all(CURRENT_STORAGE_SCOPE, normalizedUser, JSON.stringify(slice)) as Array<Record<string, unknown>>;
+
+    for (const row of rows) {
+      result.push({
+        user: String(row.user ?? ""),
+        epoch: String(row.epoch ?? "0"),
+        tileIds: parseJsonArray<number>(row.tile_ids_json),
+        amounts: parseJsonArray<string>(row.amounts_json),
+        totalAmount: String(row.total_amount ?? "0"),
+        totalAmountNum: Number(row.total_amount_num ?? 0),
+        txHash: String(row.tx_hash ?? ""),
+        blockNumber: String(row.block_number ?? "0"),
+      });
+    }
+  }
+  return result.sort(
+    (a, b) => Number(b.epoch) - Number(a.epoch) || Number(b.blockNumber) - Number(a.blockNumber),
+  );
+}
 
 export function getBetRowsByEpochs(epochIds: number[]) {
   const normalizedIds = [...new Set(
@@ -854,7 +1162,19 @@ export function upsertBets(rows: BetStorageRow[]) {
       total_amount_num = excluded.total_amount_num,
       tx_hash = excluded.tx_hash,
       block_number = excluded.block_number
-    WHERE excluded.block_number >= ${SCOPED_BETS_TABLE}.block_number
+    WHERE excluded.block_number > ${SCOPED_BETS_TABLE}.block_number
+       OR (
+         excluded.block_number = ${SCOPED_BETS_TABLE}.block_number
+         AND (
+           ${SCOPED_BETS_TABLE}.user IS NOT excluded.user
+           OR ${SCOPED_BETS_TABLE}.epoch IS NOT excluded.epoch
+           OR ${SCOPED_BETS_TABLE}.tile_ids_json IS NOT excluded.tile_ids_json
+           OR ${SCOPED_BETS_TABLE}.amounts_json IS NOT excluded.amounts_json
+           OR ${SCOPED_BETS_TABLE}.total_amount IS NOT excluded.total_amount
+           OR ${SCOPED_BETS_TABLE}.total_amount_num IS NOT excluded.total_amount_num
+           OR ${SCOPED_BETS_TABLE}.tx_hash IS NOT excluded.tx_hash
+         )
+       )
   `);
   const previousAmountStatement = prepareCached(`
     SELECT total_amount

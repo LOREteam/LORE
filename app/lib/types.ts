@@ -4,6 +4,7 @@ export interface LeaderboardEntry {
   rank: number;
   address: string;
   name?: string;
+  verifiedHuman?: boolean;
   value: string;
   valueNum: number;
   extra?: string;

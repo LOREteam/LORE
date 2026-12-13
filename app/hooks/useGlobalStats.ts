@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   CONTRACT_ADDRESS,
   APP_CHAIN_ID,
@@ -15,7 +15,7 @@ import {
   saveGlobalStatsCache,
   type GlobalStatsAccumulator,
 } from "../lib/globalStatsRuntime";
-import { formatLineaAmountFixed } from "../lib/tokenAmountMath";
+import { formatCompactWeiAmount } from "../lib/compactNumber";
 
 export { getUsableGlobalStatsAccumulator, normalizeGlobalStatsAccumulator };
 
@@ -50,16 +50,9 @@ export function isCurrentGlobalStatsEpochVerified(
   return safeGlobalStatsCurrentEpoch(currentEpoch) !== null && lastFetchedEpoch === currentEpoch;
 }
 
-function fmt(v: bigint): string {
-  const oneTokenWei = 10n ** 18n;
-  if (v >= 1_000_000n * oneTokenWei) return `${formatLineaAmountFixed(v / 1_000_000n, 2)}M`;
-  if (v >= 1_000n * oneTokenWei) return `${formatLineaAmountFixed(v / 1_000n, 2)}K`;
-  return formatLineaAmountFixed(v, 2);
-}
-
 function toStats(acc: GlobalStatsAccumulator): GlobalStats {
   return {
-    totalVolume: fmt(acc.volumeRaw),
+    totalVolume: formatCompactWeiAmount(acc.volumeRaw, 2),
     totalVolumeRaw: acc.volumeRaw,
     resolvedEpochs: acc.resolvedEpochs,
   };
@@ -159,5 +152,5 @@ export function useGlobalStats(currentEpoch?: bigint | null, enabled = true) {
     currentEpochVerified: isCurrentGlobalStatsEpochVerified(lastFetchedEpochRef.current, currentEpoch),
     requestFailed,
   });
-  return { stats, loading, status };
+  return useMemo(() => ({ stats, loading, status }), [loading, stats, status]);
 }

@@ -244,13 +244,12 @@ export function useJackpotHistory(enabled = true) {
 
     try {
       const sorted = await fetchJackpotHistoryEntries();
+      if (!mountedRef.current) return;
       const changed = !jackpotEntriesEqual(itemsRef.current, sorted);
-      if (mountedRef.current) {
-        if (changed) {
-          setItems(sorted);
-        }
-        setError(null);
+      if (changed) {
+        setItems(sorted);
       }
+      setError(null);
       const now = Date.now();
       const shouldWriteCache =
         changed ||

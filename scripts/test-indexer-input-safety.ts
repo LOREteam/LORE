@@ -1257,7 +1257,7 @@ assert.match(
 );
 assert.match(
   indexerSource,
-  /async function runIndexerPass\(\)[\s\S]*createIndexerRpcWorkBudget\([\s\S]*maxRpcCalls: INDEXER_RUN_MAX_RPC_CALLS[\s\S]*maxLogs: INDEXER_RUN_MAX_LOGS[\s\S]*maxLogsPerResponse: INDEXER_RPC_MAX_LOGS_PER_RESPONSE[\s\S]*maxSplitNodes: INDEXER_RUN_MAX_SPLIT_NODES[\s\S]*maxElapsedMs: INDEXER_RUN_MAX_ELAPSED_MS[\s\S]*await runOnce\(budget\)[\s\S]*readAgreedHeadBlockNumber\(budget\)[\s\S]*runIndexedMaintenance\(target, budget\)/,
+  /async function runIndexerPass\(\)[\s\S]*createIndexerRpcWorkBudget\([\s\S]*maxRpcCalls: INDEXER_RUN_MAX_RPC_CALLS[\s\S]*maxLogs: INDEXER_RUN_MAX_LOGS[\s\S]*maxLogsPerResponse: INDEXER_RPC_MAX_LOGS_PER_RESPONSE[\s\S]*maxSplitNodes: INDEXER_RUN_MAX_SPLIT_NODES[\s\S]*maxElapsedMs: INDEXER_RUN_MAX_ELAPSED_MS[\s\S]*await runOnce\(budget\)[\s\S]*readAgreedFinalityTargetBlock\([\s\S]*budget,[\s\S]*\)[\s\S]*runIndexedMaintenance\(target, budget\)/,
   "normal catch-up, repair, and reconcile must share one run-wide RPC/log/split/time budget",
 );
 assert.match(

@@ -14,6 +14,7 @@ type PlaySoundFn = (name: "autoBet") => void;
 interface UsePageMiningOptions {
   embeddedWalletAddress?: string | null;
   ensureEmbeddedWallet?: () => Promise<void> | void;
+  getExternalWalletProvider?: () => Promise<{ request: (args: { method: string; params?: unknown[] }) => Promise<unknown> } | null>;
   getAccessToken: () => Promise<string | null>;
   notify: NotifyFn;
   playSound: PlaySoundFn;
@@ -52,6 +53,7 @@ export function createChainSwitchingWriteForwarder({
 export function usePageMiningOptions({
   embeddedWalletAddress,
   ensureEmbeddedWallet,
+  getExternalWalletProvider,
   getAccessToken,
   notify,
   playSound,
@@ -77,6 +79,7 @@ export function usePageMiningOptions({
     refetchGridEpochData,
     preferredAddress: embeddedWalletAddress || undefined,
     ensurePreferredWallet: embeddedWalletAddress ? ensureEmbeddedWallet : undefined,
+    getExternalWalletProvider,
     sendTransactionSilent,
     writeContractAsync,
     refreshSession,
@@ -92,6 +95,7 @@ export function usePageMiningOptions({
     refetchGridEpochData,
     embeddedWalletAddress,
     ensureEmbeddedWallet,
+    getExternalWalletProvider,
     sendTransactionSilent,
     writeContractAsync,
     refreshSession,

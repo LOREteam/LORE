@@ -187,8 +187,17 @@ export const PageTabPanels = React.memo(function PageTabPanels({
             (hubProps.vaultProps?.totalClaimable?.standingWin ?? 0n) +
             (hubProps.vaultProps?.totalClaimable?.standingNearMiss ?? 0n)
           }
+          unsettledStandingEpochs={hubProps.vaultProps?.totalClaimable?.unsettledStandingEpochs ?? 0}
           isVaultBusy={hubProps.vaultProps?.isBusy ?? false}
           onClaimAndWithdrawVault={hubProps.vaultProps?.onClaimAndWithdrawAll}
+          onSettleStandingToVault={
+            hubProps.vaultProps
+              ? () =>
+                  hubProps.vaultProps!.onSettleStandingOrder(
+                    Math.min(250, hubProps.vaultProps!.totalClaimable?.unsettledStandingEpochs ?? 250),
+                  )
+              : undefined
+          }
         />
       );
       break;

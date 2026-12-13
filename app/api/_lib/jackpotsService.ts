@@ -551,9 +551,11 @@ async function getBlockTimestampMs(
 ): Promise<number | null> {
   if (blockNumber <= 0n) return null;
   const cacheKey = blockNumber.toString();
-  const now = Date.now();
   const cached = jackpotBlockTimestampCache.get(cacheKey);
-  if (cached && cached.expiresAt > now) {
+  if (cached) {
+    // Refresh LRU order: finalized block timestamps are immutable on-chain (T-28).
+    jackpotBlockTimestampCache.delete(cacheKey);
+    jackpotBlockTimestampCache.set(cacheKey, cached);
     return cached.value;
   }
 
@@ -564,7 +566,7 @@ async function getBlockTimestampMs(
   const value = toSafeBlockTimestampMs(block.timestamp);
   jackpotBlockTimestampCache.set(cacheKey, {
     value,
-    expiresAt: now + JACKPOT_EVENT_CACHE_MS,
+    expiresAt: Number.POSITIVE_INFINITY,
   });
   while (jackpotBlockTimestampCache.size > MAX_JACKPOT_EVENT_CACHE_ENTRIES) {
     const oldestKey = jackpotBlockTimestampCache.keys().next().value;
@@ -959,6 +961,17 @@ function maybeStartJackpotRecovery(existingJackpots: JackpotRow[]) {
     });
 }
 
+function canSkipJackpotRecoveryLocally(storedJackpots: JackpotRow[]): boolean {
+  const lastIndexedBlock = getMetaBigInt("lastIndexedBlock");
+  if (lastIndexedBlock === null || lastIndexedBlock < CONTRACT_DEPLOY_BLOCK) return false;
+  if (!hasActiveIndexerLease()) return false;
+  if (storedJackpots.length > 0) return true;
+  if (jackpotVerifiedThroughBlock !== null && lastIndexedBlock >= jackpotVerifiedThroughBlock) {
+    return true;
+  }
+  return false;
+}
+
 async function buildJackpotsPayload(
   options: {
     allowSlowRecovery?: boolean;
@@ -968,7 +981,11 @@ async function buildJackpotsPayload(
 ): Promise<JackpotBuildResult> {
   const recoveryBudget = createJackpotRecoveryBudget();
   const storedJackpots = options.seedJackpots ?? normalizeStoredJackpots();
-  const recoveryContext = await loadFinalizedRecoveryContext(recoveryBudget);
+  // Fast local check BEFORE spending 2-3 RPC calls in loadFinalizedRecoveryContext (T-28).
+  const skipRecoveryRpc = canSkipJackpotRecoveryLocally(storedJackpots);
+  const recoveryContext = skipRecoveryRpc
+    ? null
+    : await loadFinalizedRecoveryContext(recoveryBudget);
   const recoveryNeeded = recoveryContext !== null
     ? shouldRecoverJackpots(storedJackpots, recoveryContext.blockNumber)
     : false;
@@ -1010,10 +1027,11 @@ export async function readJackpotPayload(options: JackpotReadOptions = {}): Prom
   }
 
   const seedJackpots = normalizeStoredJackpots();
+  const needsRecoveryCheck = !canSkipJackpotRecoveryLocally(seedJackpots);
   if (seedJackpots.length === 0) {
     const seq = ++jackpotBuildSeq;
     const payload = commitJackpotResponseCache({ jackpots: [] }, JACKPOT_ROUTE_CACHE_MS, seq);
-    maybeStartJackpotRecovery([]);
+    if (needsRecoveryCheck) maybeStartJackpotRecovery([]);
     return { payload, source: "rebuilt" };
   }
 
@@ -1024,7 +1042,7 @@ export async function readJackpotPayload(options: JackpotReadOptions = {}): Prom
       JACKPOT_ROUTE_CACHE_MS,
       seq,
     );
-    maybeStartJackpotRecovery(seedJackpots);
+    if (needsRecoveryCheck) maybeStartJackpotRecovery(seedJackpots);
     return { payload, source: "rebuilt" };
   }
 
@@ -1036,7 +1054,11 @@ export async function readJackpotPayload(options: JackpotReadOptions = {}): Prom
     staleCache.jackpots[0]?.txHash === freshSlice[0]?.txHash &&
     staleCache.jackpots[0]?.eventId === freshSlice[0]?.eventId;
   if (staleCache && storedMatchesStale) {
-    maybeStartJackpotRecovery(seedJackpots);
+    // Extend response cache TTL to avoid thrashing SQLite during the 2-min recovery cooldown (T-28).
+    if (jackpotResponseCache) {
+      jackpotResponseCache.expiresAt = now + JACKPOT_ROUTE_CACHE_MS;
+    }
+    if (needsRecoveryCheck) maybeStartJackpotRecovery(seedJackpots);
     return { payload: staleCache, source: "stale-cache" };
   }
 
@@ -1046,6 +1068,6 @@ export async function readJackpotPayload(options: JackpotReadOptions = {}): Prom
     JACKPOT_ROUTE_CACHE_MS,
     seq,
   );
-  maybeStartJackpotRecovery(seedJackpots);
+  if (needsRecoveryCheck) maybeStartJackpotRecovery(seedJackpots);
   return { payload, source: "rebuilt" };
 }

@@ -64,40 +64,43 @@ export function useLineaOreClientRuntime({
   const wrongNetwork = Boolean(!normalizedEmbeddedAddress && externalWalletWrongNetwork);
   const isSwitchingNetwork = isSwitchChainPending || isSwitchingExternalChain;
 
+  const { externalWalletAddress, switchExternalWalletChain } = wallet;
+  const notifyFn = shell.notify;
+
   const ensureExternalWalletOnAppChain = useCallback(async () => {
     try {
       await switchChainAsync({ chainId: APP_CHAIN_ID });
     } catch (switchErr) {
       if (isUserRejection(switchErr)) throw switchErr;
-      if (wallet.externalWalletAddress) {
-        await wallet.switchExternalWalletChain();
+      if (externalWalletAddress) {
+        await switchExternalWalletChain();
         return;
       }
       throw switchErr;
     }
-  }, [switchChainAsync, wallet]);
+  }, [externalWalletAddress, switchChainAsync, switchExternalWalletChain]);
 
   const handleSwitchNetwork = useCallback(() => {
     if (isSwitchingNetwork) return;
     setIsSwitchingExternalChain(true);
     void ensureExternalWalletOnAppChain()
       .then(() => {
-        shell.notify(`Switched wallet network to ${APP_CHAIN_NAME}.`, "success");
+        notifyFn(`Switched wallet network to ${APP_CHAIN_NAME}.`, "success");
       })
       .catch((error: unknown) => {
         if (isUserRejection(error)) {
-          shell.notify("Network switch cancelled in wallet.", "info");
+          notifyFn("Network switch cancelled in wallet.", "info");
           return;
         }
         const message = error instanceof Error && error.message.trim()
           ? error.message.trim()
           : `Failed to switch wallet to ${APP_CHAIN_NAME}.`;
-        shell.notify(message, "warning");
+        notifyFn(message, "warning");
       })
       .finally(() => {
         setIsSwitchingExternalChain(false);
       });
-  }, [ensureExternalWalletOnAppChain, isSwitchingNetwork, shell]);
+  }, [ensureExternalWalletOnAppChain, isSwitchingNetwork, notifyFn]);
 
   const forwardWriteContractAsync = useCallback(
     async (args: unknown) => {
@@ -190,11 +193,12 @@ export function useLineaOreClientRuntime({
   }, [gameData.actualCurrentEpoch, gameData.blocksLeft, gameData.gridDisplayEpoch, gameData.isRevealing, gameData.tileViewData, isTimeLeftZero]);
 
   const exportEmbeddedWalletFn = wallet.exportEmbeddedWallet;
-  const notifyFn = shell.notify;
   const [exportKeyError, setExportKeyError] = useState<string | null>(null);
-  const onExportEmbeddedWallet = useCallback(() => {
+  const onExportEmbeddedWallet = useCallback(async () => {
     setExportKeyError(null);
-    void exportEmbeddedWalletFn().catch((error: unknown) => {
+    try {
+      await exportEmbeddedWalletFn();
+    } catch (error: unknown) {
       const message = error instanceof Error && error.message.trim()
         ? error.message.trim()
         : "Unable to open key export modal right now.";
@@ -202,7 +206,8 @@ export function useLineaOreClientRuntime({
         setExportKeyError(message);
         notifyFn(`Export key failed: ${message}`, "danger");
       }
-    });
+      throw error;
+    }
   }, [exportEmbeddedWalletFn, notifyFn]);
 
   const hubRuntime = useLineaOreHubRuntime({
@@ -244,6 +249,7 @@ export function useLineaOreClientRuntime({
     readOnlyReason,
     wrongNetwork,
     getExternalWalletProvider: wallet.getExternalWalletProvider,
+    getEmbeddedWalletProvider: wallet.getEmbeddedWalletProvider,
   });
   hubScanRewardsRef.current = hubRuntime.scanRewards;
 
@@ -256,7 +262,7 @@ export function useLineaOreClientRuntime({
   const sendTransactionSilent = wallet.sendTransactionSilent;
 
   const claimSeasonReward = useCallback(
-    async (claim: { week: number; amountWei: string; proof: `0x${string}`[] }) => {
+    async (claim: { week: number; amountWei: string; proof: `0x${string}`[]; toVault?: boolean }) => {
       if (seasonClaimInFlightRef.current) {
         throw new Error("A Season XP reward claim is already in progress.");
       }
@@ -276,16 +282,17 @@ export function useLineaOreClientRuntime({
           claimLease = await acquireEoaNonceLockLease({ chainId: APP_CHAIN_ID, actor });
           const weekArg = BigInt(claim.week);
           const amountArg = BigInt(claim.amountWei);
+          const toVaultArg = Boolean(claim.toVault);
           const data = encodeFunctionData({
             abi: GAME_ABI,
             functionName: "claimSeasonReward",
-            args: [weekArg, amountArg, claim.proof],
+            args: [weekArg, amountArg, claim.proof, toVaultArg],
           });
           await publicClient.simulateContract({
             address: CONTRACT_ADDRESS,
             abi: GAME_ABI,
             functionName: "claimSeasonReward",
-            args: [weekArg, amountArg, claim.proof],
+            args: [weekArg, amountArg, claim.proof, toVaultArg],
             account: actor,
           });
           let gas = 180_000n;
@@ -310,7 +317,7 @@ export function useLineaOreClientRuntime({
               address: CONTRACT_ADDRESS,
               abi: GAME_ABI,
               functionName: "claimSeasonReward",
-              args: [weekArg, amountArg, claim.proof],
+              args: [weekArg, amountArg, claim.proof, toVaultArg],
               chainId: APP_CHAIN_ID,
               gas,
             });

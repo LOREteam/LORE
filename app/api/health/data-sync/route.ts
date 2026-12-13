@@ -554,8 +554,7 @@ async function buildDataSyncHealthPayload() {
     runHeartbeatAgeMs !== null &&
     runHeartbeatAgeMs <= INDEXER_HEARTBEAT_STALE_MS &&
     runHeartbeatAt !== null &&
-    runCompletedAt !== null &&
-    runHeartbeatAt > runCompletedAt;
+    (runCompletedAt === null || runHeartbeatAt > runCompletedAt);
   const runIsStale =
     !runIsActive &&
     (
@@ -734,6 +733,7 @@ function toHealthResponse(
   const status = strictStatus && payload.status !== "healthy" ? 503 : 200;
   return applyNoStoreHeaders(
     NextResponse.json(authorized ? payload : redactHealthResponse(payload), { status }),
+    { varyCookie: true },
   );
 }
 
@@ -749,6 +749,7 @@ function toHealthErrorResponse(authorized: boolean, err: unknown) {
         status: 500,
       },
     ),
+    { varyCookie: true },
   );
 }
 
@@ -779,10 +780,11 @@ export async function GET(request: NextRequest) {
     limit: 10,
     windowMs: 60_000,
   });
-  if (rateLimited) return applyNoStoreHeaders(rateLimited);
+  if (rateLimited) return applyNoStoreHeaders(rateLimited, { varyCookie: true });
   const authorized = await isAuthorizedHealthDiagnosticsRequest(request);
   const searchParams = request.nextUrl?.searchParams ?? new URL(request.url).searchParams;
-  const strictStatus = searchParams.get("strictStatus") === "1";
+  // Gate strict 503 degraded oracle behind diagnostics/admin auth (T-30).
+  const strictStatus = authorized && searchParams.get("strictStatus") === "1";
 
   const fresh = dataSyncHealthCache.getFresh(DATA_SYNC_CACHE_KEY);
   if (fresh) {

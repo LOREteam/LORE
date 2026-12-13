@@ -32,8 +32,13 @@ export async function runBusinessCoordinatorBoundaryTests() {
   const gasShadowLiveRoundCanarySource = readFileSync("scripts/live-round-canary.ts", "utf8");
   assert.match(
     gasShadowBootstrapResolveRouteSource,
-    /const gasEstimate = await publicClient\.estimateContractGas\(\{[\s\S]*functionName:\s*(?:resolveAction|"resolveEpoch")[\s\S]*await recordLineaEstimateGasShadow\(\{[\s\S]*tag: "bootstrap-resolve"[\s\S]*const estimatedFeeOverrides = getKeeperFeeOverrides\([\s\S]*const gas = \([\s\S]*gasEstimate \* RESOLVE_GAS_BUFFER_PERCENT[\s\S]*assertKeeperFeeBudget\([\s\S]*"keeper"/,
-    "bootstrap keeper resolve shadow must run after baseline estimation and before fixed fee-budget validation without replacing gasEstimate",
+    /const lineaEstimate = await estimateLineaGasAndFees\([\s\S]*functionName:\s*resolveAction[\s\S]*const gasEstimate =[\s\S]*publicClient\.estimateContractGas\(\{[\s\S]*functionName:\s*resolveAction[\s\S]*const estimatedFeeOverrides = getKeeperFeeOverrides\([\s\S]*const gas = \([\s\S]*gasEstimate \* RESOLVE_GAS_BUFFER_PERCENT[\s\S]*const effectiveGas =[\s\S]*assertKeeperFeeBudget\([\s\S]*"keeper"/,
+    "bootstrap keeper resolve must use estimateLineaGasAndFees as primary estimator with estimateContractGas fallback before fixed fee-budget validation",
+  );
+  assert.doesNotMatch(
+    gasShadowBootstrapResolveRouteSource,
+    /recordLineaEstimateGasShadow/,
+    "bootstrap keeper resolve must not perform redundant shadow RPC after promoting estimateLineaGasAndFees",
   );
   assert.match(
     gasShadowLiveRoundCanarySource,
@@ -143,13 +148,13 @@ export async function runBusinessCoordinatorBoundaryTests() {
       epochWindow: [...chainIndexerAuditSource.matchAll(/selectChainAuditResolvedEpochRows\(\{/g)].length,
       accountingSnapshot: [...chainIndexerAuditSource.matchAll(/readChainAuditAccountingSnapshot\(\{/g)].length,
       metadataIds: [...chainIndexerAuditSource.matchAll(/readChainAuditStoredEventIds\(\{/g)].length,
-      dustPolicy: [...chainIndexerAuditSource.matchAll(/isChainAuditDustSettlementEvent\(decoded\.eventName\)/g)].length,
+      standingOrderPolicy: [...chainIndexerAuditSource.matchAll(/isChainAuditStandingOrderEvent\(decoded\.eventName\)/g)].length,
       staleMetadata: [...chainIndexerAuditSource.matchAll(/appendMissingChainAuditMetadataRows\(\{/g)].length,
       atomicPublication: [...chainIndexerAuditSource.matchAll(/publishChainAuditSummary\(\{/g)].length,
       localReimplementations: [...chainIndexerAuditSource.matchAll(/function (?:parseBoundedInteger|parseDbInteger|parseDbTileId|parseChainTileId|parseChainEpoch|toSqlBlockNumber|eventId|betEventKey)\(/g)].length,
     },
-    { endEpochParser: 1, blockPlanner: 1, eventIdentity: 1, betIdentity: 1, dbFileBoundary: 1, epochWindow: 1, accountingSnapshot: 1, metadataIds: 1, dustPolicy: 1, staleMetadata: 1, atomicPublication: 1, localReimplementations: 0 },
-    "chain/indexer audit must bind every tested parser, identity, DB, accounting, metadata, dust, and publication boundary exactly once",
+    { endEpochParser: 1, blockPlanner: 1, eventIdentity: 1, betIdentity: 1, dbFileBoundary: 1, epochWindow: 1, accountingSnapshot: 1, metadataIds: 1, standingOrderPolicy: 1, staleMetadata: 1, atomicPublication: 1, localReimplementations: 0 },
+    "chain/indexer audit must bind every tested parser, identity, DB, accounting, metadata, standing-order, and publication boundary exactly once",
   );
 
   const browserAutomationSource = readFileSync("docs/browser_automation.md", "utf8");

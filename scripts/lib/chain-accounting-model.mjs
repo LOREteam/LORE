@@ -1,23 +1,29 @@
-const PERCENT_DENOMINATOR = 100n;
 const BPS_DENOMINATOR = 10_000n;
+const SURGE_JACKPOT_BPS = 150n;
+const GRAND_JACKPOT_BPS = 150n;
+const TREASURY_BPS = 100n;
+const RESOLVER_COMMIT_BPS = 2n;
+const RESOLVER_REVEAL_BPS = 3n;
+const NEAR_MISS_BPS = 95n;
+const XP_MERKLE_BPS = 100n;
+const MISSED_TILE_SURGE_BPS = 7_000n;
 
-const asBigInt = (value) => typeof value === "bigint" ? value : BigInt(value ?? 0);
+const asBigInt = (value) => (typeof value === "bigint" ? value : BigInt(value ?? 0));
 
 function addAmount(map, key, amount) {
   map.set(key, (map.get(key) ?? 0n) + asBigInt(amount));
 }
 
-export function replayV9Accounting({ initial, events }) {
+export function replayV11Accounting({ initial, events }) {
   const state = {
     rolloverPool: asBigInt(initial.rolloverPool),
-    dailyJackpotPool: asBigInt(initial.dailyJackpotPool),
-    weeklyJackpotPool: asBigInt(initial.weeklyJackpotPool),
-    accruedOwnerFees: asBigInt(initial.accruedOwnerFees),
-    accruedBurnFees: asBigInt(initial.accruedBurnFees),
+    surgeJackpotPool: asBigInt(initial.surgeJackpotPool),
+    grandJackpotPool: asBigInt(initial.grandJackpotPool),
+    xpMerklePool: asBigInt(initial.xpMerklePool),
+    pendingTreasuryFee: asBigInt(initial.pendingTreasuryFee),
   };
-  const freshPools = new Map();
-  const dailyAwards = new Map();
-  const weeklyAwards = new Map();
+  const surgeAwards = new Map();
+  const grandAwards = new Map();
   const resolverRewards = new Map();
   const mismatches = [];
   const mismatch = (kind, epoch, expected, actual) => {
@@ -26,104 +32,121 @@ export function replayV9Accounting({ initial, events }) {
 
   for (const event of events) {
     const epoch = Number(event.epoch ?? 0);
-    if (event.kind === "bet") {
-      addAmount(freshPools, epoch, event.amount);
+    if (event.kind === "surge-jackpot") {
+      addAmount(surgeAwards, epoch, event.amount);
       continue;
     }
-    if (event.kind === "daily-jackpot") {
-      addAmount(dailyAwards, epoch, event.amount);
-      continue;
-    }
-    if (event.kind === "weekly-jackpot") {
-      addAmount(weeklyAwards, epoch, event.amount);
+    if (event.kind === "grand-jackpot") {
+      addAmount(grandAwards, epoch, event.amount);
       continue;
     }
     if (event.kind === "resolver-reward") {
       addAmount(resolverRewards, epoch, event.amount);
       continue;
     }
-    if (event.kind === "fee-flush") {
-      const ownerAmount = asBigInt(event.ownerAmount);
-      const burnAmount = asBigInt(event.burnAmount);
-      if (ownerAmount !== state.accruedOwnerFees) {
-        mismatch("owner-fee-flush", epoch, state.accruedOwnerFees, ownerAmount);
+    if (event.kind === "treasury-claimed") {
+      const amount = asBigInt(event.amount);
+      if (amount !== state.pendingTreasuryFee) {
+        mismatch("treasury-claimed", epoch, state.pendingTreasuryFee, amount);
       }
-      if (burnAmount !== state.accruedBurnFees) {
-        mismatch("burn-fee-flush", epoch, state.accruedBurnFees, burnAmount);
+      state.pendingTreasuryFee = 0n;
+      continue;
+    }
+    if (event.kind === "season-root-published") {
+      const allocated = asBigInt(event.amount);
+      if (allocated > state.xpMerklePool) {
+        mismatch("season-root-published", epoch, state.xpMerklePool, allocated);
+        state.xpMerklePool = 0n;
+      } else {
+        state.xpMerklePool -= allocated;
       }
-      state.accruedOwnerFees = 0n;
-      state.accruedBurnFees = 0n;
+      continue;
+    }
+    if (event.kind === "season-budget-recycled") {
+      state.xpMerklePool += asBigInt(event.amount);
       continue;
     }
     if (event.kind !== "resolve") continue;
 
-    const freshPool = freshPools.get(epoch) ?? 0n;
-    const expectedTotalPool = freshPool + state.rolloverPool;
-    const totalPool = asBigInt(event.totalPool);
-    if (totalPool !== expectedTotalPool) mismatch("total-pool", epoch, expectedTotalPool, totalPool);
-    state.rolloverPool = 0n;
-
-    let dailyAccrual = 0n;
-    let weeklyAccrual = 0n;
-    let protocolFee = 0n;
-    let burnAmount = 0n;
-    let resolverReward = 0n;
-    if (freshPool > 0n) {
-      dailyAccrual = (freshPool * 2n) / PERCENT_DENOMINATOR;
-      weeklyAccrual = (freshPool * 3n) / PERCENT_DENOMINATOR;
-      protocolFee = (freshPool * 2n) / PERCENT_DENOMINATOR;
-      burnAmount = freshPool / PERCENT_DENOMINATOR;
-      resolverReward = (freshPool * 5n) / BPS_DENOMINATOR;
-      if (resolverReward > protocolFee) resolverReward = protocolFee;
-    }
-
-    const expectedFee = protocolFee + burnAmount;
-    const fee = asBigInt(event.fee);
-    if (fee !== expectedFee) mismatch("resolve-fee", epoch, expectedFee, fee);
-    const actualResolverReward = resolverRewards.get(epoch) ?? 0n;
-    if (actualResolverReward !== resolverReward) {
-      mismatch("resolver-reward", epoch, resolverReward, actualResolverReward);
-    }
-
-    state.dailyJackpotPool += dailyAccrual;
-    state.weeklyJackpotPool += weeklyAccrual;
-    const protocolAfterResolver = protocolFee - resolverReward;
-    const rebateShare = protocolAfterResolver / 2n;
-    state.accruedOwnerFees += protocolAfterResolver - rebateShare;
-    state.accruedBurnFees += burnAmount;
-
-    const dailyAward = dailyAwards.get(epoch) ?? 0n;
-    const weeklyAward = weeklyAwards.get(epoch) ?? 0n;
-    if (dailyAward > 0n) {
-      if (dailyAward !== state.dailyJackpotPool) {
-        mismatch("daily-jackpot", epoch, state.dailyJackpotPool, dailyAward);
-      }
-      state.dailyJackpotPool = 0n;
-    }
-    if (weeklyAward > 0n) {
-      if (weeklyAward !== state.weeklyJackpotPool) {
-        mismatch("weekly-jackpot", epoch, state.weeklyJackpotPool, weeklyAward);
-      }
-      state.weeklyJackpotPool = 0n;
-    }
-
-    const jackpotBonus = dailyAward + weeklyAward;
-    if (asBigInt(event.jackpotBonus) !== jackpotBonus) {
-      mismatch("jackpot-bonus", epoch, jackpotBonus, asBigInt(event.jackpotBonus));
-    }
-    const baseReward = expectedTotalPool - dailyAccrual - weeklyAccrual - protocolFee - burnAmount;
+    const freshPool = asBigInt(event.totalPool);
     const rewardPool = asBigInt(event.rewardPool);
+    const nearMissPool = asBigInt(event.nearMissPool);
+    const treasuryFee = asBigInt(event.treasuryFee);
+    const surgeAward = surgeAwards.get(epoch) ?? 0n;
+    const grandAward = grandAwards.get(epoch) ?? 0n;
+    const actualResolverReward = resolverRewards.get(epoch) ?? 0n;
+
+    if (freshPool === 0n) {
+      if (rewardPool !== 0n) mismatch("empty-reward-pool", epoch, 0n, rewardPool);
+      if (nearMissPool !== 0n) mismatch("empty-near-miss", epoch, 0n, nearMissPool);
+      if (treasuryFee !== 0n) mismatch("empty-treasury-fee", epoch, 0n, treasuryFee);
+      if (surgeAward !== 0n || grandAward !== 0n) mismatch("empty-jackpot", epoch, 0n, surgeAward + grandAward);
+      if (actualResolverReward !== 0n) mismatch("empty-resolver-reward", epoch, 0n, actualResolverReward);
+      surgeAwards.delete(epoch);
+      grandAwards.delete(epoch);
+      resolverRewards.delete(epoch);
+      continue;
+    }
+
+    const surgeAccrual = (freshPool * SURGE_JACKPOT_BPS) / BPS_DENOMINATOR;
+    const grandAccrual = (freshPool * GRAND_JACKPOT_BPS) / BPS_DENOMINATOR;
+    const resolverCommit = (freshPool * RESOLVER_COMMIT_BPS) / BPS_DENOMINATOR;
+    const resolverReveal = (freshPool * RESOLVER_REVEAL_BPS) / BPS_DENOMINATOR;
+    const resolverTotal = resolverCommit + resolverReveal;
+    const treasuryAccrual = (freshPool * TREASURY_BPS) / BPS_DENOMINATOR;
+    let xpAccrual = (freshPool * XP_MERKLE_BPS) / BPS_DENOMINATOR;
+    const nearMissAccrual = (freshPool * NEAR_MISS_BPS) / BPS_DENOMINATOR;
+
+    if (treasuryFee !== treasuryAccrual) {
+      mismatch("treasury-fee", epoch, treasuryAccrual, treasuryFee);
+    }
+    if (actualResolverReward !== resolverTotal) {
+      mismatch("resolver-reward", epoch, resolverTotal, actualResolverReward);
+    }
+    if (nearMissPool === 0n) {
+      xpAccrual += nearMissAccrual;
+    } else if (nearMissPool !== nearMissAccrual) {
+      mismatch("near-miss-pool", epoch, nearMissAccrual, nearMissPool);
+    }
+
+    state.surgeJackpotPool += surgeAccrual;
+    state.grandJackpotPool += grandAccrual;
+    state.xpMerklePool += xpAccrual;
+    state.pendingTreasuryFee += treasuryAccrual;
+
+    if (surgeAward > 0n) {
+      if (surgeAward !== state.surgeJackpotPool) {
+        mismatch("surge-jackpot", epoch, state.surgeJackpotPool, surgeAward);
+      }
+      state.surgeJackpotPool = 0n;
+    }
+    if (grandAward > 0n) {
+      if (grandAward !== state.grandJackpotPool) {
+        mismatch("grand-jackpot", epoch, state.grandJackpotPool, grandAward);
+      }
+      state.grandJackpotPool = 0n;
+    }
+
+    const jackpotBonus = surgeAward + grandAward;
+    const baseRewardPool =
+      freshPool - surgeAccrual - grandAccrual - resolverTotal - treasuryAccrual -
+      ((freshPool * XP_MERKLE_BPS) / BPS_DENOMINATOR) - nearMissAccrual;
+
     if (rewardPool === 0n) {
       if (jackpotBonus !== 0n) mismatch("rollover-jackpot", epoch, 0n, jackpotBonus);
-      state.rolloverPool = baseReward;
+      const toSurge = (baseRewardPool * MISSED_TILE_SURGE_BPS) / BPS_DENOMINATOR;
+      state.surgeJackpotPool += toSurge;
+      state.grandJackpotPool += baseRewardPool - toSurge;
     } else {
-      const expectedRewardPool = baseReward + jackpotBonus;
-      if (rewardPool !== expectedRewardPool) mismatch("reward-pool", epoch, expectedRewardPool, rewardPool);
+      const expectedRewardPool = baseRewardPool + state.rolloverPool + jackpotBonus;
+      if (rewardPool !== expectedRewardPool) {
+        mismatch("reward-pool", epoch, expectedRewardPool, rewardPool);
+      }
+      state.rolloverPool = 0n;
     }
 
-    freshPools.delete(epoch);
-    dailyAwards.delete(epoch);
-    weeklyAwards.delete(epoch);
+    surgeAwards.delete(epoch);
+    grandAwards.delete(epoch);
     resolverRewards.delete(epoch);
   }
 
@@ -132,7 +155,13 @@ export function replayV9Accounting({ initial, events }) {
 
 export function compareAccountingSnapshot(actual, expected) {
   const mismatches = [];
-  for (const key of ["rolloverPool", "dailyJackpotPool", "weeklyJackpotPool", "accruedOwnerFees", "accruedBurnFees"]) {
+  for (const key of [
+    "rolloverPool",
+    "surgeJackpotPool",
+    "grandJackpotPool",
+    "xpMerklePool",
+    "pendingTreasuryFee",
+  ]) {
     const actualValue = asBigInt(actual[key]);
     const expectedValue = asBigInt(expected[key]);
     if (actualValue !== expectedValue) {

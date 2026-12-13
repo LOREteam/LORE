@@ -1,8 +1,13 @@
 "use client";
 
-import { useEffect, useMemo } from "react";
+import { useEffect, useMemo, useSyncExternalStore } from "react";
 import { getAddress } from "viem";
-import type { DepositEntry } from "./useDepositHistory";
+import {
+  getDepositLifetimeStatsSnapshot,
+  subscribeDepositLifetimeStats,
+  type DepositEntry,
+  type DepositLifetimeStats,
+} from "./useDepositHistory";
 import { APP_CHAIN_ID, CONTRACT_ADDRESS } from "../lib/constants";
 import {
   getAchievementIconSrc,
@@ -62,9 +67,191 @@ interface UseAnalyticsAchievementsOptions<TRarity extends string> {
   deposits: DepositEntry[] | null;
   totalDeposited: number;
   serverFirstBetWon?: boolean;
+  lifetimeStats?: DepositLifetimeStats | null;
+  isHistoryTruncated?: boolean;
   definitions: AchievementDefinition[];
   rarityById: Record<string, TRarity>;
   defaultRarity: TRarity;
+}
+
+const DEPOSIT_WINDOW_TRUNCATION_THRESHOLD = 5000;
+
+function countTileMaskBits(mask: number): number {
+  let bits = 0;
+  let value = mask >>> 0;
+  while (value !== 0) {
+    bits += value & 1;
+    value >>>= 1;
+  }
+  return Math.min(25, bits);
+}
+
+export function computeAchievementStats({
+  deposits,
+  totalDeposited,
+  serverFirstBetWon = false,
+  lifetimeStats = null,
+  isHistoryTruncated,
+}: {
+  deposits: DepositEntry[] | null;
+  totalDeposited: number;
+  serverFirstBetWon?: boolean;
+  lifetimeStats?: DepositLifetimeStats | null;
+  isHistoryTruncated?: boolean;
+}): AchievementStats {
+  const list = deposits ?? [];
+  const tileSet = new Set<number>();
+  let windowTilesMask = 0;
+  const epochSet = new Set<string>();
+  const resolvedEpochSet = new Set<string>();
+  const epochUniqueTiles = new Map<string, Set<number>>();
+  const epochSpend = new Map<string, number>();
+  const epochWon = new Set<string>();
+  const epochReward = new Map<string, number>();
+  let maxSingleBet = 0;
+  let maxEpochSpend = 0;
+  let totalTilesPicked = 0;
+  let multiTileBets = 0;
+
+  for (const deposit of list) {
+    epochSet.add(deposit.epoch);
+    if (deposit.winningTile !== null) {
+      resolvedEpochSet.add(deposit.epoch);
+    }
+
+    const depositAmounts =
+      Array.isArray(deposit.amounts) && deposit.amounts.length > 0
+        ? deposit.amounts
+        : deposit.tileIds.length > 0
+          ? deposit.tileIds.map(() => deposit.amountNum / deposit.tileIds.length)
+          : [];
+
+    for (const amount of depositAmounts) {
+      if (Number.isFinite(amount) && amount > 0) {
+        maxSingleBet = Math.max(maxSingleBet, amount);
+      }
+    }
+
+    const nextEpochAmount = (epochSpend.get(deposit.epoch) ?? 0) + deposit.amountNum;
+    epochSpend.set(deposit.epoch, nextEpochAmount);
+    maxEpochSpend = Math.max(maxEpochSpend, nextEpochAmount);
+    totalTilesPicked += deposit.tileIds.length;
+    if (deposit.tileIds.length > 1) multiTileBets += 1;
+    for (const tileId of deposit.tileIds) {
+      tileSet.add(tileId);
+      if (Number.isInteger(tileId) && tileId >= 1 && tileId <= 25) {
+        windowTilesMask |= 1 << (tileId - 1);
+      }
+    }
+    const epochTiles = epochUniqueTiles.get(deposit.epoch) ?? new Set<number>();
+    for (const tileId of deposit.tileIds) epochTiles.add(tileId);
+    epochUniqueTiles.set(deposit.epoch, epochTiles);
+
+    const isWinningDeposit = deposit.winningTile !== null && deposit.tileIds.includes(deposit.winningTile);
+    if (isWinningDeposit) {
+      epochWon.add(deposit.epoch);
+    }
+    // Attribute only pure winning-tile payouts (never Near-Miss rebates), summing across multiple txs in an epoch.
+    const pureWinPayout =
+      deposit.winReward !== undefined
+        ? deposit.winReward
+        : isWinningDeposit
+          ? deposit.reward
+          : null;
+    if (pureWinPayout !== null && pureWinPayout > 0) {
+      epochReward.set(deposit.epoch, (epochReward.get(deposit.epoch) ?? 0) + pureWinPayout);
+    }
+  }
+
+  let maxReward = 0;
+  let maxRewardToEpochBetRatio = 0;
+  for (const [epoch, reward] of epochReward) {
+    maxReward = Math.max(maxReward, reward);
+    const epochBet = epochSpend.get(epoch) ?? 1;
+    if (epochBet > 0) {
+      maxRewardToEpochBetRatio = Math.max(maxRewardToEpochBetRatio, reward / epochBet);
+    }
+  }
+
+  const winsCount = epochWon.size;
+  let lossesCount = 0;
+  for (const epoch of resolvedEpochSet) {
+    if (!epochWon.has(epoch)) lossesCount += 1;
+  }
+
+  const sortedEpochs = [...epochSet].sort(compareAchievementEpochs);
+  let maxWinStreak = 0;
+  let currentStreak = 0;
+  for (const epoch of sortedEpochs) {
+    // Skip unresolved/live epochs so an in-progress round does not break an active win streak.
+    if (!resolvedEpochSet.has(epoch)) continue;
+    const uniqueTilesInEpoch = epochUniqueTiles.get(epoch)?.size ?? 0;
+    const isPrecisionRound = uniqueTilesInEpoch > 0 && uniqueTilesInEpoch <= 4;
+    if (isPrecisionRound && epochWon.has(epoch)) {
+      currentStreak += 1;
+      maxWinStreak = Math.max(maxWinStreak, currentStreak);
+    } else {
+      currentStreak = 0;
+    }
+  }
+
+  const truncated = isHistoryTruncated ?? list.length >= DEPOSIT_WINDOW_TRUNCATION_THRESHOLD;
+  const earliestDeposit = list.toSorted(compareAchievementDepositOrder)[0];
+  let firstBetWon: boolean;
+  if (lifetimeStats && lifetimeStats.firstBetWon !== null) {
+    firstBetWon = lifetimeStats.firstBetWon;
+  } else if (serverFirstBetWon) {
+    firstBetWon = true;
+  } else if (!truncated && earliestDeposit) {
+    firstBetWon =
+      earliestDeposit.winningTile !== null &&
+      earliestDeposit.tileIds.includes(earliestDeposit.winningTile);
+  } else {
+    firstBetWon = false;
+  }
+
+  if (lifetimeStats) {
+    const mergedTotalTiles = Math.max(lifetimeStats.totalTilesPicked, totalTilesPicked);
+    return {
+      depositsCount: mergedTotalTiles,
+      totalDeposited: Math.max(lifetimeStats.totalDeposited, totalDeposited),
+      maxSingleBet: Math.max(lifetimeStats.maxSingleBet, maxSingleBet),
+      maxEpochSpend: Math.max(lifetimeStats.maxEpochSpend, maxEpochSpend),
+      totalTilesPicked: mergedTotalTiles,
+      uniqueTilesCount: Math.max(
+        tileSet.size,
+        countTileMaskBits(lifetimeStats.uniqueTilesMask | windowTilesMask),
+      ),
+      multiTileBets: Math.max(lifetimeStats.multiTileBets, multiTileBets),
+      uniqueEpochsCount: Math.max(lifetimeStats.uniqueEpochsCount, epochSet.size),
+      winsCount: Math.max(lifetimeStats.winsCount, winsCount),
+      maxReward: Math.max(lifetimeStats.maxReward, maxReward),
+      lossesCount: Math.max(lifetimeStats.lossesCount, lossesCount),
+      maxWinStreak: Math.max(lifetimeStats.maxWinStreak, maxWinStreak),
+      firstBetWon,
+      maxRewardToEpochBetRatio: Math.max(
+        lifetimeStats.maxRewardToEpochBetRatio,
+        maxRewardToEpochBetRatio,
+      ),
+    };
+  }
+
+  return {
+    depositsCount: totalTilesPicked,
+    totalDeposited,
+    maxSingleBet,
+    maxEpochSpend,
+    totalTilesPicked,
+    uniqueTilesCount: tileSet.size,
+    multiTileBets,
+    uniqueEpochsCount: epochSet.size,
+    winsCount,
+    maxReward,
+    lossesCount,
+    maxWinStreak,
+    firstBetWon,
+    maxRewardToEpochBetRatio,
+  };
 }
 
 function parseProgressPart(value: string): number {
@@ -191,6 +378,8 @@ export function useAnalyticsAchievements<TRarity extends string>({
   deposits,
   totalDeposited,
   serverFirstBetWon = false,
+  lifetimeStats: lifetimeStatsProp = null,
+  isHistoryTruncated,
   definitions,
   rarityById,
   defaultRarity,
@@ -199,116 +388,24 @@ export function useAnalyticsAchievements<TRarity extends string>({
     cleanupLegacyAchievementStorage();
   }, []);
 
-  const stats = useMemo<AchievementStats>(() => {
-    const list = deposits ?? [];
-    const tileSet = new Set<number>();
-    const epochSet = new Set<string>();
-    const resolvedEpochSet = new Set<string>();
-    const epochUniqueTiles = new Map<string, Set<number>>();
-    const epochSpend = new Map<string, number>();
-    const epochWon = new Set<string>();
-    const epochReward = new Map<string, number>();
-    let maxSingleBet = 0;
-    let maxEpochSpend = 0;
-    let totalTilesPicked = 0;
-    let multiTileBets = 0;
+  const storeLifetimeStats = useSyncExternalStore(
+    subscribeDepositLifetimeStats,
+    () => getDepositLifetimeStatsSnapshot(walletAddress),
+    () => null,
+  );
+  const effectiveLifetimeStats = lifetimeStatsProp ?? storeLifetimeStats;
 
-    for (const deposit of list) {
-      epochSet.add(deposit.epoch);
-      if (deposit.winningTile !== null) {
-        resolvedEpochSet.add(deposit.epoch);
-      }
-
-      const depositAmounts =
-        Array.isArray(deposit.amounts) && deposit.amounts.length > 0
-          ? deposit.amounts
-          : deposit.tileIds.length > 0
-            ? deposit.tileIds.map(() => deposit.amountNum / deposit.tileIds.length)
-            : [];
-
-      for (const amount of depositAmounts) {
-        if (Number.isFinite(amount) && amount > 0) {
-          maxSingleBet = Math.max(maxSingleBet, amount);
-        }
-      }
-
-      const nextEpochAmount = (epochSpend.get(deposit.epoch) ?? 0) + deposit.amountNum;
-      epochSpend.set(deposit.epoch, nextEpochAmount);
-      maxEpochSpend = Math.max(maxEpochSpend, nextEpochAmount);
-      totalTilesPicked += deposit.tileIds.length;
-      if (deposit.tileIds.length > 1) multiTileBets += 1;
-      for (const tileId of deposit.tileIds) tileSet.add(tileId);
-      const epochTiles = epochUniqueTiles.get(deposit.epoch) ?? new Set<number>();
-      for (const tileId of deposit.tileIds) epochTiles.add(tileId);
-      epochUniqueTiles.set(deposit.epoch, epochTiles);
-
-      const isWinningDeposit = deposit.winningTile !== null && deposit.tileIds.includes(deposit.winningTile);
-      if (isWinningDeposit) {
-        epochWon.add(deposit.epoch);
-        // Only attribute win payouts to win/multiplier achievements; Near-Miss rebates on losing tiles stay excluded.
-        if (deposit.reward !== null && deposit.reward > 0) {
-          epochReward.set(deposit.epoch, Math.max(epochReward.get(deposit.epoch) ?? 0, deposit.reward));
-        }
-      }
-    }
-
-    let maxReward = 0;
-    let maxRewardToEpochBetRatio = 0;
-    for (const [epoch, reward] of epochReward) {
-      maxReward = Math.max(maxReward, reward);
-      const epochBet = epochSpend.get(epoch) ?? 1;
-      if (epochBet > 0) {
-        maxRewardToEpochBetRatio = Math.max(maxRewardToEpochBetRatio, reward / epochBet);
-      }
-    }
-
-    const winsCount = epochWon.size;
-    let lossesCount = 0;
-    for (const epoch of resolvedEpochSet) {
-      if (!epochWon.has(epoch)) lossesCount += 1;
-    }
-
-    const sortedEpochs = [...epochSet].sort(compareAchievementEpochs);
-    let maxWinStreak = 0;
-    let currentStreak = 0;
-    for (const epoch of sortedEpochs) {
-      // Skip unresolved/live epochs so an in-progress round does not break an active win streak.
-      if (!resolvedEpochSet.has(epoch)) continue;
-      const uniqueTilesInEpoch = epochUniqueTiles.get(epoch)?.size ?? 0;
-      const isPrecisionRound = uniqueTilesInEpoch > 0 && uniqueTilesInEpoch <= 4;
-      if (isPrecisionRound && epochWon.has(epoch)) {
-        currentStreak += 1;
-        maxWinStreak = Math.max(maxWinStreak, currentStreak);
-      } else {
-        currentStreak = 0;
-      }
-    }
-
-    const earliestDeposit = list.toSorted(compareAchievementDepositOrder)[0];
-    const firstBetWon = Boolean(
-      serverFirstBetWon ||
-      (earliestDeposit
-        && earliestDeposit.winningTile !== null
-        && earliestDeposit.tileIds.includes(earliestDeposit.winningTile)),
-    );
-
-    return {
-      depositsCount: totalTilesPicked,
-      totalDeposited,
-      maxSingleBet,
-      maxEpochSpend,
-      totalTilesPicked,
-      uniqueTilesCount: tileSet.size,
-      multiTileBets,
-      uniqueEpochsCount: epochSet.size,
-      winsCount,
-      maxReward,
-      lossesCount,
-      maxWinStreak,
-      firstBetWon,
-      maxRewardToEpochBetRatio,
-    };
-  }, [deposits, serverFirstBetWon, totalDeposited]);
+  const stats = useMemo<AchievementStats>(
+    () =>
+      computeAchievementStats({
+        deposits,
+        totalDeposited,
+        serverFirstBetWon,
+        lifetimeStats: effectiveLifetimeStats,
+        isHistoryTruncated,
+      }),
+    [deposits, effectiveLifetimeStats, isHistoryTruncated, serverFirstBetWon, totalDeposited],
+  );
 
   const persisted = useMemo(
     () => loadPersistedAchievements(walletAddress),
@@ -319,11 +416,14 @@ export function useAnalyticsAchievements<TRarity extends string>({
     const nowIso = new Date().toISOString();
     const cards = definitions.map((definition) => {
       const unlockedNow = definition.unlocked(stats);
-      const unlockedAt = persisted.unlockedAt[definition.id] ?? (unlockedNow ? nowIso : null);
+      const isAuthoritativeFirstBloodMiss =
+        definition.id === "first_blood" && effectiveLifetimeStats?.firstBetWon === false;
+      const persistedAt = isAuthoritativeFirstBloodMiss ? undefined : persisted.unlockedAt[definition.id];
+      const unlockedAt = persistedAt ?? (unlockedNow ? nowIso : null);
       const progressLabel = definition.progress(stats);
       const progress = parseProgress(progressLabel);
       const rarity = rarityById[definition.id] ?? defaultRarity;
-      const unlocked = unlockedNow || Boolean(persisted.unlockedAt[definition.id]);
+      const unlocked = unlockedNow || Boolean(persistedAt);
       return {
         ...definition,
         iconSrc: definition.iconSrc ?? getAchievementIconSrc(definition.id),
@@ -338,7 +438,7 @@ export function useAnalyticsAchievements<TRarity extends string>({
     });
 
     return cards.toSorted((left, right) => (left.unlocked === right.unlocked ? 0 : left.unlocked ? -1 : 1));
-  }, [defaultRarity, definitions, persisted, rarityById, stats]);
+  }, [defaultRarity, definitions, effectiveLifetimeStats?.firstBetWon, persisted, rarityById, stats]);
 
   const unlockedCount = useMemo(
     () => achievementCards.filter((card) => card.unlocked).length,

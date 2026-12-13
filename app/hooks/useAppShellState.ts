@@ -154,6 +154,7 @@ export function useAppShellState(initialTab: TabId = "hub") {
   const [notices, setNotices] = useState<NoticeItem[]>([]);
   const noticeIdRef = useRef(1);
   const noticeTimeoutsRef = useRef<Map<number, number>>(new Map());
+  const lastPersistedHotTilesSigRef = useRef<string | null>(null);
 
   useEffect(() => {
     log.info("App", "mounted", createAppMountDiagnostic(window.location, readRequestedTab()));
@@ -233,13 +234,21 @@ export function useAppShellState(initialTab: TabId = "hub") {
       const next = readRequestedTab();
       return current === next ? current : next;
     });
-    setVisibleHotTiles(loadCachedHotTiles());
+    const cachedHotTiles = loadCachedHotTiles();
+    lastPersistedHotTilesSigRef.current = cachedHotTiles
+      .map((item) => `${item.tileId}:${item.wins}`)
+      .join(",");
+    setVisibleHotTiles(cachedHotTiles);
   }, []);
 
   const syncHotTiles = useCallback((hotTiles: HotTile[]) => {
+    const signature = hotTiles.map((item) => `${item.tileId}:${item.wins}`).join(",");
     if (hotTiles.length === 0) {
       setVisibleHotTiles((current) => (current.length === 0 ? current : []));
-      persistAppShellHotTiles(window.localStorage, hotTiles);
+      if (lastPersistedHotTilesSigRef.current !== "") {
+        lastPersistedHotTilesSigRef.current = "";
+        persistAppShellHotTiles(window.localStorage, hotTiles);
+      }
       return;
     }
     setVisibleHotTiles((current) => {
@@ -250,7 +259,10 @@ export function useAppShellState(initialTab: TabId = "hub") {
         );
       return unchanged ? current : hotTiles;
     });
-    persistAppShellHotTiles(window.localStorage, hotTiles);
+    if (lastPersistedHotTilesSigRef.current !== signature) {
+      lastPersistedHotTilesSigRef.current = signature;
+      persistAppShellHotTiles(window.localStorage, hotTiles);
+    }
   }, []);
 
   const dismissNotice = useCallback((id: number) => {

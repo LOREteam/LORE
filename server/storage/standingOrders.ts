@@ -246,7 +246,7 @@ export function syncStandingOrderBetsInTransaction(options?: { deferModelSync?: 
   const rawCurrentEpoch = getMetaNumber("currentEpoch");
   const currentEpoch = rawCurrentEpoch !== null && isSafePositiveInteger(rawCurrentEpoch) ? rawCurrentEpoch : 0;
 
-  const epochMap = new Map<number, { totalPool: string; resolvedBlock: number | null }>();
+  const epochMap = new Map<number, { totalPool: string; hasPositivePool: boolean; resolvedBlock: number | null }>();
   const epochRows = prepareCached(`
     SELECT epoch, total_pool, resolved_block
     FROM ${SCOPED_EPOCHS_TABLE}
@@ -256,8 +256,10 @@ export function syncStandingOrderBetsInTransaction(options?: { deferModelSync?: 
     const ep = Number(row.epoch ?? 0);
     if (!isSafePositiveInteger(ep)) continue;
     const rb = row.resolved_block == null ? null : Number(row.resolved_block);
+    const totalPool = String(row.total_pool ?? "0");
     epochMap.set(ep, {
-      totalPool: String(row.total_pool ?? "0"),
+      totalPool,
+      hasPositivePool: parseAmountWei(totalPool) > 0n,
       resolvedBlock: rb !== null && isSafePositiveInteger(rb) ? rb : null,
     });
   }
@@ -328,7 +330,7 @@ export function syncStandingOrderBetsInTransaction(options?: { deferModelSync?: 
       const epochRow = epochMap.get(epoch);
       let blockNumber: number;
       if (epochRow) {
-        if (parseAmountWei(epochRow.totalPool) <= 0n) continue;
+        if (!epochRow.hasPositivePool) continue;
         blockNumber = epochRow.resolvedBlock ?? order.blockNumber;
       } else {
         if (!(currentEpoch > 0 && epoch <= currentEpoch)) continue;

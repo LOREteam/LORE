@@ -13,7 +13,12 @@ import {
   markRouteInflightJoin,
   markRouteStaleServed,
 } from "../_lib/runtimeMetrics";
-import { getEpochMapByIds, getMetaNumber, getRecentEpochs } from "../../../server/storage";
+import {
+  getEpochMapByIds,
+  getMetaNumber,
+  getPublicReadModelRevision,
+  getRecentEpochs,
+} from "../../../server/storage";
 import {
   CONTRACT_ADDRESS,
   CONTRACT_DEPLOY_BLOCK,
@@ -77,12 +82,25 @@ function compactEpochRows(rows: Record<string, EpochRow | null>): Record<string,
 
 function parseRequestedEpochs(request: Request): RequestedEpochsParseResult {
   const search = new URL(request.url).searchParams.get("epochs");
-  return parseRequestedEpochsParam(search, parsePositiveIntegerParam, MAX_REQUESTED_EPOCHS);
+  const parsed = parseRequestedEpochsParam(search, parsePositiveIntegerParam, MAX_REQUESTED_EPOCHS);
+  if (!parsed.ok) return parsed;
+  return {
+    ok: true,
+    epochs: parsed.epochs.toSorted((a, b) => a - b),
+  };
 }
 
-function getCacheKey(requestedEpochs: number[]) {
-  if (requestedEpochs.length === 0) return "*";
-  return requestedEpochs.toSorted((a, b) => a - b).join(",");
+function getSafePublicReadModelRevision(): string {
+  try {
+    return getPublicReadModelRevision();
+  } catch {
+    return "0";
+  }
+}
+
+function getCacheKey(requestedEpochs: number[], revision = getSafePublicReadModelRevision()) {
+  if (requestedEpochs.length === 0) return `${revision}:*`;
+  return `${revision}:${requestedEpochs.join(",")}`;
 }
 
 async function resolveCachedCurrentEpoch(): Promise<number | null> {

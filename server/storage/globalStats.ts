@@ -145,18 +145,41 @@ export function writeGlobalStatsArchiveBaselineInTransaction(baseline: {
   );
 }
 
+function iterateStatementRows(
+  stmt: ReturnType<typeof prepareCached>,
+  ...params: Parameters<ReturnType<typeof prepareCached>["all"]>
+): Iterable<Record<string, unknown>> {
+  const maybeIterable = stmt as unknown as {
+    iterate?: (...args: unknown[]) => IterableIterator<Record<string, unknown>>;
+  };
+  if (typeof maybeIterable.iterate === "function") {
+    return maybeIterable.iterate(...params);
+  }
+  return stmt.all(...params) as Array<Record<string, unknown>>;
+}
+
 export function calculateGlobalStatsAggregateFromRaw(): GlobalStatsAggregate {
   const archivedBaseline = getGlobalStatsArchiveBaseline();
-  const betRows = prepareCached(`
+  let betVolumeWei = archivedBaseline.totalVolumeWei;
+  const betStmt = prepareCached(`
     SELECT total_amount
     FROM ${SCOPED_BETS_TABLE}
     WHERE scope = ?
-  `).all(CURRENT_STORAGE_SCOPE) as Array<Record<string, unknown>>;
-  const feeRows = prepareCached(`
+  `);
+  for (const row of iterateStatementRows(betStmt, CURRENT_STORAGE_SCOPE)) {
+    betVolumeWei += parseGlobalStatsAmountWei(row.total_amount);
+  }
+
+  let burnWei = archivedBaseline.totalBurnWei;
+  const feeStmt = prepareCached(`
     SELECT burn_amount
     FROM ${SCOPED_PROTOCOL_FEE_FLUSHES_TABLE}
     WHERE scope = ?
-  `).all(CURRENT_STORAGE_SCOPE) as Array<Record<string, unknown>>;
+  `);
+  for (const row of iterateStatementRows(feeStmt, CURRENT_STORAGE_SCOPE)) {
+    burnWei += parseGlobalStatsAmountWei(row.burn_amount);
+  }
+
   const resolved = prepareCached(`
     SELECT COUNT(*) AS count
     FROM ${SCOPED_EPOCHS_TABLE}
@@ -164,20 +187,8 @@ export function calculateGlobalStatsAggregateFromRaw(): GlobalStatsAggregate {
   `).get(CURRENT_STORAGE_SCOPE) as { count?: unknown } | undefined;
 
   return {
-    totalVolumeWei: (
-      archivedBaseline.totalVolumeWei +
-      betRows.reduce(
-        (total, row) => total + parseGlobalStatsAmountWei(row.total_amount),
-        0n,
-      )
-    ).toString(),
-    totalBurnWei: (
-      archivedBaseline.totalBurnWei +
-      feeRows.reduce(
-        (total, row) => total + parseGlobalStatsAmountWei(row.burn_amount),
-        0n,
-      )
-    ).toString(),
+    totalVolumeWei: betVolumeWei.toString(),
+    totalBurnWei: burnWei.toString(),
     resolvedEpochs:
       archivedBaseline.resolvedEpochs +
       parseSafeNonNegativeCount(resolved?.count ?? 0, "raw global stats epoch count"),

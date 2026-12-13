@@ -29,12 +29,13 @@ export function usePageEpochPresentation({
   const prevRevealRef = useRef(false);
 
   useEffect(() => {
-    if (prevRevealRef.current && !isRevealing) {
+    const wasRevealing = prevRevealRef.current;
+    prevRevealRef.current = isRevealing;
+    if (wasRevealing && !isRevealing) {
       setRevealJustEnded(true);
       const timeoutId = setTimeout(() => setRevealJustEnded(false), 2000);
       return () => clearTimeout(timeoutId);
     }
-    prevRevealRef.current = isRevealing;
   }, [isRevealing]);
 
   const roundEnded = blocksLeft != null ? blocksLeft === 0 : timeLeft === 0;

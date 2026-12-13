@@ -134,14 +134,17 @@ export async function GET(request: Request) {
   }
 
   const now = Date.now();
+  const currentWatermark = getRecentWinsDataWatermark();
   const freshCache = recentWinsCache;
-  if (isFreshReadModelCache(freshCache, now)) {
+  if (
+    recentWinsCacheWatermark === currentWatermark &&
+    isFreshReadModelCache(freshCache, now)
+  ) {
     markRouteCacheHit(ROUTE_METRIC_KEY);
     finishRouteMetric(metric, 200);
     return jsonNoStore(freshCache.payload);
   }
 
-  const currentWatermark = getRecentWinsDataWatermark();
   const snapshot = !recentWinsCache ? hydrateRecentWinsSnapshot(currentWatermark) : null;
   if (snapshot) {
     markRouteCacheHit(ROUTE_METRIC_KEY);

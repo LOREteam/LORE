@@ -209,16 +209,6 @@ html[data-page-visible="false"] *::after {
   50% { opacity: 0.95; transform: scaleX(1.04); }
 }
 
-@keyframes shatter-ring {
-  0% { transform: scale(0.78); opacity: 0.95; }
-  100% { transform: scale(1.55); opacity: 0; }
-}
-
-@keyframes shatter-ember {
-  0% { transform: translate3d(0, 0, 0) scale(1); opacity: 1; }
-  100% { transform: translate3d(var(--tx, 24px), var(--ty, -24px), 0) scale(0.4); opacity: 0; }
-}
-
 @keyframes crystal-breathe {
   0%, 100% { opacity: 0.92; transform: translateY(0); }
   50% { opacity: 1; transform: translateY(-1px); }
@@ -324,8 +314,8 @@ html[data-tutorial-open="true"] #lore-chat-panel {
 
 .ui-parchment-surface {
   isolation: isolate;
-  background-color: var(--parchment-fallback, #c8ab7c);
-  border-radius: 0.625rem;
+  background-color: transparent;
+  border-radius: 0;
   border-color: transparent;
   color: #1e1610;
 }
@@ -430,16 +420,206 @@ html[data-tutorial-open="true"] #lore-chat-panel {
   transform: scale(0.97);
 }
 
-.animate-shatter-ring {
-  animation: shatter-ring 0.68s var(--ease-out) forwards;
-}
-
-.animate-shatter-ember {
-  animation: shatter-ember 0.78s var(--ease-out) forwards;
-}
-
 .animate-crystal-breathe {
   animation: crystal-breathe 2.6s ease-in-out infinite;
+}
+
+/* ══════ ODOMETER, LIVING KAEL, RUNIC SWEEP & SHATTER VFX ══════ */
+
+@keyframes lore-odometer-up {
+  0% { transform: translateY(62%); opacity: 0; }
+  100% { transform: translateY(0); opacity: 1; }
+}
+
+@keyframes lore-odometer-down {
+  0% { transform: translateY(-62%); opacity: 0; }
+  100% { transform: translateY(0); opacity: 1; }
+}
+
+@keyframes lore-odometer-flash-gold {
+  0% { filter: brightness(1.45) drop-shadow(0 0 10px rgba(251, 191, 36, 0.85)); }
+  100% { filter: none; }
+}
+
+@keyframes lore-odometer-flash-violet {
+  0% { filter: brightness(1.45) drop-shadow(0 0 10px rgba(192, 132, 252, 0.85)); }
+  100% { filter: none; }
+}
+
+@keyframes lore-odometer-flash-emerald {
+  0% { filter: brightness(1.38) drop-shadow(0 0 10px rgba(52, 211, 153, 0.8)); }
+  100% { filter: none; }
+}
+
+.lore-odometer-roll-up {
+  animation: lore-odometer-up 290ms var(--ease-out) both;
+}
+
+.lore-odometer-roll-down {
+  animation: lore-odometer-down 290ms var(--ease-out) both;
+}
+
+.lore-odometer-flash-gold {
+  animation: lore-odometer-flash-gold 460ms ease-out both;
+}
+
+.lore-odometer-flash-violet {
+  animation: lore-odometer-flash-violet 460ms ease-out both;
+}
+
+.lore-odometer-flash-emerald,
+.lore-odometer-flash-neutral {
+  animation: lore-odometer-flash-emerald 460ms ease-out both;
+}
+
+@keyframes lore-kael-breathe {
+  0%, 100% { transform: translateY(0) scaleY(1); }
+  50% { transform: translateY(-2px) scaleY(1.012); }
+}
+
+@keyframes lore-kael-crystal-glint {
+  0%, 100% { opacity: 0.48; transform: translate(-50%, -50%) scale(0.95); }
+  50% { opacity: 0.92; transform: translate(-50%, -50%) scale(1.08); }
+}
+
+.lore-kael-breathe {
+  animation: lore-kael-breathe 4.2s ease-in-out infinite;
+}
+
+.lore-kael-crystal-glint {
+  animation: lore-kael-crystal-glint 3.1s ease-in-out infinite;
+}
+
+@keyframes lore-board-impact {
+  0%, 100% { transform: translate3d(0, 0, 0); }
+  16% { transform: translate3d(-4px, 2.5px, 0); }
+  36% { transform: translate3d(4px, -2.5px, 0); }
+  58% { transform: translate3d(-2.5px, 1.5px, 0); }
+  80% { transform: translate3d(1.5px, -1px, 0); }
+}
+
+.lore-board-impact {
+  animation: lore-board-impact 320ms var(--ease-out);
+}
+
+@keyframes lore-board-impact-epic {
+  0%, 100% { transform: translate3d(0, 0, 0); }
+  12% { transform: translate3d(-6px, 4px, 0); }
+  28% { transform: translate3d(6px, -3.5px, 0); }
+  46% { transform: translate3d(-4px, 2.5px, 0); }
+  64% { transform: translate3d(3px, -2px, 0); }
+  82% { transform: translate3d(-1.5px, 1px, 0); }
+}
+
+.lore-board-impact-epic {
+  animation: lore-board-impact-epic 400ms var(--ease-out);
+}
+
+@keyframes lore-win-sheen {
+  0% { transform: translateX(-140%) skewX(-20deg); opacity: 0; }
+  18% { opacity: 0.9; }
+  65% { opacity: 0.7; }
+  100% { transform: translateX(240%) skewX(-20deg); opacity: 0; }
+}
+
+.lore-win-sheen-sweep {
+  animation: lore-win-sheen 1.95s ease-in-out infinite;
+}
+
+@keyframes lore-win-breathe {
+  0%, 100% { opacity: 0.55; transform: scale(0.98); }
+  50% { opacity: 1; transform: scale(1.04); }
+}
+
+.lore-win-breathe {
+  animation: lore-win-breathe 1.65s ease-in-out infinite;
+}
+
+@keyframes lore-geode-rays-spin {
+  0% { transform: rotate(0deg); }
+  100% { transform: rotate(360deg); }
+}
+
+.lore-geode-rays {
+  animation: lore-geode-rays-spin 14s linear infinite;
+}
+
+@keyframes lore-timer-shimmer {
+  0%, 42% { transform: translate3d(-10%, 0, 0); opacity: 0; }
+  48% { opacity: 1; }
+  92% { opacity: 1; }
+  100% { transform: translate3d(420%, 0, 0); opacity: 0; }
+}
+
+.lore-timer-shimmer {
+  animation: lore-timer-shimmer 3.6s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
+@keyframes lore-vein-flow-a {
+  0% { transform: translate3d(-50%, -50%, 0); }
+  100% { transform: translate3d(0%, 0%, 0); }
+}
+
+.lore-vein-flow-a {
+  animation: lore-vein-flow-a var(--vein-flow-a-dur, 3.2s) linear infinite;
+}
+
+@keyframes lore-vein-flow-b {
+  0% { transform: translate3d(0%, -50%, 0); }
+  100% { transform: translate3d(-50%, 0%, 0); }
+}
+
+.lore-vein-flow-b {
+  animation: lore-vein-flow-b var(--vein-flow-b-dur, 4.2s) linear infinite;
+}
+
+@keyframes lore-vein-core-pulse {
+  0%, 100% { opacity: 0.84; }
+  50% { opacity: 1; }
+}
+
+.lore-vein-core-pulse {
+  animation: lore-vein-core-pulse var(--vein-pulse-dur, 2.8s) ease-in-out infinite;
+}
+
+.lore-tile-3d-stage {
+  transform-style: preserve-3d;
+  transition: transform 160ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes lore-mote-rise {
+  0% { transform: translate3d(0, 8px, 0) scale(0.5); opacity: 0; }
+  25% { opacity: 0.95; }
+  80% { opacity: 0.75; }
+  100% { transform: translate3d(var(--mx, 6px), -28px, 0) scale(1.1); opacity: 0; }
+}
+
+.lore-mote-rise {
+  animation: lore-mote-rise 1.45s ease-out infinite;
+}
+
+@keyframes lore-crystal-chip {
+  0% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) rotate(0deg) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(var(--cx, 28px), var(--cy, -26px), 0) rotate(var(--cr, 95deg)) scale(0.25);
+  }
+}
+
+.lore-crystal-chip {
+  animation: lore-crystal-chip 620ms var(--ease-out) forwards;
+}
+
+@keyframes lore-wax-ring {
+  0% { opacity: 0.85; transform: scale(0.72); }
+  100% { opacity: 0; transform: scale(1.65); }
+}
+
+.lore-wax-ring {
+  animation: lore-wax-ring 480ms var(--ease-out) forwards;
 }
 
 .chain-feed {
@@ -491,8 +671,9 @@ html[data-tutorial-open="true"] #lore-chat-panel {
 }
 
 .ore-tile-resolving-dim {
-  opacity: 0.48;
-  transition: none;
+  filter: brightness(0.36) saturate(0.42);
+  opacity: 0.94;
+  transition: filter 220ms ease, opacity 220ms ease;
 }
 
 /* ══════ BET CONTROLS & JACKPOT CONTAINERS ══════ */

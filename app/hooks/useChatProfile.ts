@@ -40,7 +40,8 @@ function saveProfile(walletAddress: string | null, profile: ChatProfile) {
 export function useChatProfile(walletAddress: string | null, auth?: ChatAuthControls) {
   const normalizedWallet = normalizeChatAuthAddress(walletAddress);
   const [profile, setProfile] = useState<ChatProfile>(() => loadProfile(normalizedWallet));
-  const localAuth = useChatAuth(walletAddress, "Verify wallet for chat profile");
+  // T-41: Avoid duplicate auth listeners/timers when the caller already shares ChatAuthControls.
+  const localAuth = useChatAuth(auth ? null : walletAddress, "Verify wallet for chat profile");
   const { ensureChatAuth, refreshAuth, clearAuth } = auth ?? localAuth;
   const lastSyncedProfileRef = useRef<string | null>(null);
 

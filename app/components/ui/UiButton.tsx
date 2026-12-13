@@ -17,21 +17,21 @@ type UiButtonSize = "xs" | "sm" | "md";
 
 const variantClasses: Record<UiButtonVariant, string> = {
   primary:
-    "border-emerald-400/55 bg-[#1b3a2e] text-[#f3ece1] hover:border-emerald-300/80 hover:bg-[#224839] hover:text-white",
+    "border-amber-300/55 bg-linear-to-b from-[#1f4e4a] via-[#173c39] to-[#0f2927] text-[#fff6e3] shadow-[inset_0_1px_0_rgba(254,240,138,0.28),0_3px_8px_rgba(0,0,0,0.48)] hover:border-amber-200/80 hover:brightness-114 hover:text-white",
   secondary:
-    "border-[#8c6b4d]/38 bg-[#201a24] text-[#f3ece1] hover:border-amber-300/55 hover:bg-[#2a222f] hover:text-white",
+    "border-[#8c6b4d]/45 bg-linear-to-b from-[#282a32] to-[#1a1c22] text-[#f3ece1] shadow-[inset_0_1px_0_rgba(255,236,204,0.14),0_2px_6px_rgba(0,0,0,0.45)] hover:border-amber-300/55 hover:brightness-110 hover:text-white",
   ghost:
-    "border-[#f3ece1]/14 bg-[#17141d] text-[#cbbda9] hover:border-[#f3ece1]/28 hover:bg-[#221e2b] hover:text-[#f3ece1]",
+    "border-[#6f665a]/32 bg-[#17191f]/90 text-[#d3c5b2] shadow-[inset_0_1px_0_rgba(255,240,214,0.06)] hover:border-[#9e7d5c]/50 hover:bg-[#22252d] hover:text-[#fff6e6]",
   success:
-    "border-emerald-400/50 bg-[#143026] text-emerald-100 hover:border-emerald-300/75 hover:bg-[#1a3e31] hover:text-white",
+    "border-emerald-400/55 bg-linear-to-b from-[#183d30] to-[#102920] text-emerald-100 shadow-[inset_0_1px_0_rgba(167,243,208,0.22),0_2px_6px_rgba(0,0,0,0.45)] hover:border-emerald-300/80 hover:brightness-112 hover:text-white",
   danger:
-    "border-red-400/55 bg-[#461b1f] text-red-100 hover:border-red-300/75 hover:bg-[#592227] hover:text-white",
+    "border-red-400/55 bg-linear-to-b from-[#542126] to-[#391418] text-red-100 shadow-[inset_0_1px_0_rgba(254,202,202,0.2),0_2px_6px_rgba(0,0,0,0.48)] hover:border-red-300/80 hover:brightness-112 hover:text-white",
   warning:
-    "border-amber-400/50 bg-[#3a2a14] text-amber-100 hover:border-amber-300/75 hover:bg-[#4b361a] hover:text-amber-50",
+    "border-amber-300/58 bg-linear-to-b from-[#453117] to-[#2c1e0d] text-amber-100 shadow-[inset_0_1px_0_rgba(254,240,138,0.26),0_2px_6px_rgba(0,0,0,0.48)] hover:border-amber-200/80 hover:brightness-112 hover:text-amber-50",
   sky:
-    "border-cyan-400/45 bg-[#152d38] text-cyan-100 hover:border-cyan-300/70 hover:bg-[#1c3b49] hover:text-white",
+    "border-cyan-400/50 bg-linear-to-b from-[#1a3746] to-[#11242e] text-cyan-100 shadow-[inset_0_1px_0_rgba(165,243,252,0.22),0_2px_6px_rgba(0,0,0,0.45)] hover:border-cyan-300/75 hover:brightness-112 hover:text-white",
   locked:
-    "border-[#f3ece1]/18 bg-[#221f27] text-[#cbbda9] hover:bg-[#292530]",
+    "border-[#5c5650]/35 bg-[#202229] text-[#bfb3a2] hover:bg-[#272a32]",
   pending:
     "border-amber-400/45 bg-[#332615] text-amber-200 hover:bg-[#3f2f1a]",
 };
@@ -68,7 +68,7 @@ export function UiButton({
       disabled={disabled || loading}
       aria-busy={loading || undefined}
       className={cn(
-        "inline-flex items-center justify-center gap-2 border font-semibold transition-[color,background-color,border-color,transform] duration-150 active:scale-[0.985] disabled:opacity-55 disabled:cursor-not-allowed touch-manipulation select-none",
+        "inline-flex items-center justify-center gap-2 border font-semibold transition-[color,background-color,border-color,filter,transform] duration-150 active:scale-[0.985] disabled:opacity-55 disabled:cursor-not-allowed touch-manipulation select-none",
         uiTokens.focusRing,
         variantClasses[variant],
         sizeClasses[size],

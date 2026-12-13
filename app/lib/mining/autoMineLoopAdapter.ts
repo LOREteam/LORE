@@ -22,6 +22,7 @@ import type {
 } from "./autoMineLoopModel";
 import type { GasOverrides } from "../../hooks/useMining.types";
 import type { PendingBetState } from "../../hooks/useMining.stateTypes";
+import type { SessionExecutionTransport } from "../sessionExecutionTransport";
 
 type SessionRefreshFn = () => Promise<void>;
 
@@ -82,7 +83,8 @@ interface CreateAutoMineLoopAdapterOptions {
     expectedEpoch?: bigint,
   ) => Promise<"confirmed" | "pending">;
   readClient: () => PublicClient | undefined;
-  readSilentSend: () => unknown;
+  readSilentSend?: () => unknown;
+  readSessionTransport?: () => SessionExecutionTransport | null | undefined;
   renewLock: () => void;
   rounds: number;
   secureRandom: (max: number) => number;
@@ -143,6 +145,7 @@ export function createAutoMineLoopAdapter({
   placeBetsSilent,
   readClient,
   readSilentSend,
+  readSessionTransport,
   renewLock,
   rounds,
   secureRandom,
@@ -241,6 +244,7 @@ export function createAutoMineLoopAdapter({
         placeBetsSilent,
         publicClient: command.client,
         readSilentSend,
+        readSessionTransport,
         rounds,
         singleAmountRaw,
         tilesToBet: command.tilesToBet,

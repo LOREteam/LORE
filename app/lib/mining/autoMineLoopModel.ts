@@ -101,13 +101,13 @@ export function reduceAutoMineLoopEvent(
     case "round-epoch-ended":
       return {
         ...state,
-        roundIndex: state.roundIndex + 1,
+        roundIndex: state.roundIndex,
         lastPlacedEpoch: event.liveEpoch,
         networkRetries: 0,
-        progressMessage: `${state.roundIndex + 1} / ${state.rounds} - epoch #${event.liveEpoch} skipped (ended); ${formatCyclesLeft(Math.max(0, state.rounds - state.roundIndex - 1))}`,
+        progressMessage: `${state.roundIndex + 1} / ${state.rounds} - epoch #${event.liveEpoch} skipped (ended); ${formatCyclesLeft(Math.max(0, state.rounds - state.roundIndex))}`,
         selection: { tiles: [], epoch: null },
         sessionCheckpoint: {
-          nextRoundIndex: state.roundIndex + 1,
+          nextRoundIndex: state.roundIndex,
           lastPlacedEpoch: event.liveEpoch.toString(),
         },
       };

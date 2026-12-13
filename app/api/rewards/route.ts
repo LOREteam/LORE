@@ -19,6 +19,7 @@ import {
   createPublicReadModelJsonResponse,
   parsePublicRewardsEpochs,
 } from "../_lib/publicReadModelPolicy";
+import { getPublicReadModelRevision } from "../../../server/storage";
 
 type RewardsRequest = {
   user?: unknown;
@@ -92,7 +93,13 @@ export async function POST(request: Request) {
       return jsonNoStore({ error: parsedEpochs.error }, 400);
     }
     const epochs = parsedEpochs.epochs;
-    const cacheKey = `${user}:${epochs.toSorted((a, b) => a - b).join(",")}`;
+    let readModelRevision = "0";
+    try {
+      readModelRevision = getPublicReadModelRevision();
+    } catch {
+      readModelRevision = `dirty-${Date.now()}`;
+    }
+    const cacheKey = `${readModelRevision}:${user}:${epochs.toSorted((a, b) => a - b).join(",")}`;
     const now = Date.now();
     const cached = rewardsRouteCache.getFresh(cacheKey, now);
     if (cached) {

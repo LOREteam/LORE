@@ -24,6 +24,8 @@ import { HeaderWalletCard } from "./header/HeaderWalletCard";
 import type { JackpotDisplayInfo } from "./header/types";
 import type { TabId } from "../lib/types";
 import { UI_ASSETS } from "../../config/uiAssets";
+import { dispatchKaelReaction } from "../lib/kaelPreferences";
+import { OdometerNumber } from "./OdometerNumber";
 import { preloadRasterAssets, RasterIcon, RasterLayer } from "./ui/RasterAsset";
 
 const MAX_BROWSER_TIMEOUT_MS = 2_147_483_647;
@@ -34,9 +36,6 @@ const UTC_HMS_FORMATTER = new Intl.DateTimeFormat("en-GB", {
   hour12: false,
   timeZone: "UTC",
 });
-// Exact measured inner crystal slanted edges [topPct, botPct] for solid timer-bar-*.webp (640x104)
-const TIMER_BAR_LEFT_EDGE: readonly [number, number] = [15.85, 1.65];
-const TIMER_BAR_RIGHT_EDGE: readonly [number, number] = [98.1, 84.25];
 const DEMO_JACKPOT_INFO: JackpotDisplayInfo = {
   dailyPool: 1250,
   weeklyPool: 14800,
@@ -49,16 +48,6 @@ const DEMO_JACKPOT_INFO: JackpotDisplayInfo = {
   surgeActiveRounds: 42,
   grandActiveRounds: 1440,
 };
-
-function interpolateTimerSeam(ratio: number): readonly [number, number] {
-  const clamped = Math.min(1, Math.max(0, ratio));
-  if (clamped <= 0) return [0, 0];
-  if (clamped >= 1) return [100, 100];
-  return [
-    Number((TIMER_BAR_LEFT_EDGE[0] + (TIMER_BAR_RIGHT_EDGE[0] - TIMER_BAR_LEFT_EDGE[0]) * clamped).toFixed(2)),
-    Number((TIMER_BAR_LEFT_EDGE[1] + (TIMER_BAR_RIGHT_EDGE[1] - TIMER_BAR_LEFT_EDGE[1]) * clamped).toFixed(2)),
-  ];
-}
 
 const PrivyModalStatusBridge = dynamic(() => import("./PrivyModalStatusBridge"), { ssr: false });
 
@@ -180,22 +169,41 @@ export const Header = React.memo(function Header({
   useEffect(() => {
     mountedRef.current = true;
     setHydrated(true);
-    preloadRasterAssets([
-      UI_ASSETS.header.crestForge,
-      UI_ASSETS.header.crestMoon,
-      UI_ASSETS.header.bannerForge,
-      UI_ASSETS.header.bannerMoon,
-      UI_ASSETS.header.timerBarEmpty,
-      UI_ASSETS.header.timerBarLit,
-      UI_ASSETS.header.timerBarUrgent,
-      UI_ASSETS.header.panelStone,
-      UI_ASSETS.header.panelWallet,
-      UI_ASSETS.header.statusMining,
-      UI_ASSETS.header.statusSealing,
-      UI_ASSETS.header.statusKeeper,
-    ]);
+    const runPreload = () => {
+      preloadRasterAssets([
+        UI_ASSETS.header.crestForge,
+        UI_ASSETS.header.crestMoon,
+        UI_ASSETS.header.bannerForge,
+        UI_ASSETS.header.bannerMoon,
+        UI_ASSETS.header.timerBarEmpty,
+        UI_ASSETS.header.timerBarLit,
+        UI_ASSETS.header.timerBarUrgent,
+        UI_ASSETS.header.panelStone,
+        UI_ASSETS.header.panelWallet,
+        UI_ASSETS.header.statusMining,
+        UI_ASSETS.header.statusSealing,
+        UI_ASSETS.header.statusKeeper,
+        UI_ASSETS.betPanel.btnStoneConnect,
+        UI_ASSETS.betPanel.tabStoneIdle,
+        UI_ASSETS.betPanel.tabStoneActiveGold,
+        UI_ASSETS.betPanel.tabStoneActiveCyan,
+      ]);
+    };
+    const idleApi = window as unknown as {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    let cancelPreload: () => void;
+    if (typeof idleApi.requestIdleCallback === "function") {
+      const idleId = idleApi.requestIdleCallback(runPreload, { timeout: 2000 });
+      cancelPreload = () => idleApi.cancelIdleCallback?.(idleId);
+    } else {
+      const timerId = window.setTimeout(runPreload, 1200);
+      cancelPreload = () => window.clearTimeout(timerId);
+    }
     return () => {
       mountedRef.current = false;
+      cancelPreload();
     };
   }, []);
 
@@ -266,7 +274,7 @@ export const Header = React.memo(function Header({
   );
   const isHubTab = !activeTab || activeTab === "hub";
   const isNonHubTab = Boolean(activeTab && activeTab !== "hub");
-  const isDemoRoundActive = Boolean(demoRound) && isHubTab;
+  const isDemoRoundActive = Boolean(demoRound);
   const demoDurationSec = Math.max(1, demoRound?.durationSec ?? 15);
   const showNumericTimer = isDemoRoundActive || roundPresentation.timerDisplay === "countdown";
   const epochHeadingLabel = isDemoRoundActive ? "Demo" : roundPresentation.epochHeading;
@@ -348,22 +356,11 @@ export const Header = React.memo(function Header({
       .catch(() => {});
   }, [embeddedWalletAddress]);
   const activeJackpotInfo = isDemoRoundActive ? DEMO_JACKPOT_INFO : jackpotInfo;
-  const effectiveRolloverAmount = isDemoRoundActive ? 0 : rolloverAmount;
   const effectiveLiveStateReady = isDemoRoundActive ? true : liveStateReady;
   const effectiveColdBootDefaults = isDemoRoundActive ? false : coldBootDefaults;
-  const mobileDisplayRollover =
-    effectiveRolloverAmount > 0
-      ? effectiveRolloverAmount
-      : !effectiveLiveStateReady && effectiveColdBootDefaults && realTotalStaked > 0
-        ? realTotalStaked
-        : 0;
   const mobileTotalPoolDisplay = useMemo(
     () => formatCompactTokenDisplay(realTotalStaked, { decimals: 2 }),
     [realTotalStaked],
-  );
-  const mobileRolloverDisplay = useMemo(
-    () => formatCompactTokenDisplay(mobileDisplayRollover, { decimals: 2 }),
-    [mobileDisplayRollover],
   );
 
   const statusVisualKind: StatusMedallionKind = isDemoRoundActive
@@ -388,6 +385,25 @@ export const Header = React.memo(function Header({
           ? "muted"
           : "emerald";
 
+  const tensionNotifiedEpochRef = useRef<string | null>(null);
+  const currentTensionEpochKey = isDemoRoundActive
+    ? `demo:${demoRound?.round ?? 0}`
+    : (displayedEpoch ?? null);
+  const isFinalTenSeconds = isDemoRoundActive
+    ? Boolean(demoRound && !demoRound.isRevealing && demoRound.timeLeft > 0 && demoRound.timeLeft <= 5)
+    : Boolean(
+        showBlockCountdown
+          ? blocksLeftVal > 0 && blocksLeftVal <= 5
+          : showNumericTimer && timeLeft > 0 && timeLeft <= 10,
+      );
+
+  useEffect(() => {
+    if (!isFinalTenSeconds || !currentTensionEpochKey || !isPageVisible) return;
+    if (tensionNotifiedEpochRef.current === currentTensionEpochKey) return;
+    tensionNotifiedEpochRef.current = currentTensionEpochKey;
+    dispatchKaelReaction({ kind: "tension" });
+  }, [currentTensionEpochKey, isFinalTenSeconds, isPageVisible]);
+
   return (
     <>
       <PrivyModalStatusBridge onChange={handlePrivyModalStatusChange} />
@@ -403,6 +419,7 @@ export const Header = React.memo(function Header({
                 initialNowMs={initialNowMs}
                 isPageVisible={isPageVisible}
                 jackpotHistory={jackpotHistory}
+                reducedMotion={reducedMotion}
               />
             ) : (
               <div
@@ -413,7 +430,7 @@ export const Header = React.memo(function Header({
                 {[UI_ASSETS.header.bannerForge, UI_ASSETS.header.bannerMoon].map((bannerSrc, idx) => (
                   <div
                     key={idx}
-                    className="jackpot-vault-card relative overflow-visible border-0 bg-transparent drop-shadow-[0_6px_12px_rgba(0,0,0,0.62)]"
+                    className="jackpot-vault-card relative overflow-visible border-0 bg-transparent"
                   >
                     <div className="pointer-events-none absolute inset-0 overflow-visible">
                       <RasterLayer src={bannerSrc} fit="fill" />
@@ -592,19 +609,15 @@ export const Header = React.memo(function Header({
                         className="lore-hud-number lore-stone-text truncate text-[13px] font-bold text-[#fff8ec]"
                         title={`${mobileTotalPoolDisplay.full} LINEA`}
                       >
-                        {mobileTotalPoolDisplay.compact}{" "}
+                        <OdometerNumber
+                          value={mobileTotalPoolDisplay.compact}
+                          tone="gold"
+                          reducedMotion={reducedMotion}
+                        />{" "}
                         <span className="lore-display text-[11px] font-bold text-amber-200">LINEA</span>
                       </span>
                     ) : (
                       <span className="inline-block h-3.5 w-16 animate-pulse rounded bg-white/10" />
-                    )}
-                    {mobileDisplayRollover > 0 && (
-                      <span
-                        className="lore-hud-number shrink-0 text-[11px] font-bold text-emerald-300"
-                        title={`Rollover +${mobileRolloverDisplay.full} LINEA`}
-                      >
-                        +{mobileRolloverDisplay.compact} rollover
-                      </span>
                     )}
                   </div>
                 </div>
@@ -692,40 +705,51 @@ const CrystalFuseTimerBar = React.memo(function CrystalFuseTimerBar({
   title?: string;
 }) {
   const safeTotal = total !== null && total > 0 ? total : Math.max(10, remaining);
-  const ratio = isSealing ? 0 : Math.min(1, Math.max(0, remaining / safeTotal));
-  const isUrgent = !isSealing && ratio > 0 && ratio <= 0.28;
-  const isActive = ratio > 0;
+  const discreteRatio = isSealing ? 0 : Math.min(1, Math.max(0, remaining / safeTotal));
+  const isUrgent = !isSealing && discreteRatio > 0 && discreteRatio <= 0.28;
+  const isActive = !isSealing && discreteRatio > 0.002;
 
-  const [seamTop, seamBot] = interpolateTimerSeam(ratio);
-  const clipPath = !isActive
-    ? `polygon(0% 0%, ${TIMER_BAR_LEFT_EDGE[0]}% 0%, ${TIMER_BAR_LEFT_EDGE[1]}% 100%, 0% 100%)`
-    : ratio >= 1
-      ? "polygon(0% 0%, 100% 0%, 100% 100%, 0% 100%)"
-      : `polygon(0% 0%, ${seamTop}% 0%, ${seamBot}% 100%, 0% 100%)`;
+  const lastRemainingRef = useRef(remaining);
+  const lastTickTimeRef = useRef<number>(0);
+  const cadenceMsRef = useRef<number>(1100);
+  const [transitionDurationMs, setTransitionDurationMs] = useState(0);
+
+  useEffect(() => {
+    if (reducedMotion || !isPageVisible || isSealing || remaining <= 0) {
+      lastRemainingRef.current = remaining;
+      setTransitionDurationMs(0);
+      return;
+    }
+
+    const now = performance.now();
+    const prevRem = lastRemainingRef.current;
+    const isNewRoundReset = remaining > prevRem + 1;
+    if (prevRem > remaining && lastTickTimeRef.current > 0) {
+      const elapsed = now - lastTickTimeRef.current;
+      const perUnit = elapsed / Math.max(1, prevRem - remaining);
+      if (perUnit >= 650 && perUnit <= 2800) {
+        cadenceMsRef.current = cadenceMsRef.current * 0.45 + perUnit * 0.55;
+      }
+    }
+    lastRemainingRef.current = remaining;
+    lastTickTimeRef.current = now;
+
+    if (isNewRoundReset) {
+      setTransitionDurationMs(0);
+    } else {
+      setTransitionDurationMs(Math.round(Math.max(450, Math.min(1800, cadenceMsRef.current))));
+    }
+  }, [remaining, isSealing, reducedMotion, isPageVisible]);
 
   const activeSpriteSrc = isUrgent ? UI_ASSETS.header.timerBarUrgent : UI_ASSETS.header.timerBarLit;
-  const edgeXTop = Number((seamTop + (seamBot - seamTop) * 0.18).toFixed(2));
-  const edgeXBot = Number((seamTop + (seamBot - seamTop) * 0.82).toFixed(2));
-  const leftInnerTop = Number(
-    (TIMER_BAR_LEFT_EDGE[0] + (TIMER_BAR_LEFT_EDGE[1] - TIMER_BAR_LEFT_EDGE[0]) * 0.18).toFixed(2),
-  );
-  const leftInnerBot = Number(
-    (TIMER_BAR_LEFT_EDGE[0] + (TIMER_BAR_LEFT_EDGE[1] - TIMER_BAR_LEFT_EDGE[0]) * 0.82).toFixed(2),
-  );
-  const rightInnerTop =
-    ratio >= 1
-      ? Number(
-          (TIMER_BAR_RIGHT_EDGE[0] + (TIMER_BAR_RIGHT_EDGE[1] - TIMER_BAR_RIGHT_EDGE[0]) * 0.18).toFixed(2),
-        )
-      : edgeXTop;
-  const rightInnerBot =
-    ratio >= 1
-      ? Number(
-          (TIMER_BAR_RIGHT_EDGE[0] + (TIMER_BAR_RIGHT_EDGE[1] - TIMER_BAR_RIGHT_EDGE[0]) * 0.82).toFixed(2),
-        )
-      : edgeXBot;
-  const shimmerClipPath = `polygon(${leftInnerTop}% 20%, ${rightInnerTop}% 20%, ${rightInnerBot}% 80%, ${leftInnerBot}% 80%)`;
-  const seamSlantDx = Number((edgeXBot - edgeXTop).toFixed(2));
+  const showFrontier = !isSealing && discreteRatio > 0.015 && discreteRatio < 0.992;
+  const hiddenPct = ((1 - discreteRatio) * 100).toFixed(2);
+  const drawerTransform = `translate3d(-${hiddenPct}%, 0, 0)`;
+  const counterTransform = `translate3d(${hiddenPct}%, 0, 0)`;
+  const transitionTiming =
+    transitionDurationMs > 0
+      ? `transform ${transitionDurationMs}ms linear, opacity 150ms ease`
+      : "opacity 150ms ease";
 
   return (
     <div
@@ -733,92 +757,84 @@ const CrystalFuseTimerBar = React.memo(function CrystalFuseTimerBar({
       aria-hidden="true"
       title={title}
     >
-      <div
-        className={`relative aspect-[640/104] w-full max-w-[23.5rem] max-h-[2.55rem] select-none overflow-visible ${
-          isSealing
-            ? "drop-shadow-[0_0_10px_rgba(251,191,36,0.52)]"
-            : "drop-shadow-[0_4px_7px_rgba(0,0,0,0.82)]"
-        }`}
-      >
-        {/* Base hand-painted antique gold frame + recessed dark obsidian channel */}
+      <div className="relative aspect-[640/104] w-full max-w-[23.5rem] max-h-[2.55rem] select-none overflow-hidden">
         <RasterLayer
           src={UI_ASSETS.header.timerBarEmpty}
           fit="fill"
           className={isSealing && !reducedMotion ? "animate-pulse" : undefined}
         />
 
-        {/* Pixel-identical hand-painted lit crystal fill clipped along the exact slanted frontier (drains cleanly to 0) */}
+        {/* GPU-composited counter-translated drawer: 1:1 un-squashed sprite reveal, zero rAF, zero clipPath */}
         <div
-          className={`pointer-events-none absolute inset-0 overflow-hidden transition-opacity duration-300 ${
-            isActive ? "opacity-100" : "opacity-0"
-          }`}
-          style={{ clipPath }}
+          className="pointer-events-none absolute inset-0 overflow-hidden"
+          style={{
+            transform: drawerTransform,
+            transition: transitionTiming,
+            opacity: isActive ? 1 : 0,
+            willChange: isActive && !reducedMotion ? "transform" : undefined,
+          }}
         >
-          <RasterLayer src={activeSpriteSrc} fit="fill" />
+          <div
+            className="pointer-events-none absolute inset-0"
+            style={{
+              transform: counterTransform,
+              transition: transitionTiming,
+              willChange: isActive && !reducedMotion ? "transform" : undefined,
+            }}
+          >
+            <RasterLayer src={activeSpriteSrc} fit="fill" />
+            {!reducedMotion && isPageVisible && isActive && !isSealing && (
+              <div className="pointer-events-none absolute inset-0 z-10 overflow-hidden">
+                <div
+                  className="lore-timer-shimmer pointer-events-none absolute inset-y-[18%] -left-1/3 w-1/3"
+                  style={{
+                    background: isUrgent
+                      ? "linear-gradient(108deg, transparent 0%, rgba(255,247,196,0.34) 48%, rgba(255,255,255,0.48) 52%, transparent 100%)"
+                      : "linear-gradient(108deg, transparent 0%, rgba(207,250,254,0.28) 48%, rgba(255,255,255,0.44) 52%, transparent 100%)",
+                  }}
+                />
+              </div>
+            )}
+          </div>
         </div>
 
-        {/* Living diagonal crystal specular sweep strictly masked inside the slanted crystal parallelogram */}
-        {!reducedMotion && isPageVisible && isActive && !isSealing && (
-          <div
-            className="pointer-events-none absolute inset-0 z-10 overflow-hidden"
-            style={{ clipPath: shimmerClipPath }}
+        <div
+          className="pointer-events-none absolute inset-0 z-20"
+          style={{
+            opacity: showFrontier ? 1 : 0,
+            transform: `translate3d(${(discreteRatio * 100).toFixed(2)}%, 0, 0)`,
+            transition: transitionTiming,
+          }}
+        >
+          <svg
+            viewBox="0 0 100 100"
+            preserveAspectRatio="none"
+            className="h-full w-full overflow-visible"
           >
-            <m.div
-              className="pointer-events-none absolute inset-y-[18%] -left-1/3 w-1/3"
-              style={{
-                background: isUrgent
-                  ? "linear-gradient(108deg, transparent 0%, rgba(255,247,196,0.34) 48%, rgba(255,255,255,0.48) 52%, transparent 100%)"
-                  : "linear-gradient(108deg, transparent 0%, rgba(207,250,254,0.28) 48%, rgba(255,255,255,0.44) 52%, transparent 100%)",
-              }}
-              animate={{ x: ["-10%", "420%"] }}
-              transition={{
-                duration: 1.55,
-                repeat: Infinity,
-                repeatDelay: 2.1,
-                ease: [0.22, 1, 0.36, 1],
-              }}
+            <line
+              x1={0}
+              x2={-6}
+              y1="18"
+              y2="82"
+              stroke={isUrgent ? "#fbbf24" : "#38e8ff"}
+              strokeWidth="4.5"
+              strokeOpacity="0.38"
+              strokeLinecap="round"
+              vectorEffect="non-scaling-stroke"
             />
-          </div>
-        )}
-
-        {/* Exact angle-matched subtle inner energy gleam strictly inside the crystal channel (GPU transform-only) */}
-        {!isSealing && ratio > 0.02 && ratio < 0.99 && (
-          <m.div
-            initial={false}
-            animate={{ x: `${edgeXTop}%` }}
-            transition={reducedMotion ? { duration: 0 } : { duration: 0.7, ease: "linear" }}
-            className="pointer-events-none absolute inset-0 z-20 will-change-transform"
-          >
-            <svg
-              viewBox="0 0 100 100"
-              preserveAspectRatio="none"
-              className="h-full w-full overflow-visible"
-            >
-              <line
-                x1={0}
-                x2={seamSlantDx}
-                y1="18"
-                y2="82"
-                stroke={isUrgent ? "#fbbf24" : "#38e8ff"}
-                strokeWidth="4.5"
-                strokeOpacity="0.34"
-                strokeLinecap="round"
-                vectorEffect="non-scaling-stroke"
-              />
-              <line
-                x1={0}
-                x2={seamSlantDx}
-                y1="18"
-                y2="82"
-                stroke={isUrgent ? "#fef3c7" : "#d6fcff"}
-                strokeWidth="1.25"
-                strokeOpacity="0.72"
-                strokeLinecap="round"
-                vectorEffect="non-scaling-stroke"
-              />
-            </svg>
-          </m.div>
-        )}
+            <line
+              x1={0}
+              x2={-6}
+              y1="18"
+              y2="82"
+              stroke={isUrgent ? "#fef3c7" : "#d6fcff"}
+              strokeWidth="1.25"
+              strokeOpacity="0.82"
+              strokeLinecap="round"
+              vectorEffect="non-scaling-stroke"
+            />
+          </svg>
+        </div>
       </div>
     </div>
   );

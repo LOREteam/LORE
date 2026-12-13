@@ -16,6 +16,10 @@ import {
 } from "../miningTxPath";
 import { delay } from "../utils";
 import {
+  resolveActiveBlockhashWindow,
+  type BlockhashWindowProbeClient,
+} from "../eip2935BlockhashWindow";
+import {
   flattenErrorMessage,
   isAmbiguousPendingTxError,
   withMiningRpcTimeout,
@@ -26,7 +30,6 @@ import type { GasOverrides, SilentSendFn } from "../../hooks/useMining.types";
 export const WAKEUP_GAS_LIMIT = 140_000n;
 
 const REVEAL_DELAY_BLOCKS = 1n;
-const BLOCKHASH_WINDOW = 255n;
 const RPC_READ_TIMEOUT_MS = 8_000;
 const RESOLVED_SYNC_POLL_MS = 800;
 const RESOLVED_SYNC_TIMEOUT_MS = 4_000;
@@ -40,11 +43,13 @@ const POST_WAKEUP_TIMEOUT_MS = 16_000;
 // 4-byte custom error selectors for ResolveAlreadyCommitted(), RevealWindowStillActive(), UnexpectedEpoch().
 const BENIGN_RACE_ERROR_SELECTORS = ["0x5208e44f", "0x3cc84cd1", "0x8a5e50fc"] as const;
 
-export type DormantEpochWakeupClient = Pick<PublicClient, "readContract" | "getBlockNumber">;
+export type DormantEpochWakeupClient = Pick<PublicClient, "readContract" | "getBlockNumber"> &
+  Partial<BlockhashWindowProbeClient>;
 
 export interface EnsureExpiredEpochReadyForBetOptions {
   mode: "silent" | "wallet";
   expectedEpoch?: bigint;
+  prefetchedCurrentEpoch?: bigint;
   client: DormantEpochWakeupClient | undefined;
   agreementClients: PendingMiningTxClients | null;
   getActorAddress: () => string | null;
@@ -109,6 +114,7 @@ function defaultRunWithNonceLock<T>(actor: string, operation: () => Promise<T>):
 export async function ensureExpiredEpochReadyForBet({
   mode,
   expectedEpoch,
+  prefetchedCurrentEpoch,
   client,
   agreementClients,
   getActorAddress,
@@ -122,14 +128,14 @@ export async function ensureExpiredEpochReadyForBet({
   sleep = delay,
   now = Date.now,
   runWithNonceLock = defaultRunWithNonceLock,
-}: EnsureExpiredEpochReadyForBetOptions): Promise<void> {
-  if (typeof expectedEpoch !== "bigint" || expectedEpoch <= 1n) return;
+}: EnsureExpiredEpochReadyForBetOptions): Promise<bigint | undefined> {
+  if (typeof expectedEpoch !== "bigint" || expectedEpoch <= 1n) return undefined;
   if (
     !client ||
     typeof client.readContract !== "function" ||
     typeof client.getBlockNumber !== "function"
   ) {
-    return;
+    return undefined;
   }
 
   const readCurrentEpoch = () =>
@@ -182,17 +188,32 @@ export async function ensureExpiredEpochReadyForBet({
     }
   };
 
-  const observedCurrentRaw = await readCurrentEpoch();
-  if (typeof observedCurrentRaw !== "bigint" || observedCurrentRaw < 1n) return;
-  if (observedCurrentRaw === expectedEpoch) return;
-  if (observedCurrentRaw + 1n !== expectedEpoch) return;
+  const readIsSoloStandingPaused = () =>
+    withMiningRpcTimeout(
+      client.readContract({
+        address: CONTRACT_ADDRESS,
+        abi: GAME_ABI,
+        functionName: "isSoloStandingPaused",
+      }),
+      "wakeup.isSoloStandingPaused",
+      RPC_READ_TIMEOUT_MS,
+    ).catch(() => false) as Promise<boolean>;
+
+  const observedCurrentRaw = prefetchedCurrentEpoch ?? (await readCurrentEpoch());
+  if (typeof observedCurrentRaw !== "bigint" || observedCurrentRaw < 1n) return undefined;
+  if (observedCurrentRaw === expectedEpoch) return observedCurrentRaw;
+  if (observedCurrentRaw + 1n !== expectedEpoch) return observedCurrentRaw;
 
   const observedCurrent = observedCurrentRaw;
-  const [endBlockRaw, epochDataRaw, initialHeadRaw] = await Promise.all([
+  const [endBlockRaw, epochDataRaw, initialHeadRaw, soloStandingPaused] = await Promise.all([
     readEpochEndBlock(),
     readEpochTuple(observedCurrent),
     readHeadBlock(),
+    readIsSoloStandingPaused(),
   ]);
+
+  // T-33: Solo standing-order epoch cannot be resolved until another player bets in currentEpoch.
+  if (Boolean(soloStandingPaused)) return observedCurrent;
 
   let epochEndBlock = BigInt(endBlockRaw);
   let { totalPool, revealBlock, resolveCommitted, resolved } = parseEpochWakeupState(epochDataRaw);
@@ -257,15 +278,19 @@ export async function ensureExpiredEpochReadyForBet({
         await pollCurrentEpochUntilExpected(RESOLVED_SYNC_POLL_MS, RESOLVED_SYNC_TIMEOUT_MS);
         return;
       }
-      if (totalPool === 0n) return;
+      if (totalPool === 0n) return observedCurrent;
       targetBlock = resolveCommitted ? revealBlock : epochEndBlock + REVEAL_DELAY_BLOCKS;
     }
-    if (headBlock <= targetBlock) return;
+    if (headBlock <= targetBlock) return observedCurrent;
   }
 
-  // Normal 1-tx atomic settlement window: (targetBlock, targetBlock + 255].
-  if (headBlock <= targetBlock + BLOCKHASH_WINDOW) {
-    return;
+  // Normal 1-tx atomic settlement window: (targetBlock, targetBlock + activeBlockhashWindow].
+  const activeBlockhashWindow = await resolveActiveBlockhashWindow(
+    client as unknown as BlockhashWindowProbeClient,
+    { chainId: APP_CHAIN_ID, targetBlock },
+  );
+  if (headBlock <= targetBlock + activeBlockhashWindow) {
+    return observedCurrent;
   }
 
   // Dormant >255-block funded epoch: wake on-chain via permissionless commitResolve / recommitResolve.
@@ -398,11 +423,14 @@ export async function ensureExpiredEpochReadyForBet({
       return true;
     }
     const latestHead = BigInt(latestHeadRaw);
-    return (
-      latestParsed.resolveCommitted &&
-      latestHead > latestParsed.revealBlock &&
-      latestHead <= latestParsed.revealBlock + BLOCKHASH_WINDOW
+    if (!latestParsed.resolveCommitted || latestHead <= latestParsed.revealBlock) {
+      return false;
+    }
+    const wakeupWindow = await resolveActiveBlockhashWindow(
+      client as unknown as BlockhashWindowProbeClient,
+      { chainId: APP_CHAIN_ID, targetBlock: latestParsed.revealBlock },
     );
+    return latestHead <= latestParsed.revealBlock + wakeupWindow;
   };
 
   if (await isWakeupWindowReady()) return;

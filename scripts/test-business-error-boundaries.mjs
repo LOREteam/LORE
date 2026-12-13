@@ -101,6 +101,7 @@ async function runSoundStorageProbe() {
         effect();
       },
       useCallback: (callback) => callback,
+      useMemo: (factory) => factory(),
     },
   });
 

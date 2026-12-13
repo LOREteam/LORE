@@ -97,7 +97,7 @@ function startManaged(name) {
 
   const child = spawn(process.execPath, meta.args, {
     cwd: projectRoot,
-    stdio: "inherit",
+    stdio: ["inherit", "inherit", "inherit", "ipc"],
     shell: false,
     windowsHide: true,
   });
@@ -134,17 +134,6 @@ function startManaged(name) {
     }
 
     if (meta.consecutiveFastCrashes >= MAX_FAST_CRASHES) {
-      if (name === "indexer") {
-        console.error(
-          `[bot-supervisor] indexer crashed ${MAX_FAST_CRASHES} times. Keeping bot alive, indexer disabled.`,
-        );
-        void sendAlert(
-          "indexer crashed repeatedly and was disabled; bot keeps running.",
-          "supervisor-indexer-disabled",
-          60000,
-        );
-        return;
-      }
       const cooldownStep = Math.min(meta.consecutiveFastCrashes - MAX_FAST_CRASHES, 2);
       const cooldownMs = Math.min(300_000, 60_000 * Math.pow(2, cooldownStep));
       console.error(
@@ -180,12 +169,52 @@ function runSupervisor() {
   startManaged("bot");
   startManaged("indexer");
 
-  const stopHandler = (sig) => {
+  const stopChildGracefully = (child) =>
+    new Promise((resolveStop) => {
+      if (!child || child.exitCode !== null || child.signalCode !== null) {
+        resolveStop();
+        return;
+      }
+      let settled = false;
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(killTimer);
+        resolveStop();
+      };
+      child.once("exit", finish);
+      const killTimer = setTimeout(() => {
+        try {
+          child.kill("SIGTERM");
+        } catch {
+          // ignore already exited
+        }
+        finish();
+      }, 5000);
+      if (process.platform === "win32" && child.connected && typeof child.send === "function") {
+        try {
+          child.send({ type: "shutdown" });
+          return;
+        } catch {
+          // fall back to SIGTERM
+        }
+      }
+      try {
+        child.kill("SIGTERM");
+      } catch {
+        finish();
+      }
+    });
+
+  const stopHandler = async (sig) => {
     if (stopping) return;
     stopping = true;
     console.log(`[bot-supervisor] Received ${sig}, stopping bot + indexer...`);
-    managed.bot.child?.kill("SIGTERM");
-    managed.indexer.child?.kill("SIGTERM");
+    await Promise.all([
+      stopChildGracefully(managed.bot.child),
+      stopChildGracefully(managed.indexer.child),
+    ]);
+    process.exit(0);
   };
 
   process.once("SIGINT", () => stopHandler("SIGINT"));

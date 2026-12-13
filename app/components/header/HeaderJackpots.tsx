@@ -6,15 +6,15 @@ import type { JackpotHistoryEntry } from "../../hooks/useJackpotHistory";
 import { formatCompactTokenDisplay } from "../../lib/compactNumber";
 import { getJackpotVisualTheme, type JackpotVisualKind } from "../../lib/jackpotVisualTheme";
 import { RasterIcon, RasterLayer } from "../ui/RasterAsset";
+import { OdometerNumber } from "../OdometerNumber";
 import type { JackpotDisplayInfo } from "./types";
 
 const JACKPOT_NOTICE_MS = 30 * 60 * 1000;
-const SURGE_PITY_ROUNDS = 120;
-const GRAND_PITY_ROUNDS = 4320;
 const ROUND_FORMATTER = new Intl.NumberFormat("en-US");
 
 interface JackpotWindowInfo {
-  pct: number;
+  pct: number | null;
+  activeRounds?: number;
   leftLabel: string;
 }
 
@@ -24,6 +24,7 @@ interface HeaderJackpotsProps {
   initialNowMs: number;
   isPageVisible: boolean;
   jackpotHistory: JackpotHistoryEntry[];
+  reducedMotion?: boolean;
 }
 
 interface JackpotCardProps {
@@ -34,6 +35,7 @@ interface JackpotCardProps {
   visibleUntil: number;
   nowMs: number;
   window: JackpotWindowInfo;
+  reducedMotion?: boolean;
 }
 
 function JackpotCard({
@@ -44,6 +46,7 @@ function JackpotCard({
   visibleUntil,
   nowMs,
   window,
+  reducedMotion = false,
 }: JackpotCardProps) {
   const theme = getJackpotVisualTheme(kind);
   const isAwardLive = Boolean(nowMs < visibleUntil && awardedEpoch);
@@ -59,14 +62,13 @@ function JackpotCard({
 
   const bannerAsset = kind === "daily" ? UI_ASSETS.header.bannerForge : UI_ASSETS.header.bannerMoon;
   const isForge = kind === "daily";
-  const isPityReady = false;
-  const compactWindow = isForge ? "1/120" : "1/4,320";
-  const extendedWindow = isForge ? "SURGE" : "GRAND";
-  const clampedPct = clampMeterPct(meterPct);
+  const compactWindow = "VOL-WEIGHTED";
+  const extendedWindow = isForge ? "· 1/60 CAP" : "· 1/60 CAP";
+  const clampedPct = meterPct === null ? null : clampMeterPct(meterPct);
   const progressTitle = isAwardedWindow ? `Next in ${window.leftLabel}` : window.leftLabel;
 
   return (
-    <div className={`jackpot-vault-card ${theme.card.vaultClass} relative overflow-visible border-0 bg-transparent group transition-transform duration-200 ease-out [@media(hover:hover)_and_(pointer:fine)]:hover:-translate-y-0.5 drop-shadow-[0_6px_12px_rgba(0,0,0,0.68)]`}>
+    <div className={`jackpot-vault-card ${theme.card.vaultClass} relative overflow-visible border-0 bg-transparent group transition-transform duration-200 ease-out [@media(hover:hover)_and_(pointer:fine)]:hover:-translate-y-0.5`}>
       <div className="pointer-events-none absolute inset-0 overflow-visible">
         <RasterLayer src={bannerAsset} fit="fill" />
       </div>
@@ -75,9 +77,9 @@ function JackpotCard({
           <div className={`absolute inset-0 ${theme.card.pulseClass} opacity-70`} />
         </div>
       )}
-      <div className="relative z-30 flex min-h-[2.45rem] items-center gap-1.5 px-2.5 py-1 sm:min-h-[5.55rem] sm:gap-2 sm:pl-2.5 sm:pr-3.5 sm:py-3">
+      <div className="relative z-30 flex min-h-[2.65rem] items-center gap-1.5 px-4 py-1 sm:min-h-[5.45rem] sm:gap-2.5 sm:pl-3 sm:pr-4 sm:py-2.5">
         {/* LEFT - Crest with integrated shield-groove / moon-ring progress */}
-        <div className="hidden sm:block -ml-2.5 -my-3 shrink-0 sm:-ml-3 transition-transform duration-200 ease-out [@media(hover:hover)_and_(pointer:fine)]:group-hover:scale-[1.03]">
+        <div className="hidden sm:block -ml-2.5 -my-2.5 shrink-0 sm:-ml-3 transition-transform duration-200 ease-out [@media(hover:hover)_and_(pointer:fine)]:group-hover:scale-[1.03]">
           {isForge ? (
             <DailyJackpotIcon meterPct={meterPct} isAwardedWindow={isAwardedWindow} />
           ) : (
@@ -86,13 +88,13 @@ function JackpotCard({
         </div>
 
         {/* CENTER - Pure, spacious 2-line royal hero typography (no flat bar clutter) */}
-        <div className="min-w-0 flex-1 flex flex-col items-center justify-center text-center">
+        <div className="min-w-0 flex-1 flex flex-col items-center justify-center text-center sm:px-0.5">
           <div className="flex max-w-full items-center justify-center gap-1 leading-none">
-            <h3 className={`lore-display lore-stone-text shrink-0 whitespace-nowrap text-[11px] xl:text-[12px] font-bold uppercase tracking-[0.05em] xl:tracking-[0.08em] ${theme.card.titleClass}`}>
+            <h3 className={`lore-display lore-stone-text shrink-0 whitespace-nowrap text-[10.5px] sm:text-[11px] xl:text-[12px] font-bold uppercase tracking-[0.05em] xl:tracking-[0.08em] ${theme.card.titleClass}`}>
               {theme.cardTitle}
             </h3>
-            <span aria-hidden="true" className="hidden min-[380px]:inline text-[11px] text-[#cbbda9]/55">&middot;</span>
-            <span className={`lore-display hidden min-[380px]:inline shrink-0 whitespace-nowrap text-[11px] font-semibold uppercase tracking-[0.04em] ${theme.card.labelClass}`}>
+            <span aria-hidden="true" className="hidden sm:inline text-[11px] text-[#cbbda9]/55">&middot;</span>
+            <span className={`lore-display hidden sm:inline shrink-0 whitespace-nowrap text-[11px] font-semibold uppercase tracking-[0.04em] ${theme.card.labelClass}`}>
               {compactWindow}
               <span className="hidden 2xl:inline"> {extendedWindow}</span>
             </span>
@@ -105,7 +107,7 @@ function JackpotCard({
               className={`lore-nums lore-stone-text min-w-0 max-w-full truncate font-extrabold tabular-nums leading-none ${
                 isAwardedWindow
                   ? "text-xs sm:text-sm tracking-[0.05em]"
-                  : "text-[1.05rem] sm:text-[1.38rem] xl:text-[1.64rem] 2xl:text-[1.74rem]"
+                  : "text-[0.86rem] sm:text-[1.32rem] xl:text-[1.48rem] 2xl:text-[1.64rem]"
               } ${
                 isForge
                   ? "text-[#fff5dd] [text-shadow:0_2px_6px_rgba(0,0,0,0.92),0_0_16px_rgba(245,158,11,0.42)]"
@@ -113,10 +115,14 @@ function JackpotCard({
               }`}
               title={metricTitle}
             >
-              {metricValue}
+              <OdometerNumber
+                value={metricValue}
+                tone={isForge ? "gold" : "violet"}
+                reducedMotion={reducedMotion || isAwardedWindow}
+              />
             </span>
             <span
-              className={`lore-display shrink-0 text-[11px] xl:text-[12.5px] font-bold uppercase tracking-[0.04em] xl:tracking-[0.05em] leading-none ${
+              className={`lore-display shrink-0 text-[9.5px] sm:text-[11px] xl:text-[12px] font-bold uppercase tracking-[0.04em] xl:tracking-[0.05em] leading-none ${
                 isForge ? "text-amber-200/95" : "text-purple-200/95"
               }`}
             >
@@ -128,9 +134,9 @@ function JackpotCard({
         {/* RIGHT - Sculpted 3D Alchemical Molten Vial (Forge Core) / Celestial Nebula Astrolabe (Moon Vault) */}
         <JackpotRelicVessel
           kind={kind}
-          isPityReady={isPityReady}
           isAwardedWindow={isAwardedWindow}
           pct={clampedPct}
+          activeRounds={window.activeRounds}
           title={progressTitle}
         />
       </div>
@@ -140,25 +146,30 @@ function JackpotCard({
 
 function JackpotRelicVessel({
   kind,
-  isPityReady,
   isAwardedWindow,
   pct,
+  activeRounds,
   title,
 }: {
   kind: Extract<JackpotVisualKind, "daily" | "weekly">;
-  isPityReady: boolean;
   isAwardedWindow: boolean;
-  pct: number;
+  pct: number | null;
+  activeRounds?: number;
   title: string;
 }) {
   const uid = useId().replace(/:/g, "");
   const isForge = kind === "daily";
-  const effectivePct = isAwardedWindow ? 0 : isPityReady ? 100 : pct;
-  const label = isAwardedWindow ? "WON" : isPityReady ? "READY" : `${Math.round(effectivePct)}%`;
+  const isVolumeWeightedMode = pct === null && !isAwardedWindow;
+  const effectivePct = isAwardedWindow ? 0 : isVolumeWeightedMode ? 100 : (pct ?? 0);
+  const label = isAwardedWindow
+    ? "WON"
+    : isVolumeWeightedMode
+      ? (activeRounds != null ? `${ROUND_FORMATTER.format(activeRounds)} RND` : "VOL")
+      : `${Math.round(effectivePct)}%`;
   const vesselSrc = isForge ? UI_ASSETS.header.vesselForge : UI_ASSETS.header.vesselMoon;
 
   // Map 0..100% cleanly across the visible liquid/nebula chamber of each hand-painted sprite;
-  // at 100% READY open to 0% top inset so the entire relic (including cork/outer astrolabe) radiates.
+  // in V11 volume-weighted mode open to 0% top inset so the relic radiates without implying a pity bar.
   const chamberTop = isForge ? 24 : 12;
   const chamberBottom = isForge ? 92 : 88;
   const fillTopPct =
@@ -167,7 +178,7 @@ function JackpotRelicVessel({
       : effectivePct >= 99.5
         ? 0
         : Number((chamberBottom - ((chamberBottom - chamberTop) * effectivePct) / 100).toFixed(2));
-  const showMeniscus = !isAwardedWindow && !isPityReady && effectivePct > 4 && effectivePct < 96;
+  const showMeniscus = !isAwardedWindow && !isVolumeWeightedMode && effectivePct > 4 && effectivePct < 96;
 
   // Radial progress ring around the recessed metallic socket (r=27 -> circumference ~169.65)
   const ringRadius = 27;
@@ -176,17 +187,21 @@ function JackpotRelicVessel({
 
   return (
     <div
-      className="relative -mr-0.5 hidden sm:flex h-[2.85rem] w-[2.85rem] xl:h-[3.35rem] xl:w-[3.35rem] 2xl:h-[3.65rem] 2xl:w-[3.65rem] shrink-0 items-center justify-center"
+      className="relative -mr-0.5 hidden sm:flex h-[2.6rem] w-[2.6rem] xl:h-[3.05rem] xl:w-[3.05rem] 2xl:h-[3.25rem] 2xl:w-[3.25rem] shrink-0 items-center justify-center"
       title={title}
-      aria-label={`${isForge ? "Forge Core" : "Moon Vault"} charge: ${Math.round(effectivePct)}% (${title})`}
+      aria-label={
+        isVolumeWeightedMode
+          ? `${isForge ? "Forge Core" : "Moon Vault"}: ${title}`
+          : `${isForge ? "Forge Core" : "Moon Vault"} window: ${Math.round(effectivePct)}% (${title})`
+      }
     >
-      {/* Recessed circular bronze / silver relic socket with live radial charge ring */}
+      {/* Recessed circular dark-basalt relic socket with live radial charge ring */}
       <div
         className={`relative flex h-full w-full items-center justify-center rounded-full border ${
           isForge
-            ? "border-[#9a723b]/65 bg-radial from-[#2b1a0c] via-[#17100a] to-[#0c0907]"
-            : "border-[#9aa5b8]/60 bg-radial from-[#211834] via-[#131020] to-[#0a0812]"
-        } shadow-[inset_0_3px_8px_rgba(0,0,0,0.88),0_4px_10px_rgba(0,0,0,0.72)]`}
+            ? "border-[#8f6c3a]/70 bg-radial from-[#26180d] via-[#15100c] to-[#0b0908]"
+            : "border-[#8f9cb3]/65 bg-radial from-[#1e1730] via-[#12101d] to-[#090810]"
+        } shadow-[inset_0_3px_7px_rgba(0,0,0,0.88),0_3px_8px_rgba(0,0,0,0.72)]`}
       >
         <svg
           aria-hidden="true"
@@ -204,7 +219,7 @@ function JackpotRelicVessel({
                 </>
               ) : (
                 <>
-                  <stop offset="0%" stopColor="#e0f2fe" />
+                  <stop offset="0%" stopColor="#67e8f9" />
                   <stop offset="50%" stopColor="#c084fc" />
                   <stop offset="100%" stopColor="#7c3aed" />
                 </>
@@ -218,38 +233,23 @@ function JackpotRelicVessel({
             stroke={isForge ? "rgba(180,126,52,0.22)" : "rgba(167,139,250,0.22)"}
             strokeWidth="2.4"
           />
-          {effectivePct > 0 && (
+          {effectivePct > 0 && !isVolumeWeightedMode && (
             <circle
               cx="30"
               cy="30"
               r={ringRadius}
               stroke={`url(#${uid}-ring)`}
-              strokeWidth={isPityReady ? "3" : "2.6"}
+              strokeWidth="2.6"
               strokeLinecap="round"
               strokeDasharray={ringCircumference}
               strokeDashoffset={ringOffset}
               className="transition-[stroke-dashoffset] duration-500 ease-out"
-              style={{
-                filter: isPityReady
-                  ? isForge
-                    ? "drop-shadow(0 0 5px rgba(251,191,36,0.9))"
-                    : "drop-shadow(0 0 5px rgba(192,132,252,0.95))"
-                  : undefined,
-              }}
             />
           )}
         </svg>
 
         {/* Hand-painted 3D relic sprite: darkened smoked-glass base + rising full-radiance fill */}
-        <div
-          className={`relative h-[88%] w-[88%] transition-transform duration-300 group-hover:scale-[1.05] ${
-            isPityReady
-              ? isForge
-                ? "drop-shadow-[0_0_10px_rgba(251,191,36,0.82)]"
-                : "drop-shadow-[0_0_10px_rgba(168,85,247,0.88)]"
-              : "drop-shadow-[0_2px_5px_rgba(0,0,0,0.85)]"
-          }`}
-        >
+        <div className="relative h-[86%] w-[86%] transition-transform duration-300 group-hover:scale-[1.05]">
           {/* Base darkened uncharged glass flask / shadowed silver astrolabe */}
           <RasterIcon
             src={vesselSrc}
@@ -267,7 +267,7 @@ function JackpotRelicVessel({
             <RasterIcon
               src={vesselSrc}
               alt=""
-              className={`h-full w-full object-contain ${isPityReady ? "brightness-110 saturate-115" : ""}`}
+              className="h-full w-full object-contain"
             />
           </div>
 
@@ -294,16 +294,12 @@ function JackpotRelicVessel({
         </div>
       </div>
 
-      {/* Engraved metallic bottom ribbon nameplate (78% / READY / WON) */}
+      {/* Engraved metallic bottom ribbon nameplate (active rnd / window % / WON) */}
       <span
         className={`pointer-events-none absolute -bottom-1.5 left-1/2 z-30 -translate-x-1/2 whitespace-nowrap rounded-md border px-1.5 py-[1.5px] font-extrabold uppercase leading-none shadow-[0_2px_5px_rgba(0,0,0,0.92),inset_0_1px_0_rgba(255,255,255,0.22)] ${
-          isPityReady
-            ? isForge
-              ? "lore-display border-amber-200/80 bg-gradient-to-b from-[#694013] to-[#2e1907] text-[8.5px] xl:text-[9px] tracking-[0.06em] text-[#fff8dc]"
-              : "lore-display border-purple-200/80 bg-gradient-to-b from-[#3d2563] to-[#1a112d] text-[8.5px] xl:text-[9px] tracking-[0.06em] text-[#f5eeff]"
-            : isForge
-              ? "lore-nums border-[#a77e45]/75 bg-gradient-to-b from-[#2f2012] to-[#170f08] text-[9.5px] xl:text-[10px] tracking-[0.03em] text-amber-100"
-              : "lore-nums border-[#8e9ab0]/70 bg-gradient-to-b from-[#242838] to-[#12141f] text-[9.5px] xl:text-[10px] tracking-[0.03em] text-purple-100"
+          isForge
+            ? "lore-nums border-[#a77e45]/75 bg-gradient-to-b from-[#2f2012] to-[#170f08] text-[9.5px] xl:text-[10px] tracking-[0.03em] text-amber-100"
+            : "lore-nums border-[#8e9ab0]/70 bg-gradient-to-b from-[#242838] to-[#12141f] text-[9.5px] xl:text-[10px] tracking-[0.03em] text-purple-100"
         }`}
       >
         {label}
@@ -313,7 +309,7 @@ function JackpotRelicVessel({
 }
 
 interface CrestProgressProps {
-  meterPct: number;
+  meterPct: number | null;
   isAwardedWindow: boolean;
 }
 
@@ -326,8 +322,8 @@ const FORGE_SHIELD_PATH =
 
 function DailyJackpotIcon({ meterPct, isAwardedWindow }: CrestProgressProps) {
   const gradId = useId();
-  const clampedPct = clampMeterPct(meterPct);
-  const showProgress = !isAwardedWindow && clampedPct > 0;
+  const clampedPct = meterPct === null ? 0 : clampMeterPct(meterPct);
+  const showProgress = meterPct !== null && !isAwardedWindow && clampedPct > 0;
 
   return (
     <div className="relative flex h-[4.5rem] w-[4.5rem] sm:h-[5rem] sm:w-[5rem] shrink-0 items-center justify-center">
@@ -373,7 +369,7 @@ function DailyJackpotIcon({ meterPct, isAwardedWindow }: CrestProgressProps) {
           strokeLinecap="round"
           strokeLinejoin="round"
           fill="none"
-          className={`transition-[stroke-dashoffset,opacity] duration-500 ease-out drop-shadow-[0_0_5px_rgba(251,191,36,0.85)] ${showProgress ? "opacity-100" : "opacity-0"}`}
+          className={`transition-[stroke-dashoffset,opacity] duration-500 ease-out ${showProgress ? "opacity-100" : "opacity-0"}`}
         />
       </svg>
     </div>
@@ -382,8 +378,8 @@ function DailyJackpotIcon({ meterPct, isAwardedWindow }: CrestProgressProps) {
 
 function WeeklyJackpotIcon({ meterPct, isAwardedWindow }: CrestProgressProps) {
   const gradId = useId();
-  const clampedPct = clampMeterPct(meterPct);
-  const showProgress = !isAwardedWindow && clampedPct > 0;
+  const clampedPct = meterPct === null ? 0 : clampMeterPct(meterPct);
+  const showProgress = meterPct !== null && !isAwardedWindow && clampedPct > 0;
 
   return (
     <div className="relative flex h-[4.5rem] w-[4.5rem] sm:h-[5rem] sm:w-[5rem] shrink-0 items-center justify-center">
@@ -431,7 +427,7 @@ function WeeklyJackpotIcon({ meterPct, isAwardedWindow }: CrestProgressProps) {
           strokeWidth="3.2"
           strokeLinecap="round"
           fill="none"
-          className={`transition-[stroke-dashoffset,opacity] duration-500 ease-out drop-shadow-[0_0_6px_rgba(192,132,252,0.9)] ${showProgress ? "opacity-100" : "opacity-0"}`}
+          className={`transition-[stroke-dashoffset,opacity] duration-500 ease-out ${showProgress ? "opacity-100" : "opacity-0"}`}
         />
       </svg>
     </div>
@@ -444,6 +440,7 @@ export const HeaderJackpots = React.memo(function HeaderJackpots({
   initialNowMs,
   isPageVisible,
   jackpotHistory,
+  reducedMotion = false,
 }: HeaderJackpotsProps) {
   const [nowMs, setNowMs] = useState(() => initialNowMs);
 
@@ -454,12 +451,13 @@ export const HeaderJackpots = React.memo(function HeaderJackpots({
     return () => window.clearInterval(id);
   }, [isPageVisible]);
 
-  const dailyWindow = useMemo(() => {
+  const dailyWindow = useMemo<JackpotWindowInfo>(() => {
     if (jackpotInfo.surgeActiveRounds != null) {
       const rounds = Math.max(0, Math.floor(jackpotInfo.surgeActiveRounds));
       return {
-        pct: Math.min(100, (rounds / SURGE_PITY_ROUNDS) * 100),
-        leftLabel: `${ROUND_FORMATTER.format(rounds)} active rnd · 1/120`,
+        pct: null,
+        activeRounds: rounds,
+        leftLabel: `${ROUND_FORMATTER.format(rounds)} active rnd · vol-weighted (EV-capped <=1/60)`,
       };
     }
     // Legacy fallback: V11 stores surgeWindowStart (Unix timestamp seconds >= 1e9), V10 stores UTC day index (< 1e9).
@@ -472,7 +470,7 @@ export const HeaderJackpots = React.memo(function HeaderJackpots({
       const m = Math.floor((leftMs % 3_600_000) / 60_000);
       return {
         pct: Math.min(100, (elapsed / surgeMs) * 100),
-        leftLabel: leftMs === 0 ? "Pity ready" : `${h}h ${m}m left`,
+        leftLabel: leftMs === 0 ? "Vol-weighted roll" : `${h}h ${m}m left`,
       };
     }
     const dayMs = 86_400_000;
@@ -483,12 +481,13 @@ export const HeaderJackpots = React.memo(function HeaderJackpots({
     return { pct: (elapsed / dayMs) * 100, leftLabel: `${h}h ${m}m left` };
   }, [nowMs, jackpotInfo.lastDailyDay, jackpotInfo.surgeActiveRounds]);
 
-  const weeklyWindow = useMemo(() => {
+  const weeklyWindow = useMemo<JackpotWindowInfo>(() => {
     if (jackpotInfo.grandActiveRounds != null) {
       const rounds = Math.max(0, Math.floor(jackpotInfo.grandActiveRounds));
       return {
-        pct: Math.min(100, (rounds / GRAND_PITY_ROUNDS) * 100),
-        leftLabel: `${ROUND_FORMATTER.format(rounds)} active rnd · 1/4,320`,
+        pct: null,
+        activeRounds: rounds,
+        leftLabel: `${ROUND_FORMATTER.format(rounds)} active rnd · vol-weighted (EV-capped <=1/60)`,
       };
     }
     // Legacy fallback: V11 stores grandWindowStart (Unix timestamp seconds >= 1e9, 3-day / 72h window), V10 stores UTC week index.
@@ -501,7 +500,7 @@ export const HeaderJackpots = React.memo(function HeaderJackpots({
       const h = Math.floor((leftMs % 86_400_000) / 3_600_000);
       return {
         pct: Math.min(100, (elapsed / grandMs) * 100),
-        leftLabel: leftMs === 0 ? "Pity ready" : `${d}d ${h}h left`,
+        leftLabel: leftMs === 0 ? "Vol-weighted roll" : `${d}d ${h}h left`,
       };
     }
     const weekMs = 604_800_000;
@@ -581,6 +580,7 @@ export const HeaderJackpots = React.memo(function HeaderJackpots({
         visibleUntil={dailyAwardVisibleUntil}
         nowMs={nowMs}
         window={dailyWindow}
+        reducedMotion={reducedMotion}
       />
       <JackpotCard
         kind="weekly"
@@ -590,6 +590,7 @@ export const HeaderJackpots = React.memo(function HeaderJackpots({
         visibleUntil={weeklyAwardVisibleUntil}
         nowMs={nowMs}
         window={weeklyWindow}
+        reducedMotion={reducedMotion}
       />
     </div>
   );

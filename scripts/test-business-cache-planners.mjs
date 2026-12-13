@@ -438,11 +438,11 @@ export async function runCacheAndPlannerTests() {
     type: "round-epoch-ended",
     liveEpoch: 22n,
   });
-  assert.equal(loopState.roundIndex, 2);
-  assert.equal(loopState.progressMessage, "2 / 3 - epoch #22 skipped (ended); 1 cycle left");
+  assert.equal(loopState.roundIndex, 1);
+  assert.equal(loopState.progressMessage, "2 / 3 - epoch #22 skipped (ended); 2 cycles left");
   assert.equal(loopState.lastPlacedEpoch, 22n);
   assert.deepEqual(loopState.sessionCheckpoint, {
-    nextRoundIndex: 2,
+    nextRoundIndex: 1,
     lastPlacedEpoch: "22",
   });
 
@@ -451,9 +451,9 @@ export async function runCacheAndPlannerTests() {
     placedEpoch: 23n,
     tiles: [6],
   });
-  assert.equal(loopState.roundIndex, 3);
+  assert.equal(loopState.roundIndex, 2);
   assert.equal(loopState.lastPlacedEpoch, 23n);
-  assert.equal(loopState.progressMessage, "3 / 3 - epoch #23 confirmed; 0 cycles left");
+  assert.equal(loopState.progressMessage, "2 / 3 - epoch #23 confirmed; 1 cycle left");
   assert.deepEqual(loopState.selection, { tiles: [6], epoch: "23" });
   assert.equal(loopState.sessionCheckpoint, null);
 

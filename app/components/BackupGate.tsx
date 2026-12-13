@@ -92,6 +92,7 @@ export function BackupGate({
   const [isExporting, setIsExporting] = useState(false);
   const [localExportError, setLocalExportError] = useState<string | null>(null);
   const mountedRef = useRef(false);
+  const exportInFlightRef = useRef(false);
   const isVisible = Boolean(embeddedWalletAddress && !isBackupConfirmedFor(embeddedWalletAddress));
   const actionState = getBackupGateActionState(checked, isExporting);
   const dialogRef = useDialogFocusTrap<HTMLDivElement>(isVisible);
@@ -113,6 +114,8 @@ export function BackupGate({
   }, [isVisible]);
 
   const handleExport = useCallback(async () => {
+    if (exportInFlightRef.current) return;
+    exportInFlightRef.current = true;
     if (mountedRef.current) {
       setIsExporting(true);
       setLocalExportError(null);
@@ -125,6 +128,7 @@ export function BackupGate({
         setLocalExportError(message);
       }
     } finally {
+      exportInFlightRef.current = false;
       if (mountedRef.current) {
         setIsExporting(false);
       }

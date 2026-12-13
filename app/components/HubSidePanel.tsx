@@ -1,7 +1,6 @@
 "use client";
 
 import React from "react";
-import { m } from "motion/react";
 export { runWalletSetupAttempt } from "../lib/walletSetup";
 import { formatUnits, parseUnits } from "viem";
 import type { AutoMinePhase, ManualBetLifecycleStage } from "../hooks/useMining.types";
@@ -32,8 +31,8 @@ import {
   type BatchAndVaultViewProps,
 } from "./BetPanel";
 import { UiButton } from "./ui/UiButton";
-import { UiTabs } from "./ui/UiTabs";
 import { UI_ASSETS } from "../../config/uiAssets";
+import { dispatchOpenVictoryCard } from "../lib/kaelPreferences";
 import { RasterLayer } from "./ui/RasterAsset";
 
 type BetModeTabId = "manual" | "auto" | "batch";
@@ -49,7 +48,7 @@ const CONSOLE_TAB_ORDER: Record<ConsoleTabId, number> = {
 const BET_MODE_HINTS: Record<BetModeTabId, string> = {
   manual: "1 round · Pick tiles on grid & bet from Vault or Wallet",
   auto: "Funds stay in wallet · Random tiles each round while tab stays open",
-  batch: "1 on-chain tx · ~77% gas saved · Runs offline with Solo Guard",
+  batch: "1 on-chain tx · Up to ~77% gas saved · Runs offline with Solo Guard",
 };
 
 interface RunningParams {
@@ -167,6 +166,12 @@ export const HubSidePanel = React.memo(function HubSidePanel({
   demoControls = null,
 }: HubSidePanelProps) {
   const isDemoMode = Boolean(demoControls);
+  const autoMinerClaimableRewardsWei = React.useMemo(() => {
+    const tc = vaultProps?.totalClaimable;
+    if (!tc) return null;
+    return tc.activeBetWin + tc.activeBetNearMiss + tc.standingWin + tc.standingNearMiss;
+  }, [vaultProps?.totalClaimable]);
+
   const autoMinerForm = useAutoMinerForm({
     isAutoMining,
     isPending,
@@ -178,6 +183,7 @@ export const HubSidePanel = React.memo(function HubSidePanel({
     formattedBalance,
     balanceWei: tokenBalanceWei,
     vaultBalanceWei: vaultProps?.vaultBalanceWei ?? null,
+    claimableRewardsWei: autoMinerClaimableRewardsWei,
     walletConnected,
     runningParams,
     lowEthForGas: lowEthBalance,
@@ -244,13 +250,6 @@ export const HubSidePanel = React.memo(function HubSidePanel({
     wasAutoActiveRef.current = autoActiveNow;
   }, [autoMinePhase, chatOpen, isAutoMining, requestChatOpenChange]);
 
-  const tabsWrapRef = React.useRef<HTMLDivElement | null>(null);
-  const [tabIndicator, setTabIndicator] = React.useState<{ left: number; width: number; wrapWidth: number }>({
-    left: 0,
-    width: 0,
-    wrapWidth: 0,
-  });
-
   const canRenderEmbeddedChatSlot = isDesktopRail;
   const isEmbeddedChatActive = chatOpen && canRenderEmbeddedChatSlot;
   const selectedConsoleTab: ConsoleTabId = isEmbeddedChatActive ? "chat" : activeMode;
@@ -262,6 +261,7 @@ export const HubSidePanel = React.memo(function HubSidePanel({
   const autoPanelRef = React.useRef<HTMLDivElement | null>(null);
   const batchPanelRef = React.useRef<HTMLDivElement | null>(null);
   const chatSlotRef = React.useRef<HTMLDivElement | null>(null);
+  const betModeTabRefs = React.useRef<Array<HTMLButtonElement | null>>([]);
   const prevTabRef = React.useRef<ConsoleTabId>(selectedConsoleTab);
   const activeAnimationsRef = React.useRef<Animation[]>([]);
   const latestChatStateRef = React.useRef({ chatOpen, isDesktopRail });
@@ -275,34 +275,6 @@ export const HubSidePanel = React.memo(function HubSidePanel({
     }
   }, [activeMode, hasOngoingBatch]);
   const shouldMountBatchPanel = activeMode === "batch" || hasOngoingBatch || visitedBatchMode;
-  React.useLayoutEffect(() => {
-    const wrapEl = tabsWrapRef.current;
-    if (!wrapEl) return;
-    const measure = () => {
-      const selector =
-        selectedConsoleTab === "chat"
-          ? "#bet-mode-chat-toggle"
-          : `#bet-mode-tab-${selectedConsoleTab}`;
-      const btn = wrapEl.querySelector<HTMLElement>(selector);
-      if (!btn) return;
-      const nextLeft = btn.offsetLeft;
-      const nextWidth = btn.offsetWidth;
-      const nextWrapWidth = wrapEl.offsetWidth;
-      setTabIndicator((prev) =>
-        prev.left === nextLeft && prev.width === nextWidth && prev.wrapWidth === nextWrapWidth
-          ? prev
-          : { left: nextLeft, width: nextWidth, wrapWidth: nextWrapWidth },
-      );
-    };
-    measure();
-    if (typeof ResizeObserver === "undefined") {
-      window.addEventListener("resize", measure);
-      return () => window.removeEventListener("resize", measure);
-    }
-    const ro = new ResizeObserver(measure);
-    ro.observe(wrapEl);
-    return () => ro.disconnect();
-  }, [selectedConsoleTab, isAutoMining, hasOngoingBatch]);
 
   React.useLayoutEffect(() => {
     const prevTab = prevTabRef.current;
@@ -539,7 +511,10 @@ export const HubSidePanel = React.memo(function HubSidePanel({
           "gameplay-action-rail min-[900px]:col-span-4 min-w-0 flex flex-col gap-1.5",
           isEmbeddedChatActive
             ? "min-[900px]:self-stretch lg:h-full lg:min-h-0 lg:max-h-full lg:pb-[3.1rem]"
-            : cn("min-[900px]:self-start min-[900px]:pb-1 lg:max-h-full", demoControls ? "lg:pb-16" : "lg:pb-1"),
+            : cn(
+                "min-[900px]:self-start min-[900px]:max-h-[calc(100dvh-11.25rem)] min-[900px]:overflow-y-auto no-scrollbar min-[900px]:pb-1",
+                demoControls ? "lg:pb-16" : "lg:pb-14",
+              ),
         )}
       >
         {/* Carved Neutral Dark-Grey Stone Console Tablet — 3-slice unstretched corners per mode */}
@@ -549,39 +524,85 @@ export const HubSidePanel = React.memo(function HubSidePanel({
             isEmbeddedChatActive && "min-[900px]:min-h-0 min-[900px]:flex-1",
           )}
         >
-          <div className="relative z-20 -mb-[3px] shrink-0 px-2 min-[900px]:px-2 xl:px-[6.5%]">
-            <div ref={tabsWrapRef} className="relative flex items-end gap-1.5">
-              <div className="min-w-0 flex-1">
-                <UiTabs
-                  idPrefix="bet-mode"
-                  aria-label="Betting mode"
-                  size="sm"
-                  variant="stone"
-                  fullWidth
-                  value={activeMode}
-                  onChange={handleBetModeChange}
-                  className={cn(
-                    "gap-1 border-0 bg-transparent p-0 [&_[role=tab]]:min-w-0 [&_[role=tab]]:flex-auto [&_[role=tab]]:whitespace-nowrap [&_[role=tab]]:rounded-t-lg [&_[role=tab]]:rounded-b-none [&_[role=tab]]:border-b-0 [&_[role=tab]]:px-1.5 xl:[&_[role=tab]]:px-2 [&_[role=tab]]:py-1.5 [&_[role=tab]]:text-[11px] xl:[&_[role=tab]]:text-[11.5px] [&_[role=tab]]:transition-[background-color,color,transform] [&_[role=tab]]:duration-200 [&_[role=tab]]:active:scale-[0.98] max-[899px]:[&_[role=tab]]:min-h-11 [&_[role=tab][aria-selected=false]]:border-[#3a3e47]/75 [&_[role=tab][aria-selected=false]]:bg-[#181a1f]/95 [&_[role=tab][aria-selected=false]]:text-[#b0aca4] [&_[role=tab][aria-selected=false]:hover]:bg-[#22252c] [&_[role=tab][aria-selected=false]:hover]:text-[#f3ece1]",
-                    isEmbeddedChatActive
-                      ? "[&_[role=tab][aria-selected=true]]:border-[#3a3e47]/75 [&_[role=tab][aria-selected=true]]:bg-[#1d2026]/95 [&_[role=tab][aria-selected=true]]:text-[#cbbda9]"
-                      : "[&_[role=tab][aria-selected=true]]:-translate-y-[1px] [&_[role=tab][aria-selected=true]]:border-[#565c68]/80 [&_[role=tab][aria-selected=true]]:bg-[#2a2e35] [&_[role=tab][aria-selected=true]]:text-[#f3ece1] [&_[role=tab][aria-selected=true]]:shadow-[inset_0_2px_0_rgba(245,158,11,0.75),0_-4px_12px_rgba(0,0,0,0.52)]",
-                  )}
-                  items={[
-                    { id: "manual", label: "Manual Bet" },
+          <div className="relative z-20 -mb-[3px] shrink-0 px-0.5 min-[1540px]:px-[1.5%]">
+            <div className="grid w-full grid-cols-3 min-[900px]:grid-cols-[1.16fr_1.32fr_0.86fr_0.86fr] items-end gap-[3px]">
+              <div role="tablist" aria-label="Betting mode" className="contents">
+                {(
+                  [
                     {
-                      id: "auto",
+                      id: "manual" as const,
+                      label: "Manual Bet",
+                      dot: false,
+                      pulseDot: false,
+                    },
+                    {
+                      id: "auto" as const,
                       label: "Auto-Miner",
                       dot: isAutoMining || autoMinePhase === "retry-wait" || autoMinePhase === "session-expired",
                       pulseDot: isAutoMining && !reducedMotion,
                     },
                     {
-                      id: "batch",
+                      id: "batch" as const,
                       label: "Batch",
                       dot: hasOngoingBatch,
                       pulseDot: hasOngoingBatch && !vaultProps?.isSoloStandingPaused && !reducedMotion,
                     },
-                  ]}
-                />
+                  ] as const
+                ).map((tab, index, arr) => {
+                  // Only highlight the bet-mode tab when Chat is NOT active (fixes blue highlight bleed on Batch!)
+                  const isTabActive = !isEmbeddedChatActive && activeMode === tab.id;
+                  return (
+                    <button
+                      key={tab.id}
+                      ref={(el) => {
+                        betModeTabRefs.current[index] = el;
+                      }}
+                      id={`bet-mode-tab-${tab.id}`}
+                      type="button"
+                      role="tab"
+                      aria-selected={isTabActive}
+                      aria-controls={`bet-mode-panel-${tab.id}`}
+                      tabIndex={isTabActive || (isEmbeddedChatActive && activeMode === tab.id) ? 0 : -1}
+                      onClick={() => handleBetModeChange(tab.id)}
+                      onKeyDown={(e) => {
+                        let nextIdx: number | null = null;
+                        if (e.key === "ArrowRight") nextIdx = (index + 1) % arr.length;
+                        else if (e.key === "ArrowLeft") nextIdx = (index - 1 + arr.length) % arr.length;
+                        else if (e.key === "Home") nextIdx = 0;
+                        else if (e.key === "End") nextIdx = arr.length - 1;
+                        if (nextIdx === null) return;
+                        e.preventDefault();
+                        const nextTab = arr[nextIdx];
+                        if (!nextTab) return;
+                        betModeTabRefs.current[nextIdx]?.focus();
+                        handleBetModeChange(nextTab.id);
+                      }}
+                      className={cn(
+                        "lore-display group relative inline-flex w-full min-w-0 items-center justify-center gap-1 overflow-visible border-0 bg-transparent px-1 min-[1540px]:px-2 text-[9.5px] xl:text-[10px] min-[1540px]:text-[11px] font-bold uppercase tracking-[0.015em] min-[1540px]:tracking-[0.025em] whitespace-nowrap select-none touch-manipulation transition-[transform,filter,color] duration-150 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300/85 rounded-t-[10px] max-[899px]:min-h-11",
+                        isTabActive
+                          ? "z-10 h-[35px] text-[#fff6df]"
+                          : "z-0 h-[31px] text-[#b8aa96] hover:text-[#f5ebda] hover:brightness-110",
+                      )}
+                    >
+                      <RasterLayer
+                        src={isTabActive ? UI_ASSETS.betPanel.tabStoneActiveGold : UI_ASSETS.betPanel.tabStoneIdle}
+                        fit="fill"
+                      />
+                      {tab.dot && (
+                        <span
+                          aria-hidden="true"
+                          className={cn(
+                            "relative z-10 h-1.5 w-1.5 shrink-0 rounded-full bg-amber-300",
+                            tab.pulseDot && "animate-synced-pulse",
+                          )}
+                        />
+                      )}
+                      <span className="relative z-10 truncate [text-shadow:0_1px_2px_rgba(0,0,0,0.92)]">
+                        {tab.label}
+                      </span>
+                    </button>
+                  );
+                })}
               </div>
 
               <button
@@ -591,47 +612,24 @@ export const HubSidePanel = React.memo(function HubSidePanel({
                 aria-label={chatOpen ? "Close Miner Chat" : "Open Miner Chat"}
                 onClick={handleToggleConsoleChat}
                 className={cn(
-                  "lore-pressable inline-flex shrink-0 items-center justify-center gap-1 whitespace-nowrap rounded-t-lg rounded-b-none border border-b-0 px-2.5 py-1.5 text-[11px] xl:text-[11.5px] font-bold transition-[background-color,color,transform] duration-200 active:scale-[0.98] max-[899px]:min-h-11 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-300/85",
+                  "lore-display group relative hidden min-[900px]:inline-flex w-full min-w-0 items-center justify-center gap-1 overflow-visible border-0 bg-transparent px-1.5 min-[1540px]:px-2 text-[10px] min-[1540px]:text-[11px] font-bold uppercase tracking-[0.025em] whitespace-nowrap select-none touch-manipulation transition-[transform,filter,color] duration-150 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-300/85 rounded-t-[10px]",
                   chatOpen
-                    ? "-translate-y-[1px] border-cyan-400/55 bg-[#232b34] text-cyan-100 shadow-[inset_0_2px_0_rgba(56,232,255,0.8),0_-4px_12px_rgba(0,0,0,0.52)]"
-                    : "border-[#3a3e47]/75 bg-[#161a20]/95 text-[#b0aca4] hover:bg-[#20252d] hover:text-cyan-100",
+                    ? "z-10 h-[35px] text-cyan-50"
+                    : "z-0 h-[31px] text-[#b8aa96] hover:text-cyan-100 hover:brightness-110",
                 )}
               >
-                <svg aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-cyan-300/90" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-                  <path strokeLinecap="round" strokeLinejoin="round" d="M8 10h8m-8 4h5m-9 5l1.6-3.2A8 8 0 1112 20a8.2 8.2 0 01-3.6-.8L4 19z" />
-                </svg>
-                <span>Chat</span>
-                {chatOpen && <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-cyan-300" />}
-              </button>
-
-              <div
-                aria-hidden="true"
-                className="pointer-events-none absolute inset-x-0 bottom-0 z-10 h-[2.5px] overflow-hidden"
-              >
-                <m.div
-                  className="absolute top-0 bottom-0 left-0 origin-left px-1.5"
-                  style={{ width: tabIndicator.width > 0 ? "100%" : "25%" }}
-                  initial={false}
-                  animate={
-                    tabIndicator.width > 0 && tabIndicator.wrapWidth > 0
-                      ? {
-                          x: tabIndicator.left,
-                          scaleX: tabIndicator.width / tabIndicator.wrapWidth,
-                        }
-                      : { x: `${CONSOLE_TAB_ORDER[selectedConsoleTab] * 100}%`, scaleX: 1 }
-                  }
-                  transition={reducedMotion ? { duration: 0 } : { duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
-                >
-                  <div
-                    className={cn(
-                      "h-full w-full rounded-full transition-colors duration-200",
-                      selectedConsoleTab === "chat"
-                        ? "bg-gradient-to-r from-amber-300/35 via-cyan-300/95 to-amber-300/35 shadow-[0_0_8px_rgba(56,232,255,0.55)]"
-                        : "bg-gradient-to-r from-amber-500/35 via-amber-300 to-amber-500/35 shadow-[0_0_8px_rgba(251,191,36,0.55)]",
-                    )}
+                <RasterLayer
+                  src={chatOpen ? UI_ASSETS.betPanel.tabStoneActiveCyan : UI_ASSETS.betPanel.tabStoneIdle}
+                  fit="fill"
+                />
+                <span className="relative z-10 truncate [text-shadow:0_1px_2px_rgba(0,0,0,0.92)]">Chat</span>
+                {chatOpen && (
+                  <span
+                    aria-hidden="true"
+                    className="relative z-10 h-1.5 w-1.5 shrink-0 rounded-full bg-cyan-300 shadow-[0_0_6px_rgba(103,232,249,0.95)]"
                   />
-                </m.div>
-              </div>
+                )}
+              </button>
             </div>
           </div>
 
@@ -644,14 +642,13 @@ export const HubSidePanel = React.memo(function HubSidePanel({
                     "min-[900px]:min-h-0 min-[900px]:flex-1 min-[900px]:px-[6.5%] min-[900px]:pt-[4.25%] min-[900px]:pb-[4.75%]",
                     demoControls ? "min-[900px]:min-h-[20rem]" : "min-[900px]:min-h-[26rem]",
                   )
-                : "min-[900px]:px-[9.5%] min-[900px]:pt-[7%] min-[900px]:pb-[7.5%] min-[900px]:min-h-[21.25rem]",
+                : "min-[900px]:px-[9%] min-[900px]:pt-[5.8%] min-[900px]:pb-[6.2%] min-[900px]:min-h-[20rem]",
             )}
           >
             <StoneConsoleBackdrop
               mode={selectedConsoleTab}
               src={consoleBackdropSrc}
               fallbackSrc={UI_ASSETS.betPanel.parchmentBet}
-              className="drop-shadow-[0_14px_22px_rgba(0,0,0,0.78)]"
             />
             <div
               aria-hidden="true"
@@ -822,6 +819,7 @@ export const HubSidePanel = React.memo(function HubSidePanel({
                   walletBalanceWei={tokenBalanceWei}
                   onToggle={handleAutoAction}
                   onWalletSetup={handleWalletSetup}
+                  onSwitchToManual={isDemoMode ? () => handleBetModeChange("manual") : undefined}
                 />
               </div>
 
@@ -854,6 +852,7 @@ export const HubSidePanel = React.memo(function HubSidePanel({
                     vaultProps={vaultProps}
                     walletBalanceWei={tokenBalanceWei}
                     dockedOnMobile={!betPanelInView && !chatOpen && activeMode === "batch"}
+                    onSwitchToManual={isDemoMode ? () => handleBetModeChange("manual") : undefined}
                   />
                 )}
               </div>
@@ -887,36 +886,23 @@ export const HubSidePanel = React.memo(function HubSidePanel({
       {demoControls && (
           <div
             data-testid="demo-mode-banner"
-            className="hud-glass relative flex shrink-0 flex-col gap-2 overflow-hidden rounded-xl border-0 bg-transparent px-5 py-3.5 sm:px-6 sm:py-4 drop-shadow-[0_8px_14px_rgba(0,0,0,0.62)]"
+            className="hud-glass relative flex shrink-0 flex-col gap-1.5 overflow-hidden rounded-xl border-0 bg-transparent px-4 py-2.5 sm:px-5 sm:py-3"
           >
             <RasterLayer src={UI_ASSETS.header.panelStone} fit="fill" />
-            <div className="relative z-10 flex items-center justify-between gap-2 px-0.5">
-              <div className="flex min-w-0 items-center gap-2">
-                <span className="lore-display shrink-0 rounded-md border border-amber-400/45 bg-gradient-to-b from-[#392a1a] to-[#231910] px-2 py-0.5 text-[10.5px] font-bold uppercase tracking-[0.05em] text-amber-200 shadow-[inset_0_1px_0_rgba(255,232,175,0.22),0_2px_4px_rgba(0,0,0,0.55)]">
+            <div className="relative z-10 flex flex-wrap items-center justify-between gap-1.5 px-0.5">
+              <div className="flex min-w-0 items-center gap-1.5">
+                <span className="lore-display shrink-0 rounded-md border border-amber-400/45 bg-gradient-to-b from-[#392a1a] to-[#231910] px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-[0.05em] text-amber-200 shadow-[inset_0_1px_0_rgba(255,232,175,0.22)]">
                   Demo
                 </span>
                 <span className="lore-nums lore-stone-text truncate text-xs font-semibold">
                   R#{demoControls.round} · {demoControls.isRevealing ? "Revealing..." : `${demoControls.timeLeft} blk`}
                 </span>
               </div>
-              <button
-                type="button"
-                data-testid="demo-exit"
-                onClick={demoControls.onExitDemo}
-                className="lore-pressable lore-display relative inline-flex shrink-0 min-h-11 min-[900px]:min-h-7 items-center justify-center overflow-hidden rounded-lg border border-red-300/45 bg-transparent px-3.5 py-1 text-[11px] font-bold uppercase tracking-[0.05em] text-red-50 shadow-[inset_0_1px_0_rgba(255,210,210,0.25),0_3px_7px_rgba(0,0,0,0.65)] transition-[filter,transform] hover:brightness-115 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-400"
-              >
-                <RasterLayer src={UI_ASSETS.betPanel.btnStoneRed} fallbackSrc={UI_ASSETS.betPanel.btnStone} fit="fill" />
-                <span className="lore-stone-text relative z-10">Exit</span>
-              </button>
-            </div>
-
-            <div className="relative z-10 flex flex-wrap items-center justify-between gap-1.5 rounded-lg border border-[#454a54]/45 bg-[#121418]/78 px-3 py-1.5 shadow-[inset_0_2px_5px_rgba(0,0,0,0.65)]">
               <div className="flex min-w-0 items-center">
                 <span
                   key={demoBalanceDelta ? `demo-bal-${demoBalanceDelta.key}` : "demo-bal-steady"}
                   className={cn(
-                    "lore-nums lore-stone-text truncate text-[13.5px] font-bold tabular-nums",
-                    chatOpen && "min-[900px]:text-[13px]",
+                    "lore-nums lore-stone-text truncate text-[13px] font-bold tabular-nums",
                     demoBalanceDelta
                       ? demoBalanceDelta.direction === "down"
                         ? "animate-balance-flash-down"
@@ -926,62 +912,89 @@ export const HubSidePanel = React.memo(function HubSidePanel({
                   title={`${demoControls.balance.toFixed(2)} LINEA`}
                 >
                   {demoControls.balance.toFixed(2)}{" "}
-                  <span className="text-[11px] font-semibold text-amber-200/90">LINEA</span>
+                  <span className="text-[10.5px] font-semibold text-amber-200/90">LINEA</span>
                 </span>
                 {demoBalanceDelta && (
                   <span
                     aria-hidden="true"
-                    className={`ml-2 inline-flex shrink-0 items-center whitespace-nowrap rounded-full px-2 py-0.5 text-[11px] font-bold ${
+                    className={`ml-1.5 inline-flex shrink-0 items-center whitespace-nowrap rounded-full px-1.5 py-0.5 text-[10.5px] font-bold ${
                       demoBalanceDelta.direction === "down"
                         ? "border border-red-400/40 bg-[#2a1216] text-red-200"
                         : "border border-emerald-400/40 bg-[#0f241f] text-emerald-200"
                     }`}
                   >
-                    {demoBalanceDelta.label} LINEA
+                    {demoBalanceDelta.label}
                   </span>
                 )}
               </div>
-              {demoControls.lastResult && (
-                <span className="lore-nums truncate rounded border border-[#454a54]/50 bg-[#1a1d23] px-2 py-0.5 text-[11px] font-semibold text-[#cbbda9]">
-                  R#{demoControls.lastResult.round} (#{demoControls.lastResult.winningTileId + 1}):{" "}
-                  {demoControls.lastResult.totalStaked > 0
-                    ? demoControls.lastResult.won
-                      ? `+${demoControls.lastResult.payout.toFixed(2)} LINEA`
-                      : "Missed"
-                    : "No bet"}
-                </span>
-              )}
             </div>
+
+            {demoControls.lastResult && (
+              <div className="relative z-10 flex items-center justify-center">
+                {demoControls.lastResult.won ? (
+                  <button
+                    type="button"
+                    data-testid="demo-win-card-badge"
+                    onClick={() =>
+                      dispatchOpenVictoryCard({
+                        kind: "regular",
+                        amountText: demoControls.lastResult!.payout.toFixed(2),
+                        epoch: String(demoControls.lastResult!.round),
+                        tileId: demoControls.lastResult!.winningTileId + 1,
+                      })
+                    }
+                    className="lore-nums w-full cursor-pointer truncate rounded-lg border border-emerald-400/55 bg-emerald-950/75 px-2.5 py-1 text-center text-[11px] font-bold text-emerald-200 transition-colors hover:bg-emerald-900/80"
+                    title="Open 3D Victory Card"
+                  >
+                    R#{demoControls.lastResult.round} (#{demoControls.lastResult.winningTileId + 1}): +{demoControls.lastResult.payout.toFixed(2)} LINEA · 3D Card
+                  </button>
+                ) : (
+                  <span className="lore-nums w-full truncate rounded-lg border border-[#454a54]/50 bg-[#14171d]/88 px-2.5 py-1 text-center text-[11px] font-semibold text-[#cbbda9]">
+                    R#{demoControls.lastResult.round} (#{demoControls.lastResult.winningTileId + 1}):{" "}
+                    {demoControls.lastResult.totalStaked > 0 ? "Missed" : "No bet"}
+                  </span>
+                )}
+              </div>
+            )}
 
             {demoControls.notice && (
               <p
                 role="status"
                 aria-live="polite"
-                className="relative z-10 rounded-lg border border-amber-400/35 bg-amber-950/55 px-2.5 py-1.5 text-[11px] font-medium leading-snug text-amber-100"
+                className="relative z-10 rounded-lg border border-amber-400/35 bg-amber-950/55 px-2.5 py-1 text-[11px] font-medium leading-snug text-amber-100"
               >
                 {demoControls.notice}
               </p>
             )}
 
-            <div className="relative z-10 grid grid-cols-2 gap-2 pt-0.5">
+            <div className="relative z-10 grid grid-cols-3 gap-1.5">
               <button
                 type="button"
                 data-testid="demo-reveal-now"
                 onClick={demoControls.onRevealNow}
                 disabled={demoControls.isRevealing}
-                className="lore-pressable lore-display relative inline-flex min-h-11 min-[900px]:min-h-8 items-center justify-center overflow-hidden rounded-lg border border-cyan-300/40 bg-transparent px-2.5 py-1.5 text-[11px] font-bold uppercase tracking-[0.05em] text-[#f5fbfd] shadow-[inset_0_1px_0_rgba(207,250,254,0.28),0_4px_8px_rgba(0,0,0,0.68)] transition-[filter,transform] hover:brightness-115 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300/80 disabled:cursor-not-allowed disabled:opacity-50"
+                className="lore-pressable lore-display relative inline-flex min-h-11 min-[900px]:min-h-7 items-center justify-center overflow-hidden rounded-lg border border-cyan-300/40 bg-transparent px-2 py-1 text-[10.5px] font-bold uppercase tracking-[0.04em] text-[#f5fbfd] shadow-[inset_0_1px_0_rgba(207,250,254,0.28),0_3px_6px_rgba(0,0,0,0.62)] transition-[filter,transform] hover:brightness-115 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300/80 disabled:cursor-not-allowed disabled:opacity-50"
               >
                 <RasterLayer src={UI_ASSETS.betPanel.btnStonePrimary} fallbackSrc={UI_ASSETS.betPanel.btnStone} fit="fill" />
-                <span className="lore-stone-text relative z-10">Reveal now</span>
+                <span className="lore-stone-text relative z-10">Reveal</span>
               </button>
               <button
                 type="button"
                 data-testid="demo-reset-balance"
                 onClick={demoControls.onResetBalance}
-                className="lore-pressable lore-display relative inline-flex min-h-11 min-[900px]:min-h-8 items-center justify-center overflow-hidden rounded-lg border border-amber-300/45 bg-transparent px-2.5 py-1.5 text-[11px] font-bold uppercase tracking-[0.05em] text-[#fff8e8] shadow-[inset_0_1px_0_rgba(254,240,138,0.3),0_4px_8px_rgba(0,0,0,0.68)] transition-[filter,transform] hover:brightness-115 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300/80"
+                className="lore-pressable lore-display relative inline-flex min-h-11 min-[900px]:min-h-7 items-center justify-center overflow-hidden rounded-lg border border-amber-300/45 bg-transparent px-2 py-1 text-[10.5px] font-bold uppercase tracking-[0.04em] text-[#fff8e8] shadow-[inset_0_1px_0_rgba(254,240,138,0.3),0_3px_6px_rgba(0,0,0,0.62)] transition-[filter,transform] hover:brightness-115 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300/80"
               >
                 <RasterLayer src={UI_ASSETS.betPanel.btnStoneGold} fallbackSrc={UI_ASSETS.betPanel.btnStone} fit="fill" />
-                <span className="lore-stone-text relative z-10">Reset 1,000</span>
+                <span className="lore-stone-text relative z-10">Reset</span>
+              </button>
+              <button
+                type="button"
+                data-testid="demo-exit"
+                onClick={demoControls.onExitDemo}
+                className="lore-pressable lore-display relative inline-flex min-h-11 min-[900px]:min-h-7 items-center justify-center overflow-hidden rounded-lg border border-red-300/45 bg-transparent px-2 py-1 text-[10.5px] font-bold uppercase tracking-[0.04em] text-red-50 shadow-[inset_0_1px_0_rgba(255,210,210,0.25),0_3px_6px_rgba(0,0,0,0.62)] transition-[filter,transform] hover:brightness-115 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-400"
+              >
+                <RasterLayer src={UI_ASSETS.betPanel.btnStoneRed} fallbackSrc={UI_ASSETS.betPanel.btnStone} fit="fill" />
+                <span className="lore-stone-text relative z-10">Exit</span>
               </button>
             </div>
           </div>
@@ -1292,7 +1305,7 @@ function MobileMiningActionBar({
         ? { bottom: `calc(${keyboardInset}px + max(0.55rem, env(safe-area-inset-bottom)))` }
         : undefined}
     >
-      <div className="rounded-2xl border border-[#454a54]/55 bg-[#16181c]/96 p-2 shadow-[0_14px_34px_rgba(0,0,0,0.72)]">
+      <div className="rounded-2xl border border-[#8c6b4d]/48 bg-[#17191f]/98 p-2 shadow-[inset_0_1px_0_rgba(255,232,198,0.1),0_14px_34px_rgba(0,0,0,0.78)]">
         <div className="mb-1.5 flex min-w-0 items-center justify-between gap-2 px-0.5">
           {onActiveModeChange && !demoMode ? (
             <div role="group" aria-label="Mobile betting mode" className="flex shrink-0 items-center gap-1">
@@ -1566,8 +1579,10 @@ function MobileMiningActionBar({
             <span className={demoMode ? "shrink-0 text-amber-200" : "lore-nums shrink-0 text-sky-200"}>
               {demoMode ? (
                 <>Demo &middot; no gas</>
-              ) : feeEstimateUnavailable && needsApproval ? (
+              ) : needsApproval ? (
                 <>Approve + bet (2 steps)</>
+              ) : !feeEstimate && (manualBetForm.manualInsufficient || Boolean(manualBetForm.betAmountError)) ? (
+                <>Fee —</>
               ) : (
                 <>Fee {getHubFeeEstimateLabel(feeEstimate, feeEstimateUnavailable)}</>
               )}

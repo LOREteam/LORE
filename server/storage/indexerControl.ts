@@ -1,4 +1,6 @@
+import { createHash } from "node:crypto";
 import { readdirSync, rmSync } from "node:fs";
+import { hostname } from "node:os";
 import { basename, dirname, join } from "node:path";
 import {
   MINING_HOUR_EPOCHS_META_KEY,
@@ -235,11 +237,45 @@ export function reconcileContractStorageScope() {
 }
 
 
+const LOCAL_HOST_LEASE_TAG = createHash("sha256")
+  .update(hostname())
+  .digest("hex")
+  .slice(0, 12);
+const PID_LEASE_TOKEN_RE = /^pid-([1-9]\d*)-([0-9a-f]{12})-/;
+
+function isDeadLocalLeaseOwner(ownerToken: unknown): boolean {
+  if (typeof ownerToken !== "string") return false;
+  const match = PID_LEASE_TOKEN_RE.exec(ownerToken);
+  if (!match) return false;
+  const [, pidStr, hostTag] = match;
+  if (hostTag !== LOCAL_HOST_LEASE_TAG) return false;
+  const pid = Number(pidStr);
+  if (!Number.isSafeInteger(pid) || pid <= 0 || pid === process.pid) return false;
+  try {
+    process.kill(pid, 0);
+    return false;
+  } catch (err) {
+    const code = (err as { code?: string } | null)?.code;
+    return code === "ESRCH";
+  }
+}
+
 export function acquireIndexerLease(ownerToken: string, ttlMs: number) {
   const owner = validateIndexerLeaseOwnerToken(ownerToken);
   const ttl = validateIndexerLeaseTtlMs(ttlMs);
   return runInTransaction(() => {
     const now = Date.now();
+    const existing = prepareCached(`
+      SELECT owner_token, expires_at
+      FROM ${SCOPED_INDEXER_LEASES_TABLE}
+      WHERE scope = ?
+    `).get(CURRENT_STORAGE_SCOPE) as { owner_token?: unknown; expires_at?: unknown } | undefined;
+    const allowDeadPidTakeover =
+      existing !== undefined &&
+      Number(existing.expires_at ?? 0) > now &&
+      existing.owner_token !== owner &&
+      isDeadLocalLeaseOwner(existing.owner_token);
+
     const result = prepareCached(`
       INSERT INTO ${SCOPED_INDEXER_LEASES_TABLE}(
         scope, owner_token, acquired_at, heartbeat_at, expires_at
@@ -251,6 +287,7 @@ export function acquireIndexerLease(ownerToken: string, ttlMs: number) {
         expires_at = excluded.expires_at
       WHERE ${SCOPED_INDEXER_LEASES_TABLE}.expires_at <= ?
          OR ${SCOPED_INDEXER_LEASES_TABLE}.owner_token = excluded.owner_token
+         OR ? = 1
     `).run(
       CURRENT_STORAGE_SCOPE,
       owner,
@@ -258,6 +295,7 @@ export function acquireIndexerLease(ownerToken: string, ttlMs: number) {
       now,
       now + ttl,
       now,
+      allowDeadPidTakeover ? 1 : 0,
     );
     return didStatementChangeRow(result);
   }, "indexer_lease_acquire");
@@ -392,7 +430,23 @@ export function runIndexerStorageTransaction<T>(
     }
     if (getDeferStandingOrderSyncDepth() === 0 && getDeferredStandingOrderSyncNeeded()) {
       setDeferredStandingOrderSyncNeeded(false);
-      syncStandingOrderBetsInTransaction({ deferModelSync: true });
+      adjustDeferLeaderboardRebuildDepth(1);
+      adjustDeferRevisionBumpDepth(1);
+      let syncSucceeded = false;
+      try {
+        syncStandingOrderBetsInTransaction();
+        syncSucceeded = true;
+      } finally {
+        adjustDeferLeaderboardRebuildDepth(-1);
+        adjustDeferRevisionBumpDepth(-1);
+        if (!syncSucceeded && getDeferLeaderboardRebuildDepth() === 0) {
+          setDeferredLeaderboardRebuildNeeded(false);
+        }
+        if (!syncSucceeded && getDeferRevisionBumpDepth() === 0) {
+          setDeferredPublicRevisionBumpNeeded(false);
+          setDeferredSeasonXpRevisionBumpNeeded(false);
+        }
+      }
     }
     if (getDeferLeaderboardRebuildDepth() === 0 && getDeferredLeaderboardRebuildNeeded()) {
       setDeferredLeaderboardRebuildNeeded(false);
@@ -473,7 +527,23 @@ export function commitIndexerChunk(commit: IndexerChunkCommit, action: () => voi
     }
     if (getDeferStandingOrderSyncDepth() === 0 && getDeferredStandingOrderSyncNeeded()) {
       setDeferredStandingOrderSyncNeeded(false);
-      syncStandingOrderBetsInTransaction({ deferModelSync: true });
+      adjustDeferLeaderboardRebuildDepth(1);
+      adjustDeferRevisionBumpDepth(1);
+      let syncSucceeded = false;
+      try {
+        syncStandingOrderBetsInTransaction();
+        syncSucceeded = true;
+      } finally {
+        adjustDeferLeaderboardRebuildDepth(-1);
+        adjustDeferRevisionBumpDepth(-1);
+        if (!syncSucceeded && getDeferLeaderboardRebuildDepth() === 0) {
+          setDeferredLeaderboardRebuildNeeded(false);
+        }
+        if (!syncSucceeded && getDeferRevisionBumpDepth() === 0) {
+          setDeferredPublicRevisionBumpNeeded(false);
+          setDeferredSeasonXpRevisionBumpNeeded(false);
+        }
+      }
     }
     if (getDeferLeaderboardRebuildDepth() === 0 && getDeferredLeaderboardRebuildNeeded()) {
       setDeferredLeaderboardRebuildNeeded(false);

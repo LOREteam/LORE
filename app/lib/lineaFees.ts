@@ -50,6 +50,7 @@ type FeeFieldPolicy = {
 type KeeperFeePolicy = FeeFieldPolicy & {
   maxApprovalCostWei: bigint;
   maxKeeperCostWei: bigint;
+  maxDailyReservedCostWei: bigint;
 };
 
 type NormalFeePolicy = FeeFieldPolicy & {
@@ -58,16 +59,20 @@ type NormalFeePolicy = FeeFieldPolicy & {
 
 const ONE_HUNDRED = 100n;
 const MIN_PRIORITY_FEE_WEI = 1n;
+export const MAX_EIP7825_TX_GAS = 16_000_000n;
 
 /** Ceiling division for bigint: rounds up so fee bumps never under-pay. */
 function ceilDiv(a: bigint, b: bigint): bigint {
   return (a + b - 1n) / b;
 }
 const LINEA_MAINNET_PRIORITY_FLOOR = parseGwei("0.01");
-const LINEA_SEPOLIA_PRIORITY_FLOOR = parseGwei("0.04");
-const LINEA_MAINNET_PRIORITY_CAP = parseGwei("0.06");
-const LINEA_SEPOLIA_PRIORITY_CAP = parseGwei("0.08");
-const LINEA_MAINNET_KEEPER_PRIORITY_FLOOR = parseGwei("0.02");
+const LINEA_SEPOLIA_PRIORITY_FLOOR = parseGwei("0.01");
+const LINEA_QUOTED_PRIORITY_FLOOR = parseGwei("0.001");
+// Linea folds L1 DA (blob) costs into priorityFeePerGas while baseFee stays ~7 wei.
+// 1.0 gwei priority cap accommodates real L1 blob spikes while maxCostWei keeps total ETH bounded.
+const LINEA_MAINNET_PRIORITY_CAP = parseGwei("1");
+const LINEA_SEPOLIA_PRIORITY_CAP = parseGwei("1");
+const LINEA_MAINNET_KEEPER_PRIORITY_FLOOR = parseGwei("0.001");
 const LINEA_MAINNET_CHAIN_ID = 59144;
 const LINEA_SEPOLIA_CHAIN_ID = 59141;
 // Sepolia keeper must stay operable even with a very small faucet balance.
@@ -76,37 +81,37 @@ const LINEA_SEPOLIA_CHAIN_ID = 59141;
 const LINEA_SEPOLIA_KEEPER_PRIORITY_FLOOR = parseGwei("0.001");
 const LINEA_MAINNET_KEEPER_GAS_PRICE_FLOOR = parseGwei("0.25");
 const LINEA_SEPOLIA_KEEPER_GAS_PRICE_FLOOR = parseGwei("0.001");
-// The keeper is a fallback for stranded funded rounds, not the primary epoch
-// advancement path. One signature per hour on average is a deliberately
-// conservative hard ceiling; the cumulative ceiling below is stricter and is
-// sourced from the existing per-transaction keeper maximum for each chain.
-export const DEFAULT_KEEPER_DAILY_MAX_SIGNATURES = 24;
-// These are absolute safety ceilings, not target fees. They deliberately leave
-// ample headroom over the normal Linea floors while bounding a compromised RPC.
+// 1-minute rounds = 1,440 epochs/day; default 1,500 signatures covers 24/7 fallback + occasional bumps,
+// while operators may tighten downward via KEEPER_DAILY_MAX_SIGNATURES.
+export const DEFAULT_KEEPER_DAILY_MAX_SIGNATURES = 1500;
+// These are absolute safety ceilings, not target fees. Single-tx maxKeeperCostWei remains
+// strictly separated from the cumulative daily ETH circuit breaker (maxDailyReservedCostWei).
 const LINEA_MAINNET_KEEPER_FEE_POLICY: KeeperFeePolicy = {
-  maxFeePerGas: parseGwei("1"),
-  maxPriorityFeePerGas: parseGwei("0.2"),
-  maxGasPrice: parseGwei("1"),
+  maxFeePerGas: parseGwei("2"),
+  maxPriorityFeePerGas: parseGwei("1"),
+  maxGasPrice: parseGwei("2"),
   maxApprovalCostWei: parseEther("0.0001"),
   maxKeeperCostWei: parseEther("0.001"),
+  maxDailyReservedCostWei: parseEther("0.02"),
 };
 const LINEA_SEPOLIA_KEEPER_FEE_POLICY: KeeperFeePolicy = {
-  maxFeePerGas: parseGwei("2"),
-  maxPriorityFeePerGas: parseGwei("0.25"),
-  maxGasPrice: parseGwei("2"),
+  maxFeePerGas: parseGwei("4"),
+  maxPriorityFeePerGas: parseGwei("1"),
+  maxGasPrice: parseGwei("4"),
   maxApprovalCostWei: parseEther("0.0002"),
   maxKeeperCostWei: parseEther("0.002"),
+  maxDailyReservedCostWei: parseEther("0.04"),
 };
 const LINEA_MAINNET_NORMAL_FEE_POLICY: NormalFeePolicy = {
-  maxFeePerGas: parseGwei("1"),
+  maxFeePerGas: parseGwei("2"),
   maxPriorityFeePerGas: LINEA_MAINNET_PRIORITY_CAP,
-  maxGasPrice: parseGwei("1"),
+  maxGasPrice: parseGwei("2"),
   maxCostWei: parseEther("0.002"),
 };
 const LINEA_SEPOLIA_NORMAL_FEE_POLICY: NormalFeePolicy = {
-  maxFeePerGas: parseGwei("2"),
+  maxFeePerGas: parseGwei("4"),
   maxPriorityFeePerGas: LINEA_SEPOLIA_PRIORITY_CAP,
-  maxGasPrice: parseGwei("2"),
+  maxGasPrice: parseGwei("4"),
   maxCostWei: parseEther("0.004"),
 };
 // Generous safety ceilings for user fund-exit actions (withdraw, claim, cancel, settle)
@@ -235,7 +240,7 @@ export function getKeeperDailyBudgetPolicy(
     maxReservedCostWei: parseTightenedPositiveBigInt(
       "KEEPER_DAILY_MAX_RESERVED_COST_WEI",
       environment.KEEPER_DAILY_MAX_RESERVED_COST_WEI,
-      perTransactionPolicy.maxKeeperCostWei,
+      perTransactionPolicy.maxDailyReservedCostWei,
     ),
   };
 }
@@ -341,6 +346,9 @@ export function assertNormalFeeBudget(
   if (gasLimit <= 0n) {
     throw feePolicyError("linea_fee_policy_invalid_gas_limit");
   }
+  if (gasLimit > MAX_EIP7825_TX_GAS) {
+    throw feePolicyError("linea_fee_policy_eip7825_gas_limit_exceeded");
+  }
 
   const feePerGas = feeOverrides.gasPrice ?? feeOverrides.maxFeePerGas;
   if (feePerGas === undefined) {
@@ -362,6 +370,9 @@ export function assertKeeperFeeBudget(
   assertKeeperFeeFieldsWithinPolicy(feeOverrides, chainId);
   if (gasLimit <= 0n) {
     throw feePolicyError("linea_fee_policy_invalid_gas_limit");
+  }
+  if (gasLimit > MAX_EIP7825_TX_GAS) {
+    throw feePolicyError("linea_fee_policy_eip7825_gas_limit_exceeded");
   }
 
   const policy = getKeeperFeePolicy(chainId);
@@ -419,12 +430,14 @@ export function getLineaFeeOverrides(
   chainId?: number,
   baseBumpPercent = 102n,
   priorityBumpPercent = 100n,
-  options?: { preserveQuotedPriority?: boolean },
+  options?: { preserveQuotedPriority?: boolean; trustQuotedPriority?: boolean },
 ): FeeOverrides | undefined {
   if (!fees) return undefined;
 
   const priorityCap = options?.preserveQuotedPriority ? undefined : getPriorityCap(chainId);
-  const priorityFloor = getPriorityFloor(chainId);
+  const priorityFloor = options?.trustQuotedPriority && (fees.maxPriorityFeePerGas ?? 0n) > 0n
+    ? LINEA_QUOTED_PRIORITY_FLOOR
+    : getPriorityFloor(chainId);
   if (fees.maxFeePerGas !== undefined) {
     const rawPriority = fees.maxPriorityFeePerGas ?? 0n;
     let priority = rawPriority > 0n
@@ -476,9 +489,15 @@ export function getKeeperFeeOverrides(
     throw feePolicyError("linea_fee_policy_invalid_bump");
   }
 
+  const keeperPolicy = getKeeperFeePolicy(chainId);
   const priorityFloor = getKeeperPriorityFloor(chainId);
   if (fees.maxFeePerGas !== undefined) {
     const rawPriority = fees.maxPriorityFeePerGas ?? 0n;
+    // Reject adversarial RPC priority quotes above the chain ceiling,
+    // but clamp legitimate quotes whose bump alone would slightly cross the ceiling.
+    if (rawPriority > keeperPolicy.maxPriorityFeePerGas) {
+      throw feePolicyError(`linea_fee_field_cap_exceeded field=maxPriorityFeePerGas chainId=${String(chainId)}`);
+    }
     let priority = rawPriority > 0n
       ? ceilDiv(rawPriority * priorityBumpPercent, ONE_HUNDRED)
       : priorityFloor;
@@ -486,8 +505,15 @@ export function getKeeperFeeOverrides(
     if (priority < priorityFloor) {
       priority = priorityFloor;
     }
+    if (priority > keeperPolicy.maxPriorityFeePerGas) {
+      priority = keeperPolicy.maxPriorityFeePerGas;
+    }
 
     let maxFee = ceilDiv(fees.maxFeePerGas * maxFeeBumpPercent, ONE_HUNDRED);
+    // Clamp bump overshoot when raw maxFeePerGas was within policy.
+    if (fees.maxFeePerGas <= keeperPolicy.maxFeePerGas && maxFee > keeperPolicy.maxFeePerGas) {
+      maxFee = keeperPolicy.maxFeePerGas;
+    }
     if (maxFee < priority) {
       maxFee = priority;
     }
@@ -506,10 +532,58 @@ export function getKeeperFeeOverrides(
     if (gasPrice < floor) {
       gasPrice = floor;
     }
+    if (fees.gasPrice <= keeperPolicy.maxGasPrice && gasPrice > keeperPolicy.maxGasPrice) {
+      gasPrice = keeperPolicy.maxGasPrice;
+    }
     const feeOverrides = { gasPrice };
     assertKeeperFeeFieldsWithinPolicy(feeOverrides, chainId);
     return feeOverrides;
   }
 
   return undefined;
+}
+
+export function getKeeperFeeFieldCaps(chainId?: number): {
+  maxFeePerGas: bigint;
+  maxPriorityFeePerGas: bigint;
+  maxGasPrice: bigint;
+} {
+  const policy = getKeeperFeePolicy(chainId);
+  return {
+    maxFeePerGas: policy.maxFeePerGas,
+    maxPriorityFeePerGas: policy.maxPriorityFeePerGas,
+    maxGasPrice: policy.maxGasPrice,
+  };
+}
+
+/**
+ * Formats an adaptive L1/L2 gas & fee telemetry summary from a confirmed receipt
+ * or `linea_estimateGas` sample for operator observability (T-58).
+ */
+export function summarizeLineaGasTelemetry(sample: {
+  gasUsed?: bigint;
+  effectiveGasPrice?: bigint;
+  estimatedGas?: bigint;
+  baseFeePerGas?: bigint;
+  priorityFeePerGas?: bigint;
+}): {
+  totalCostWei: bigint | null;
+  gasUsed: string | null;
+  effectiveGasPriceWei: string | null;
+  baseFeeWei: string | null;
+  priorityFeeWei: string | null;
+} {
+  const totalCostWei =
+    sample.gasUsed !== undefined && sample.effectiveGasPrice !== undefined
+      ? sample.gasUsed * sample.effectiveGasPrice
+      : null;
+  return {
+    totalCostWei,
+    gasUsed: sample.gasUsed !== undefined ? sample.gasUsed.toString() : null,
+    effectiveGasPriceWei:
+      sample.effectiveGasPrice !== undefined ? sample.effectiveGasPrice.toString() : null,
+    baseFeeWei: sample.baseFeePerGas !== undefined ? sample.baseFeePerGas.toString() : null,
+    priorityFeeWei:
+      sample.priorityFeePerGas !== undefined ? sample.priorityFeePerGas.toString() : null,
+  };
 }

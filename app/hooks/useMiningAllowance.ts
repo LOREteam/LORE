@@ -311,11 +311,13 @@ export function useMiningAllowance({
         }
 
         for (let attempt = 0; attempt < APPROVE_RETRY_MAX; attempt++) {
-          liveAllowance = await readAgreedAllowance();
-          if (liveAllowance >= requiredAmount) {
-            clearApprovalState();
-            refetchAllowance();
-            return;
+          if (attempt > 0 || pendingApprovalState !== null) {
+            liveAllowance = await readAgreedAllowance();
+            if (liveAllowance >= requiredAmount) {
+              clearApprovalState();
+              refetchAllowance();
+              return;
+            }
           }
 
           const approveOverrides = await getApproveFees(attempt) ?? await getUrgentFees();

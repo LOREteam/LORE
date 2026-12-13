@@ -13,12 +13,12 @@ import {
 } from "./chain-indexer-audit-policy.mjs";
 import {
   CHAIN_AUDIT_ACCOUNTING_KEYS,
-  CHAIN_AUDIT_DUST_EVENT_NAMES,
   CHAIN_AUDIT_METADATA_CATEGORIES,
+  CHAIN_AUDIT_STANDING_ORDER_EVENT_NAMES,
   appendMissingChainAuditMetadataRows,
   assertChainAuditDbFile,
   formatChainAuditSummary,
-  isChainAuditDustSettlementEvent,
+  isChainAuditStandingOrderEvent,
   publishChainAuditSummary,
   readChainAuditAccountingSnapshot,
   readChainAuditStoredEventIds,
@@ -146,10 +146,10 @@ export async function runChainIndexerAuditPolicyTests() {
   accountingResolvers.forEach((resolve) => resolve());
   assert.deepEqual(await accountingPromise, {
     rolloverPool: 1n,
-    dailyJackpotPool: 2n,
-    weeklyJackpotPool: 3n,
-    accruedOwnerFees: 4n,
-    accruedBurnFees: 5n,
+    surgeJackpotPool: 2n,
+    grandJackpotPool: 3n,
+    xpMerklePool: 4n,
+    pendingTreasuryFee: 5n,
   });
 
   const eventIdQueries = [];
@@ -183,26 +183,26 @@ export async function runChainIndexerAuditPolicyTests() {
   assert.deepEqual(CHAIN_AUDIT_METADATA_CATEGORIES.map(({ category, seenKey }) => ({ category, seenKey })), [
     { category: "batch_claim", seenKey: "batchClaims" },
     { category: "resolver_reward", seenKey: "resolverRewards" },
-    { category: "dust_settlement", seenKey: "dustSettlements" },
+    { category: "standing_order", seenKey: "standingOrders" },
   ]);
   const metadataMismatches = [];
   appendMissingChainAuditMetadataRows({
     idsByCategory: {
       batch_claim: ["seen", "missing-claim"],
       resolver_reward: ["missing-resolver"],
-      dust_settlement: ["missing-dust"],
+      standing_order: ["missing-standing-order"],
     },
     seen: {
       batchClaims: new Set(["seen"]),
       resolverRewards: new Set(),
-      dustSettlements: new Set(),
+      standingOrders: new Set(),
     },
     addMismatch: (kind, detail) => metadataMismatches.push({ kind, detail }),
   });
   assert.deepEqual(metadataMismatches.map(({ kind }) => kind), [
     "claim",
     "resolver-reward",
-    "dust-settlement",
+    "standing-order",
   ]);
   assert.throws(() => appendMissingChainAuditMetadataRows({
     idsByCategory: {},
@@ -210,9 +210,13 @@ export async function runChainIndexerAuditPolicyTests() {
     addMismatch: () => {},
   }), /missing chain audit seen set/);
 
-  assert.deepEqual(CHAIN_AUDIT_DUST_EVENT_NAMES, ["RewardDustSettled"]);
-  assert.equal(isChainAuditDustSettlementEvent("RewardDustSettled"), true);
-  assert.equal(isChainAuditDustSettlementEvent("RewardDustBatchSettled"), false);
+  assert.deepEqual(CHAIN_AUDIT_STANDING_ORDER_EVENT_NAMES, [
+    "StandingOrderPlaced",
+    "StandingOrderCancelled",
+    "StandingOrderSettled",
+  ]);
+  assert.equal(isChainAuditStandingOrderEvent("StandingOrderPlaced"), true);
+  assert.equal(isChainAuditStandingOrderEvent("RewardDustSettled"), false);
 
   const summary = {
     status: "pass",
@@ -264,7 +268,9 @@ export async function runChainIndexerAuditPolicyTests() {
     () => assertChainAuditDbFile("audit.sqlite", { statSyncFn: () => ({ isFile: () => false }) }),
     /existing indexer SQLite database file/,
   );
-  const aggregateDustMutant = (name) => name.endsWith("DustSettled") || name.endsWith("DustBatchSettled");
-  assert.equal(aggregateDustMutant("RewardDustBatchSettled"), true);
-  assert.equal(isChainAuditDustSettlementEvent("RewardDustBatchSettled"), false);
+  const unknownStandingOrderMutant = (name) => name.startsWith("StandingOrder");
+  assert.equal(unknownStandingOrderMutant("StandingOrderUnknown"), true);
+  assert.equal(isChainAuditStandingOrderEvent("StandingOrderUnknown"), false);
+  assert.equal(isChainAuditStandingOrderEvent("StandingOrderCancelled"), true);
+  assert.equal(isChainAuditStandingOrderEvent("StandingOrderSettled"), true);
 }

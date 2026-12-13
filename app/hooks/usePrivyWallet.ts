@@ -596,6 +596,15 @@ export function usePrivyWallet() {
     }
   }, [externalWallet]);
 
+  const getEmbeddedWalletProvider = useCallback(async (): Promise<ExternalWalletEip1193Provider | null> => {
+    if (!embeddedWallet) return null;
+    try {
+      return (await embeddedWallet.getEthereumProvider()) as ExternalWalletEip1193Provider;
+    } catch {
+      return null;
+    }
+  }, [embeddedWallet]);
+
   return useMemo(
     () => ({
       authenticated,
@@ -609,6 +618,7 @@ export function usePrivyWallet() {
       createEmbeddedWallet,
       switchExternalWalletChain,
       getExternalWalletProvider,
+      getEmbeddedWalletProvider,
       sendTransactionSilent,
       sendTransactionFromExternal,
     }),
@@ -624,6 +634,7 @@ export function usePrivyWallet() {
       createEmbeddedWallet,
       switchExternalWalletChain,
       getExternalWalletProvider,
+      getEmbeddedWalletProvider,
       sendTransactionSilent,
       sendTransactionFromExternal,
     ],

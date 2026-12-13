@@ -27,6 +27,7 @@ import {
   parseSafePositiveIntegerString,
   readRawPublicReadModelRevision,
   readSqliteDataVersion,
+  registerPublicRevisionBumpSync,
   registerRollbackLeaderboardReset,
   runInTransaction,
   setDeferredLeaderboardRebuildNeeded,
@@ -533,46 +534,92 @@ function updateLeaderboardEpochIndexForEpochs(
   index: LeaderboardEpochIndex,
   dirtyEpochs: ReadonlySet<number>,
 ) {
-  const selectEpochStmt = prepareCached(`
-    SELECT winning_tile, total_pool, reward_pool, fee, jackpot_bonus,
+  const dirtyList = [...dirtyEpochs].filter((ep) => Number.isSafeInteger(ep) && ep > 0);
+  if (dirtyList.length === 0) return;
+
+  const selectEpochsBatchStmt = prepareCached(`
+    SELECT epoch, winning_tile, total_pool, reward_pool, fee, jackpot_bonus,
            is_daily_jackpot, is_weekly_jackpot, resolved_block
     FROM ${SCOPED_EPOCHS_TABLE}
-    WHERE scope = ? AND epoch = ?
+    WHERE scope = ? AND epoch IN (SELECT value FROM json_each(?))
   `);
-  const selectBetsStmt = prepareCached(`
+  const selectBetsBatchStmt = prepareCached(`
     SELECT user, epoch, tile_ids_json, amounts_json, total_amount
     FROM ${SCOPED_BETS_TABLE}
-    WHERE scope = ? AND epoch = ?
+    WHERE scope = ? AND epoch IN (SELECT value FROM json_each(?))
   `);
-  const selectClaimsStmt = prepareCached(`
+  const selectClaimsBatchStmt = prepareCached(`
     SELECT epoch, user, reward, win_amount
     FROM ${SCOPED_REWARD_CLAIMS_TABLE}
-    WHERE scope = ? AND epoch = ?
+    WHERE scope = ? AND epoch IN (SELECT value FROM json_each(?))
   `);
 
-  for (const epochNumber of dirtyEpochs) {
-    const rawEpoch = selectEpochStmt.get(CURRENT_STORAGE_SCOPE, epochNumber) as Record<string, unknown> | undefined;
-    const epochRow: EpochStorageRow | undefined = rawEpoch
-      ? {
-          winningTile: Number(rawEpoch.winning_tile ?? 0),
-          totalPool: String(rawEpoch.total_pool ?? "0"),
-          rewardPool: String(rawEpoch.reward_pool ?? "0"),
-          fee: rawEpoch.fee == null ? undefined : String(rawEpoch.fee),
-          jackpotBonus: rawEpoch.jackpot_bonus == null ? undefined : String(rawEpoch.jackpot_bonus),
-          isDailyJackpot: intToBool(rawEpoch.is_daily_jackpot),
-          isWeeklyJackpot: intToBool(rawEpoch.is_weekly_jackpot),
-          resolvedBlock: rawEpoch.resolved_block == null ? undefined : String(rawEpoch.resolved_block),
-        }
-      : undefined;
-    const epochBets = selectBetsStmt.all(CURRENT_STORAGE_SCOPE, epochNumber) as RawLeaderboardBetRow[];
-    const epochClaims = selectClaimsStmt.all(CURRENT_STORAGE_SCOPE, epochNumber) as RawLeaderboardClaimRow[];
-    const contribution = buildEpochLeaderboardContribution(
-      epochRow,
-      epochBets,
-      epochClaims,
-      index.addressCache,
-    );
-    replaceEpochInLeaderboardIndex(index, epochNumber, contribution);
+  const chunkSize = 400;
+  for (let offset = 0; offset < dirtyList.length; offset += chunkSize) {
+    const slice = dirtyList.slice(offset, offset + chunkSize);
+    const sliceJson = JSON.stringify(slice);
+
+    const epochRows = selectEpochsBatchStmt.all(
+      CURRENT_STORAGE_SCOPE,
+      sliceJson,
+    ) as Array<Record<string, unknown>>;
+    const epochByNumber = new Map<number, EpochStorageRow>();
+    for (const rawEpoch of epochRows) {
+      const epNum = Number(rawEpoch.epoch ?? 0);
+      if (!Number.isSafeInteger(epNum) || epNum <= 0) continue;
+      epochByNumber.set(epNum, {
+        winningTile: Number(rawEpoch.winning_tile ?? 0),
+        totalPool: String(rawEpoch.total_pool ?? "0"),
+        rewardPool: String(rawEpoch.reward_pool ?? "0"),
+        fee: rawEpoch.fee == null ? undefined : String(rawEpoch.fee),
+        jackpotBonus: rawEpoch.jackpot_bonus == null ? undefined : String(rawEpoch.jackpot_bonus),
+        isDailyJackpot: intToBool(rawEpoch.is_daily_jackpot),
+        isWeeklyJackpot: intToBool(rawEpoch.is_weekly_jackpot),
+        resolvedBlock: rawEpoch.resolved_block == null ? undefined : String(rawEpoch.resolved_block),
+      });
+    }
+
+    const betRows = selectBetsBatchStmt.all(
+      CURRENT_STORAGE_SCOPE,
+      sliceJson,
+    ) as RawLeaderboardBetRow[];
+    const betsByEpoch = new Map<number, RawLeaderboardBetRow[]>();
+    for (const bet of betRows) {
+      const epNum = parseSafePositiveIntegerString(String(bet.epoch ?? ""));
+      if (epNum === null) continue;
+      let bucket = betsByEpoch.get(epNum);
+      if (!bucket) {
+        bucket = [];
+        betsByEpoch.set(epNum, bucket);
+      }
+      bucket.push(bet);
+    }
+
+    const claimRows = selectClaimsBatchStmt.all(
+      CURRENT_STORAGE_SCOPE,
+      sliceJson,
+    ) as RawLeaderboardClaimRow[];
+    const claimsByEpoch = new Map<number, RawLeaderboardClaimRow[]>();
+    for (const claim of claimRows) {
+      const epNum = parseSafePositiveIntegerString(String(claim.epoch ?? ""));
+      if (epNum === null) continue;
+      let bucket = claimsByEpoch.get(epNum);
+      if (!bucket) {
+        bucket = [];
+        claimsByEpoch.set(epNum, bucket);
+      }
+      bucket.push(claim);
+    }
+
+    for (const epochNumber of slice) {
+      const contribution = buildEpochLeaderboardContribution(
+        epochByNumber.get(epochNumber),
+        betsByEpoch.get(epochNumber) ?? [],
+        claimsByEpoch.get(epochNumber) ?? [],
+        index.addressCache,
+      );
+      replaceEpochInLeaderboardIndex(index, epochNumber, contribution);
+    }
   }
 }
 
@@ -649,8 +696,21 @@ export function ensureLeaderboardReadModelReadyInTransaction() {
   if (modelVersion > LEADERBOARD_READ_MODEL_VERSION) {
     throw new Error("leaderboard read model version is newer than this runtime");
   }
-  if (modelVersion !== LEADERBOARD_READ_MODEL_VERSION || wasDirty) {
+  if (modelVersion !== LEADERBOARD_READ_MODEL_VERSION) {
     forceFullLeaderboardRebuild = true;
+    rebuildLeaderboardReadModelInTransaction();
+    return { needsRevisionBump: true };
+  }
+  if (wasDirty) {
+    const canUseIncrementalCache =
+      leaderboardEpochIndex !== null &&
+      leaderboardEpochIndex.scope === CURRENT_STORAGE_SCOPE &&
+      leaderboardEpochIndex.revision === readRawPublicReadModelRevision() &&
+      !forceFullLeaderboardRebuild &&
+      pendingLeaderboardDirtyEpochs.size > 0;
+    if (!canUseIncrementalCache) {
+      forceFullLeaderboardRebuild = true;
+    }
     rebuildLeaderboardReadModelInTransaction();
     return { needsRevisionBump: true };
   }
@@ -984,4 +1044,17 @@ export function getSeasonXpDataRevision() {
 }
 
 
+function syncLeaderboardCacheRevisionInProcess(previousRevision: string, nextRevision: string) {
+  if (
+    leaderboardEpochIndex !== null &&
+    leaderboardEpochIndex.scope === CURRENT_STORAGE_SCOPE &&
+    leaderboardEpochIndex.revision === previousRevision &&
+    !forceFullLeaderboardRebuild &&
+    pendingLeaderboardDirtyEpochs.size === 0
+  ) {
+    leaderboardEpochIndex.revision = nextRevision;
+  }
+}
+
 registerRollbackLeaderboardReset(resetLeaderboardEpochIndexCache);
+registerPublicRevisionBumpSync(syncLeaderboardCacheRevisionInProcess);

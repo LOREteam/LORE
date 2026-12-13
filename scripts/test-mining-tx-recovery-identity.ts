@@ -11,6 +11,7 @@ import {
   attachPendingMiningTxHash,
   clearPendingMiningApprovalState,
   clearPendingMiningTxState,
+  clearVerifiedPendingMiningTxState,
   parsePendingMiningFinalityBlocks,
   readAgreedPendingMiningAllowance,
   readAgreedPendingMiningApprovalNonce,
@@ -19,6 +20,7 @@ import {
   recoverAndClearPendingMiningTx,
   recoverPendingMiningApproval,
   recoverPendingMiningTx,
+  releasePendingMiningActorLock,
   reservePendingMiningTxIntent,
   sanitizePendingMiningTxState,
   selectPendingMiningAgreementRpcUrls,
@@ -99,13 +101,29 @@ async function main() {
     Object.defineProperty(globalThis, "navigator", { configurable: true, value: {} });
 
     let noLockRpcCalls = 0;
+    const reservedWithoutWebLocks = await reservePendingMiningTxIntent(
+      pair(createClient({
+        getTransactionCount: async () => {
+          noLockRpcCalls += 1;
+          return 7;
+        },
+      })),
+      {
+        chainId: 59141,
+        contract,
+        actor,
+        calldata,
+        expectedEpoch: 12n,
+        tileIds: [1],
+        amountRawPerTile: 5n,
+      },
+    );
+    assert.ok(noLockRpcCalls >= 2, "same-tab fallback must proceed to agreed nonce RPC reads without navigator.locks");
+    assert.equal(reservedWithoutWebLocks.nonce, 7, "same-tab fallback must reserve agreed pending nonce in mobile WebViews");
     await assert.rejects(
       reservePendingMiningTxIntent(
         pair(createClient({
-          getTransactionCount: async () => {
-            noLockRpcCalls += 1;
-            return 7;
-          },
+          getTransactionCount: async () => 7,
         })),
         {
           chainId: 59141,
@@ -113,28 +131,43 @@ async function main() {
           actor,
           calldata,
           expectedEpoch: 12n,
-          tileIds: [1],
+          tileIds: [2],
           amountRawPerTile: 5n,
         },
       ),
-      /Web Locks.*required/i,
-      "a browser without a reliable cross-tab lock must fail closed",
+      /already reserving|already reserved/i,
+      "same-tab fallback must still block concurrent duplicate reservations for the same actor",
     );
-    assert.equal(noLockRpcCalls, 0, "the cross-tab guard must run before asynchronous RPC evidence");
+    assert.equal(clearVerifiedPendingMiningTxState(reservedWithoutWebLocks), true);
+    releasePendingMiningActorLock(59141, actor);
+
     let noLockApprovalEntered = false;
+    let releaseNoLockApproval!: () => void;
+    const noLockApprovalGate = new Promise<void>((resolve) => { releaseNoLockApproval = resolve; });
+    const noLockApprovalOwner = withPendingMiningApprovalLock({
+      chainId: APP_CHAIN_ID,
+      token: contract,
+      spender: actor,
+      actor,
+    }, async () => {
+      noLockApprovalEntered = true;
+      await noLockApprovalGate;
+      return "mobile-ok";
+    });
+    await Promise.resolve();
+    assert.equal(noLockApprovalEntered, true, "approval must work via same-tab fallback when navigator.locks is unavailable");
     await assert.rejects(
       withPendingMiningApprovalLock({
         chainId: APP_CHAIN_ID,
         token: contract,
         spender: actor,
         actor,
-      }, async () => {
-        noLockApprovalEntered = true;
-      }),
-      /Web Locks.*required/i,
-      "approval must fail closed when no reliable cross-tab primitive exists",
+      }, async () => "contender"),
+      /already reserving or submitting/i,
+      "same-tab approval fallback must still reject concurrent in-flight approvals",
     );
-    assert.equal(noLockApprovalEntered, false, "no-Web-Locks approval must stop before its operation callback");
+    releaseNoLockApproval();
+    assert.equal(await noLockApprovalOwner, "mobile-ok");
 
     const nativeLocksHeld = new Set<string>();
     Object.defineProperty(globalThis, "navigator", {

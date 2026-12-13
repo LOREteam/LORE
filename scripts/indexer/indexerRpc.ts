@@ -15,6 +15,10 @@ import {
   validateRpcLogSet,
 } from "../indexerSafety";
 import type { IndexerBlockCheckpoint } from "../../server/storage";
+import {
+  getIndexerFinalityTargetBlock,
+  type IndexerFinalityBlockTag,
+} from "../../app/lib/indexerFinality";
 
 export class IndexerLeaseError extends Error {
   override name = "IndexerLeaseError";
@@ -428,18 +432,141 @@ async function readAgreedHeadBlockNumber(budget: IndexerRpcWorkBudget) {
     );
     const validHeads = heads.filter((value): value is bigint => value !== null);
     if (validHeads.length < 2) throw error;
-    const minHead = validHeads.reduce((min, cur) => (cur < min ? cur : min));
-    const maxHead = validHeads.reduce((max, cur) => (cur > max ? cur : max));
-    if (maxHead - minHead > 4n) throw error;
+    // Find the highest quorum (>= 2) cluster within 4 blocks so a single lagging/rogue RPC
+    // node cannot poison a healthy quorum of >= 2 independent providers.
+    const sortedDesc = [...validHeads].sort((a, b) => (a > b ? -1 : a < b ? 1 : 0));
+    let agreedTargetHead: bigint | null = null;
+    for (let i = 0; i < sortedDesc.length; i += 1) {
+      const clusterHigh = sortedDesc[i];
+      let clusterMin = clusterHigh;
+      let clusterCount = 1;
+      for (let j = i + 1; j < sortedDesc.length; j += 1) {
+        if (clusterHigh - sortedDesc[j] <= 4n) {
+          clusterMin = sortedDesc[j];
+          clusterCount += 1;
+        }
+      }
+      if (clusterCount >= 2) {
+        agreedTargetHead = clusterMin;
+        break;
+      }
+    }
+    if (agreedTargetHead === null) throw error;
     const agreedBlock = await readWithExactIndexerRpcAgreement(
-      `getBlockHeader:${minHead}`,
-      (rpcClient) => rpcClient.getBlock({ blockNumber: minHead }),
+      `getBlockHeader:${agreedTargetHead}`,
+      (rpcClient) => rpcClient.getBlock({ blockNumber: agreedTargetHead }),
       (block) => `${block.number ?? ""}:${(block.hash ?? "").toLowerCase()}`,
       budget,
     );
     if (agreedBlock.number === null || !agreedBlock.hash) throw error;
     return agreedBlock.number;
   }
+}
+
+async function readAgreedTaggedBlockNumber(
+  blockTag: Exclude<IndexerFinalityBlockTag, "latest">,
+  budget: IndexerRpcWorkBudget,
+  maxSkewBlocks = 4n,
+): Promise<bigint> {
+  try {
+    const agreed = await readWithExactIndexerRpcAgreement(
+      `getBlock(${blockTag})`,
+      async (rpcClient) => {
+        const block = await rpcClient.getBlock({ blockTag });
+        const blockHash = normalizeBlockHash(block.hash);
+        if (block.number === null || block.number === undefined || blockHash === null) {
+          throw new Error(`RPC returned an invalid ${blockTag} block header`);
+        }
+        return { number: block.number, hash: blockHash };
+      },
+      (block) => `${block.number.toString()}:${block.hash}`,
+      budget,
+    );
+    return agreed.number;
+  } catch (error) {
+    if (!(error instanceof Error) || !error.message.includes("disagreed on normalized value")) {
+      throw error;
+    }
+    const observations = await Promise.all(
+      independentRpcClients.map(async (rpcClient, index) => {
+        const timeoutMs = Math.min(RPC_CALL_TIMEOUT_MS, budget.consumeRpcCall());
+        const abortController = new AbortController();
+        return withRpcTimeout(
+          rpcClient.getBlock({ blockTag }),
+          `getBlockFallback(${blockTag}):provider-${index + 1}`,
+          timeoutMs,
+          abortController.signal,
+        )
+          .then((block) => {
+            const blockHash = normalizeBlockHash(block.hash);
+            if (block.number === null || block.number === undefined || blockHash === null) {
+              return null;
+            }
+            return { number: block.number, hash: blockHash };
+          })
+          .catch(() => null);
+      }),
+    );
+    const valid = observations.filter(
+      (entry): entry is { number: bigint; hash: string } => entry !== null,
+    );
+    if (valid.length < 2) throw error;
+
+    // Select the highest quorum (>= 2) cluster within `maxSkewBlocks` so a single ahead/forged
+    // or lagging RPC cannot poison a healthy `safe`/`finalized` quorum.
+    const sortedDesc = [...valid].sort((a, b) => (a.number > b.number ? -1 : a.number < b.number ? 1 : 0));
+    let agreedTargetBlock: bigint | null = null;
+    for (let i = 0; i < sortedDesc.length; i += 1) {
+      const clusterHigh = sortedDesc[i]!.number;
+      let clusterMin = clusterHigh;
+      let clusterCount = 1;
+      for (let j = i + 1; j < sortedDesc.length; j += 1) {
+        if (clusterHigh - sortedDesc[j]!.number <= maxSkewBlocks) {
+          clusterMin = sortedDesc[j]!.number;
+          clusterCount += 1;
+        }
+      }
+      if (clusterCount >= 2) {
+        agreedTargetBlock = clusterMin;
+        break;
+      }
+    }
+    if (agreedTargetBlock === null) throw error;
+
+    const agreedBlock = await readWithExactIndexerRpcAgreement(
+      `getBlockHeader(${blockTag}:${agreedTargetBlock})`,
+      async (rpcClient) => {
+        const block = await rpcClient.getBlock({ blockNumber: agreedTargetBlock! });
+        const blockHash = normalizeBlockHash(block.hash);
+        if (block.number === null || block.number === undefined || blockHash === null) {
+          throw new Error(`RPC returned an invalid block header at ${agreedTargetBlock}`);
+        }
+        return { number: block.number, hash: blockHash };
+      },
+      (block) => `${block.number.toString()}:${block.hash}`,
+      budget,
+    );
+    return agreedBlock.number;
+  }
+}
+
+async function readAgreedFinalityTargetBlock(options: {
+  blockTag: IndexerFinalityBlockTag;
+  finalityBlocks: bigint;
+  budget: IndexerRpcWorkBudget;
+}): Promise<{ headBlock: bigint; targetBlock: bigint | null }> {
+  if (options.blockTag === "safe" || options.blockTag === "finalized") {
+    const taggedBlock = await readAgreedTaggedBlockNumber(options.blockTag, options.budget);
+    return {
+      headBlock: taggedBlock,
+      targetBlock: getIndexerFinalityTargetBlock(taggedBlock, options.finalityBlocks),
+    };
+  }
+  const headBlock = await readAgreedHeadBlockNumber(options.budget);
+  return {
+    headBlock,
+    targetBlock: getIndexerFinalityTargetBlock(headBlock, options.finalityBlocks),
+  };
 }
 
 function filterLogsByTopics(logs: Log[], topics: Array<`0x${string}`>) {
@@ -501,6 +628,105 @@ async function readStableCanonicalBlockHash(
   return secondHash;
 }
 
+const BLOCK_HASH_BATCH_SIZE = 32;
+
+async function fetchBlockHashBatchFromClient(
+  rpcClient: IndependentRpcClient,
+  blockNumbers: readonly bigint[],
+  timeoutMs: number,
+  signal: AbortSignal,
+): Promise<Map<bigint, string>> {
+  const transportUrl = (rpcClient.transport as { url?: unknown } | undefined)?.url;
+  if (typeof transportUrl !== "string" || !/^https?:\/\//i.test(transportUrl)) {
+    throw new Error("batch_transport_url_unavailable");
+  }
+  const requestPayload = blockNumbers.map((blockNumber, index) => ({
+    jsonrpc: "2.0" as const,
+    id: index + 1,
+    method: "eth_getBlockByNumber",
+    params: [toHex(blockNumber), false],
+  }));
+  const response = await withRpcTimeout(
+    fetch(transportUrl, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(requestPayload),
+      signal,
+    }),
+    "getBlockBatch",
+    timeoutMs,
+    signal,
+  );
+  if (!response.ok) {
+    throw new Error(`getBlockBatch HTTP ${response.status}`);
+  }
+  const parsed = (await response.json()) as unknown;
+  if (!Array.isArray(parsed) || parsed.length !== blockNumbers.length) {
+    throw new Error("getBlockBatch invalid batch response");
+  }
+  const byId = new Map<number, { hash?: unknown }>();
+  for (const item of parsed) {
+    if (!item || typeof item !== "object") continue;
+    const entry = item as { id?: unknown; error?: unknown; result?: unknown };
+    if (entry.error !== undefined || typeof entry.id !== "number") {
+      throw new Error("getBlockBatch item error");
+    }
+    if (entry.result && typeof entry.result === "object") {
+      byId.set(entry.id, entry.result as { hash?: unknown });
+    }
+  }
+  const hashes = new Map<bigint, string>();
+  for (let i = 0; i < blockNumbers.length; i += 1) {
+    const blockNumber = blockNumbers[i];
+    const blockHash = normalizeBlockHash(byId.get(i + 1)?.hash);
+    if (blockHash === null) {
+      throw new Error(`RPC returned an invalid block hash at block ${blockNumber}`);
+    }
+    hashes.set(blockNumber, blockHash);
+  }
+  return hashes;
+}
+
+async function prefetchCanonicalLogBlockHashes(
+  logs: readonly Log[],
+  seedCache: Map<bigint, string>,
+  budget: IndexerRpcWorkBudget,
+) {
+  const missingBlocks: bigint[] = [];
+  const seen = new Set<bigint>();
+  for (const log of logs) {
+    if (typeof log.blockNumber !== "bigint" || log.blockNumber < 0n) continue;
+    if (seedCache.has(log.blockNumber) || seen.has(log.blockNumber)) continue;
+    seen.add(log.blockNumber);
+    missingBlocks.push(log.blockNumber);
+  }
+  if (missingBlocks.length <= 1) return;
+
+  for (let offset = 0; offset < missingBlocks.length; offset += BLOCK_HASH_BATCH_SIZE) {
+    const batch = missingBlocks.slice(offset, offset + BLOCK_HASH_BATCH_SIZE);
+    try {
+      const agreedBatch = await awaitExactRpcAgreement(
+        independentRpcClients.map((rpcClient) => async (signal) => {
+          signal.throwIfAborted();
+          const timeoutMs = Math.min(RPC_CALL_TIMEOUT_MS, budget.consumeRpcCall());
+          signal.throwIfAborted();
+          return fetchBlockHashBatchFromClient(rpcClient, batch, timeoutMs, signal);
+        }),
+        2,
+        (hashes) => batch.map((bn) => `${bn}:${hashes.get(bn) ?? ""}`).join("|"),
+        budget,
+      );
+      for (const [bn, hash] of agreedBatch) {
+        seedCache.set(bn, hash);
+      }
+    } catch (err) {
+      if (isIndexerRpcWorkBudgetError(err)) throw err;
+      // Fall back to individual readCanonicalBlockHash inside verifyCanonicalLogBlockHashes.
+      return;
+    }
+  }
+}
+
 async function fetchCanonicalChunk(
   fromBlock: bigint,
   toBlock: bigint,
@@ -514,17 +740,24 @@ async function fetchCanonicalChunk(
     throw new Error("indexer chunk predecessor does not match the stored checkpoint");
   }
 
+  const blockHashCache = new Map<bigint, string>();
   if (previousCheckpoint !== null) {
     const previousHashBefore = await readCanonicalBlockHash(fromBlock - 1n, budget);
     if (previousHashBefore !== previousCheckpoint.blockHash) {
       throw new Error(`indexer predecessor checkpoint changed at block ${fromBlock - 1n}`);
     }
+    blockHashCache.set(fromBlock - 1n, previousHashBefore);
   }
   const endHashBefore = await readCanonicalBlockHash(toBlock, budget);
+  blockHashCache.set(toBlock, endHashBefore);
   const logs = await fetchAllLogs(fromBlock, toBlock, budget);
+  await prefetchCanonicalLogBlockHashes(logs, blockHashCache, budget);
   await verifyCanonicalLogBlockHashes(
     logs,
-    (blockNumber) => readCanonicalBlockHash(blockNumber, budget),
+    (blockNumber) => {
+      const cached = blockHashCache.get(blockNumber);
+      return cached !== undefined ? Promise.resolve(cached) : readCanonicalBlockHash(blockNumber, budget);
+    },
   );
   const endHashAfter = await readCanonicalBlockHash(toBlock, budget);
   if (endHashAfter !== endHashBefore) {
@@ -563,6 +796,8 @@ async function getCurrentEpochFromChain(
     fetchLogsByTopicsAdaptive,
     readWithExactIndexerRpcAgreement,
     readAgreedHeadBlockNumber,
+    readAgreedTaggedBlockNumber,
+    readAgreedFinalityTargetBlock,
     filterLogsByTopics,
     fetchAllLogs,
     readCanonicalBlockTimestampMs,

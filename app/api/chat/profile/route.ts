@@ -30,6 +30,7 @@ type ProfilePayload = {
 };
 
 function rememberProfileCacheKey(wallets: string[], cacheKey: string) {
+  forgetProfileCacheKey(cacheKey);
   for (const wallet of wallets) {
     const keys = chatProfileCacheKeysByWallet.get(wallet) ?? new Set<string>();
     keys.add(cacheKey);
@@ -37,6 +38,13 @@ function rememberProfileCacheKey(wallets: string[], cacheKey: string) {
   }
   chatProfileWalletsByCacheKey.set(cacheKey, new Set(wallets));
   pruneProfileCacheIndex();
+}
+
+function touchProfileCacheKey(cacheKey: string) {
+  const wallets = chatProfileWalletsByCacheKey.get(cacheKey);
+  if (!wallets) return;
+  chatProfileWalletsByCacheKey.delete(cacheKey);
+  chatProfileWalletsByCacheKey.set(cacheKey, wallets);
 }
 
 function forgetProfileCacheKey(cacheKey: string) {
@@ -111,10 +119,23 @@ export async function PUT(request: NextRequest) {
       return applyNoStoreHeaders(NextResponse.json({ error: "Profile name is too long" }, { status: 400 }), { varyCookie: true });
     }
 
+    const hasAvatarInput = body.avatar !== undefined && body.avatar !== null && body.avatar !== "";
+    const avatar = sanitizePresetChatAvatar(body.avatar);
+    if (hasAvatarInput && avatar === null) {
+      return applyNoStoreHeaders(NextResponse.json({ error: "Invalid avatar" }, { status: 400 }), { varyCookie: true });
+    }
+
+    const hasCustomAvatarInput =
+      body.customAvatar !== undefined && body.customAvatar !== null && body.customAvatar !== "";
+    const customAvatar = sanitizeCustomChatAvatar(body.customAvatar, MAX_AVATAR_LENGTH);
+    if (hasCustomAvatarInput && customAvatar === null) {
+      return applyNoStoreHeaders(NextResponse.json({ error: "Invalid custom avatar" }, { status: 400 }), { varyCookie: true });
+    }
+
     const payload = {
       name,
-      avatar: sanitizePresetChatAvatar(body.avatar),
-      customAvatar: sanitizeCustomChatAvatar(body.customAvatar, MAX_AVATAR_LENGTH),
+      avatar,
+      customAvatar,
       updatedAt: Date.now(),
     };
 
@@ -171,6 +192,7 @@ export async function GET(request: NextRequest) {
       const normalizedKey = `many:${digest}`;
       const manyCached = chatProfileRouteCache.getFresh(normalizedKey);
       if (manyCached) {
+        touchProfileCacheKey(normalizedKey);
         return applyNoStoreHeaders(NextResponse.json(manyCached));
       }
       const payload = {

@@ -179,6 +179,7 @@ export async function runCompilerAdvisoryBehaviorTests() {
     "OverlappingRecursiveStorageStructCopyCorruption",
     "OverlappingRecursiveStorageStructCopyCorruptionViaIR",
     "YulOptimizerKnowledgeBaseStaleBookkeeping",
+    "UnusedStoreEliminatorStaleOverlap",
     "MisorderedNamedParametersInRequireWithCustomErrors",
     "MemoryByteArrayElementDeleteClearsWholeWord",
     "SpillSlotCollisionAcrossMutualRecursion",
@@ -205,7 +206,7 @@ export async function runCompilerAdvisoryBehaviorTests() {
   assert.equal(nonApplicableCliExit, 0);
   const nonApplicableSummary = JSON.parse(nonApplicableCliLines[0]);
   assert.equal(nonApplicableSummary.status, "pass");
-  assert.equal(nonApplicableSummary.knownBugCount, 7);
+  assert.equal(nonApplicableSummary.knownBugCount, 8);
   assert.equal(nonApplicableSummary.applicableBugCount, 0);
   assert.deepEqual(nonApplicableSummary.verifiedNonApplicableBugs, known0836Bugs);
 
@@ -277,4 +278,38 @@ export async function runCompilerAdvisoryBehaviorTests() {
     generatedSources: [{ language: "Yul", name: "#utility.yul", contents: "{ function f() { sstore(0, 1) } }" }],
   });
   assert.deepEqual(unsafeYulTampered.unresolved, ["YulOptimizerKnowledgeBaseStaleBookkeeping"]);
+
+  const loopLetYulTampered = evaluateKnownAdvisoriesNonApplicable(["UnusedStoreEliminatorStaleOverlap"], {
+    artifacts: realArtifacts,
+    generatedSources: [{
+      language: "Yul",
+      name: "#utility.yul",
+      contents: "{ function abi_encode_loop(p) { let i := 0 for { } lt(i, 4) { i := add(i, 1) } { let q := add(p, i) mstore(q, 1) } } }",
+    }],
+  });
+  assert.deepEqual(loopLetYulTampered.unresolved, ["UnusedStoreEliminatorStaleOverlap"]);
+
+  const staleInitYulTampered = evaluateKnownAdvisoriesNonApplicable(["UnusedStoreEliminatorStaleOverlap"], {
+    artifacts: realArtifacts,
+    generatedSources: [{
+      language: "Yul",
+      name: "#utility.yul",
+      contents: "{ function abi_encode_stale(x) { let a := add(x, 32) x := add(x, 32) mstore(a, 1) mstore(x, 2) } }",
+    }],
+  });
+  assert.deepEqual(staleInitYulTampered.unresolved, ["UnusedStoreEliminatorStaleOverlap"]);
+
+  const importedAsmTampered = cloneArtifacts((a) => {
+    a.sourceUnits.set("@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol", {
+      raw: "",
+      clean: 'assembly ("") { let a := add(x, 32) x := add(x, 32) mstore(a, 1) }',
+    });
+  });
+  assert.deepEqual(
+    evaluateKnownAdvisoriesNonApplicable(["UnusedStoreEliminatorStaleOverlap"], {
+      artifacts: importedAsmTampered,
+      generatedSources: safeGeneratedSources,
+    }).unresolved,
+    ["UnusedStoreEliminatorStaleOverlap"],
+  );
 }

@@ -399,6 +399,8 @@ async function main() {
         treasuryFee: parseUnits("0.24", 18),
         isSurgeJackpot: false,
         isGrandJackpot: false,
+        nearMissTotalStake: 0n,
+        winningTilePool: parseUnits("2", 18),
       },
       txHash: txResolve10,
       blockNumber: 120n,
@@ -656,6 +658,8 @@ async function main() {
             treasuryFee: parseUnits("1", 18),
             isSurgeJackpot: false,
             isGrandJackpot: false,
+            nearMissTotalStake: 0n,
+            winningTilePool: parseUnits("10", 18),
           },
           txHash: txEpochNearMiss,
           blockNumber: 202n,
@@ -668,7 +672,37 @@ async function main() {
     assert.equal(
       parsedTask4.epochs.get("30")?.nearMissTotalStake,
       undefined,
-      "non-zero nearMissPool must await populateEpochNearMissTotalStake",
+      "non-zero nearMissPool with zero log stake must await populateEpochNearMissTotalStake",
+    );
+
+    // V11.7 EpochResolved carrying non-zero nearMissTotalStake populates it synchronously without extra RPC
+    const parsedV117NearMiss = indexer.processIndexerLogs(
+      [
+        makeLog({
+          eventName: "EpochResolved",
+          args: {
+            epoch: 31n,
+            winningTile: 1,
+            totalPool: parseUnits("20", 18),
+            rewardPool: parseUnits("17", 18),
+            nearMissPool: parseUnits("2", 18),
+            treasuryFee: parseUnits("1", 18),
+            isSurgeJackpot: false,
+            isGrandJackpot: false,
+            nearMissTotalStake: parseUnits("8.5", 18),
+            winningTilePool: parseUnits("10", 18),
+          },
+          txHash: txHashFor(404),
+          blockNumber: 203n,
+          logIndex: 0,
+        }),
+      ],
+      203n,
+    );
+    assert.equal(
+      parsedV117NearMiss.epochs.get("31")?.nearMissTotalStake,
+      "8.5",
+      "V11.7 EpochResolved must populate nearMissTotalStake directly from event log",
     );
 
     const budget = createIndexerRpcWorkBudget({

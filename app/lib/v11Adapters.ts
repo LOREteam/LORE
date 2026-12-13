@@ -12,6 +12,7 @@ export type V11EpochTuple = readonly [
   boolean,  // 8: isSurgeJackpot
   boolean,  // 9: isGrandJackpot
   string,   // 10: committer
+  bigint?,  // 11: lastBetBlock (V11.6+/V11.7)
 ];
 
 export function normalizeV11EpochTuple(raw: unknown): EpochTuple | null {

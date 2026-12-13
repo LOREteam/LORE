@@ -179,7 +179,8 @@ test("HeaderJackpots renders active Daily and Weekly jackpot cards and awarded s
       jackpotHistory: [],
     }),
   );
-  assert.match(v11PityReadyMarkup, /Pity ready/);
+  assert.match(v11PityReadyMarkup, /Vol-weighted roll/);
+  assert.doesNotMatch(v11PityReadyMarkup, /Pity ready/);
 
   const v11ActiveRoundsMarkup = renderToStaticMarkup(
     React.createElement(HeaderJackpots, {
@@ -201,8 +202,13 @@ test("HeaderJackpots renders active Daily and Weekly jackpot cards and awarded s
       jackpotHistory: [],
     }),
   );
-  assert.match(v11ActiveRoundsMarkup, /42 active rnd · 1\/120/);
-  assert.match(v11ActiveRoundsMarkup, /1,250 active rnd · 1\/4,320/);
+  assert.match(v11ActiveRoundsMarkup, /42 active rnd · vol-weighted \(EV-capped &lt;=1\/60\)/);
+  assert.match(v11ActiveRoundsMarkup, /1,250 active rnd · vol-weighted \(EV-capped &lt;=1\/60\)/);
+  assert.match(v11ActiveRoundsMarkup, /VOL-WEIGHTED/);
+  assert.match(v11ActiveRoundsMarkup, /42 RND/);
+  assert.match(v11ActiveRoundsMarkup, /1,250 RND/);
+  assert.doesNotMatch(v11ActiveRoundsMarkup, /1\/120/);
+  assert.doesNotMatch(v11ActiveRoundsMarkup, /1\/4,320/);
 
   const v11ActiveConstantOddsMarkup = renderToStaticMarkup(
     React.createElement(HeaderJackpots, {
@@ -224,8 +230,9 @@ test("HeaderJackpots renders active Daily and Weekly jackpot cards and awarded s
       jackpotHistory: [],
     }),
   );
-  assert.match(v11ActiveConstantOddsMarkup, /120 active rnd · 1\/120/);
-  assert.match(v11ActiveConstantOddsMarkup, /4,320 active rnd · 1\/4,320/);
+  assert.match(v11ActiveConstantOddsMarkup, /120 active rnd · vol-weighted \(EV-capped &lt;=1\/60\)/);
+  assert.match(v11ActiveConstantOddsMarkup, /4,320 active rnd · vol-weighted \(EV-capped &lt;=1\/60\)/);
+  assert.match(v11ActiveConstantOddsMarkup, /VOL-WEIGHTED/);
   assert.doesNotMatch(v11ActiveConstantOddsMarkup, /Pity ready/);
 
   const zeroPoolMarkup = renderToStaticMarkup(

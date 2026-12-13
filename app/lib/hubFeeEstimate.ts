@@ -1,4 +1,5 @@
 import { formatBalanceFixed } from "./balanceFormatting";
+import { tryEncodePackedBetWord } from "./tileMask";
 
 const CANONICAL_TILE_RE = /^(?:0|[1-9]\d*)$/;
 const CANONICAL_EPOCH_RE = /^(?:0|[1-9]\d*)$/;
@@ -30,9 +31,18 @@ export function buildHubFeeEstimatePlan({
     throw new Error("Current epoch unavailable for protected bet estimate");
   }
   const tileMask = selectedTiles.reduce((mask, tile) => mask | (1 << (tile - 1)), 0);
+  const epochBigInt = BigInt(gridDisplayEpoch);
+  const packedWord = tryEncodePackedBetWord(epochBigInt, tileMask, amount);
+  if (packedWord !== null) {
+    return {
+      functionName: "betPacked" as const,
+      args: [packedWord] as const,
+      tileMask,
+    };
+  }
   return {
     functionName: "placeBatchBetsBitmapForEpoch" as const,
-    args: [BigInt(gridDisplayEpoch), tileMask, amount] as const,
+    args: [epochBigInt, tileMask, amount] as const,
     tileMask,
   };
 }

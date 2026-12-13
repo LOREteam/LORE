@@ -30,7 +30,9 @@ export const publicClient = createPublicClient({
   chain: APP_CHAIN,
   transport: fallback(
     SERVER_RPC_URLS.map((url) => http(url, { timeout: 20_000, retryCount: 1 })),
-    { rank: true },
+    // Disable viem's constant 4s background eth_blockNumber ranking pings (T-23);
+    // failover across SERVER_RPC_URLS remains automatic on request errors.
+    { rank: false },
   ),
 });
 

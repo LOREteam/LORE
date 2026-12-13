@@ -14,6 +14,7 @@ import {
   type JackpotStorageRow,
   type JsonMap,
   MAX_CHAT_MESSAGES,
+  bumpChatProfileRevision,
   bumpPublicReadModelRevision,
   didStatementChangeRow,
   getEpochMap,
@@ -115,6 +116,8 @@ export function getChatProfile(wallet: string) {
   } satisfies ChatProfileRow;
 }
 
+export const MAX_CHAT_PROFILES = 2_000;
+
 export function getChatProfiles(wallets?: string[]) {
   const map: Record<string, ChatProfileRow> = {};
   if (wallets && wallets.length === 0) return map;
@@ -144,7 +147,9 @@ export function getChatProfiles(wallets?: string[]) {
   const rows = prepareCached(`
     SELECT wallet, name, avatar, custom_avatar, updated_at
     FROM chat_profiles
-  `).all() as Array<Record<string, unknown>>;
+    ORDER BY updated_at DESC, wallet DESC
+    LIMIT ?
+  `).all(MAX_CHAT_PROFILES) as Array<Record<string, unknown>>;
 
   for (const row of rows) {
     const wallet = String(row.wallet ?? "");
@@ -176,7 +181,16 @@ export function upsertChatProfile(wallet: string, profile: ChatProfileRow) {
       profile.customAvatar,
       profile.updatedAt,
     );
-    if (didStatementChangeRow(result)) bumpPublicReadModelRevision();
+    prepareCached(`
+      DELETE FROM chat_profiles
+      WHERE wallet NOT IN (
+        SELECT wallet
+        FROM chat_profiles
+        ORDER BY updated_at DESC, wallet DESC
+        LIMIT ?
+      )
+    `).run(MAX_CHAT_PROFILES);
+    if (didStatementChangeRow(result)) bumpChatProfileRevision();
   }, "chat_profile");
 }
 

@@ -571,6 +571,8 @@ function processLogs(logs: Log[], finalizedAtBlock: bigint) {
           treasuryFee: bigint;
           isSurgeJackpot: boolean;
           isGrandJackpot: boolean;
+          nearMissTotalStake?: bigint;
+          winningTilePool?: bigint;
         };
         const winningTile = parseResolvedEpochWinningTile(
           args.winningTile,
@@ -579,6 +581,12 @@ function processLogs(logs: Log[], finalizedAtBlock: bigint) {
         );
         if (winningTile === null) continue;
         const epKey = args.epoch.toString();
+        const nearMissTotalStakeField =
+          args.nearMissPool === 0n
+            ? { nearMissTotalStake: "0" }
+            : typeof args.nearMissTotalStake === "bigint" && args.nearMissTotalStake > 0n
+              ? { nearMissTotalStake: formatUnits(args.nearMissTotalStake, 18) }
+              : {};
         epochs.set(epKey, {
           winningTile,
           totalPool: formatUnits(args.totalPool, 18),
@@ -586,7 +594,7 @@ function processLogs(logs: Log[], finalizedAtBlock: bigint) {
           fee: formatUnits(args.treasuryFee, 18),
           jackpotBonus: formatUnits(jackpotBonusWeiByEpoch.get(epKey) ?? 0n, 18),
           nearMissPool: formatUnits(args.nearMissPool, 18),
-          ...(args.nearMissPool === 0n ? { nearMissTotalStake: "0" } : {}),
+          ...nearMissTotalStakeField,
           isDailyJackpot: Boolean(args.isSurgeJackpot) || dailyJackpotEpochs.has(epKey),
           isWeeklyJackpot: Boolean(args.isGrandJackpot) || weeklyJackpotEpochs.has(epKey),
           resolvedBlock: (log.blockNumber ?? 0n).toString(),

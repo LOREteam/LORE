@@ -10,7 +10,7 @@ function isEnabled() {
 }
 
 function isDeterministicContractRevertError(error: unknown): boolean {
-  const candidate = error as {
+  type ErrorLike = {
     code?: unknown;
     name?: unknown;
     message?: unknown;
@@ -18,20 +18,28 @@ function isDeterministicContractRevertError(error: unknown): boolean {
     data?: unknown;
     cause?: unknown;
   };
-  const cause = candidate?.cause as { code?: unknown; message?: unknown; shortMessage?: unknown; data?: unknown } | undefined;
-  const code = candidate?.code ?? cause?.code;
-  const text = [
-    typeof candidate?.name === "string" ? candidate.name : "",
-    typeof candidate?.shortMessage === "string" ? candidate.shortMessage : "",
-    typeof candidate?.message === "string" ? candidate.message : "",
-    typeof cause?.shortMessage === "string" ? cause.shortMessage : "",
-    typeof cause?.message === "string" ? cause.message : "",
-  ].join(" ").toLowerCase();
+  const chain: ErrorLike[] = [];
+  let cursor: unknown = error;
+  for (let depth = 0; depth < 4 && cursor && typeof cursor === "object"; depth++) {
+    const node = cursor as ErrorLike;
+    chain.push(node);
+    cursor = node.cause;
+  }
+
+  const codes = chain.map((node) => node.code).filter((value) => value !== undefined);
+  const text = chain
+    .flatMap((node) => [
+      typeof node.name === "string" ? node.name : "",
+      typeof node.shortMessage === "string" ? node.shortMessage : "",
+      typeof node.message === "string" ? node.message : "",
+    ])
+    .join(" ")
+    .toLowerCase();
 
   if (
     text.includes("method not found") ||
     text.includes("unsupported") ||
-    code === -32601 ||
+    codes.includes(-32601) ||
     text.includes("timeout") ||
     text.includes("timed out") ||
     text.includes("rate limit") ||
@@ -43,7 +51,7 @@ function isDeterministicContractRevertError(error: unknown): boolean {
     return false;
   }
 
-  if (code === 3) return true;
+  if (codes.includes(3)) return true;
   if (
     text.includes("execution reverted") ||
     text.includes("reverted with") ||
@@ -52,8 +60,9 @@ function isDeterministicContractRevertError(error: unknown): boolean {
   ) {
     return true;
   }
-  const revertData = typeof candidate?.data === "string" ? candidate.data : typeof cause?.data === "string" ? cause.data : "";
-  return /^0x[0-9a-fA-F]{8,}$/.test(revertData);
+  return chain.some(
+    (node) => typeof node.data === "string" && /^0x[0-9a-fA-F]{8,}$/.test(node.data),
+  );
 }
 
 function ratioBps(lineaEstimate: bigint, baselineEstimate: bigint) {

@@ -2,7 +2,7 @@
 
 import { log } from "../lib/logger";
 import { formatRetryWaitSeconds } from "../lib/mining/networkRetry";
-import { delay, isUserRejection } from "../lib/utils";
+import { delay } from "../lib/utils";
 import type { PublicClient } from "viem";
 import { APP_CHAIN_ID, CONTRACT_ADDRESS, GAME_ABI } from "../lib/constants";
 import { EoaNonceLockError } from "../lib/eoaNonceLock";
@@ -14,14 +14,19 @@ import {
   isInsufficientFundsError,
   isNetworkError,
   isRetryableError,
-  isSessionExpiredError,
-  isWalletUnavailableError,
+  shouldAbortSilentFallback,
   withMiningRpcTimeout,
 } from "./useMining.shared";
 import type { GasOverrides } from "./useMining.types";
 import type { PendingBetState, ReceiptState } from "./useMining.stateTypes";
 import { verifyRoundAlreadyPlaced } from "./useMiningRoundVerification";
+import {
+  isPrivySessionExpiredError,
+  type SessionExecutionTransport,
+} from "../lib/sessionExecutionTransport";
 import { consumeReservedBetNonce } from "./useMiningStandardBetPath";
+
+export type { SessionExecutionTransport };
 
 export function resolveSubmittedBetNonce({
   callbackNonce,
@@ -97,7 +102,8 @@ interface ExecuteAutoMineBetLoopOptions {
     onSubmissionNonce?: (nonce: number) => void,
   ) => Promise<ReceiptState>;
   publicClient: PublicClient;
-  readSilentSend: () => unknown;
+  readSilentSend?: () => unknown;
+  readSessionTransport?: () => SessionExecutionTransport | null | undefined;
   rounds: number;
   singleAmountRaw: bigint;
   tilesToBet: number[];
@@ -133,6 +139,7 @@ export async function executeAutoMineBetLoop({
   placeBetsSilent,
   publicClient,
   readSilentSend,
+  readSessionTransport,
   rounds,
   singleAmountRaw,
   tilesToBet,
@@ -235,9 +242,12 @@ export async function executeAutoMineBetLoop({
       throw blockedError;
     }
 
-    // --- Standard silent path ---
-    const silentSend = readSilentSend();
-    if (silentSend) {
+    // --- Session execution path (Privy embedded or future ERC-7715 session transport) ---
+    const sessionTransport = readSessionTransport?.();
+    const hasSessionExecution = sessionTransport
+      ? sessionTransport.isReady()
+      : Boolean(readSilentSend?.());
+    if (hasSessionExecution) {
       try {
         const state = placeBetsSilent.length > 5
           ? await placeBetsSilent(
@@ -268,15 +278,10 @@ export async function executeAutoMineBetLoop({
         if (isDeterministicBetExecutionError(error)) {
           throw error;
         }
-        if (isWalletUnavailableError(error)) {
-          throw error;
-        }
         if (
-          isSessionExpiredError(error) ||
-          isUserRejection(error) ||
+          shouldAbortSilentFallback(error) ||
           error instanceof EoaNonceLockError ||
-          (error instanceof Error &&
-            (error.name === "PendingMiningTxSafetyError" || error.name === "EoaNonceLockError"))
+          sessionTransport?.isSessionExpiredError?.(error)
         ) {
           throw error;
         }
@@ -429,13 +434,10 @@ export async function executeAutoMineBetLoop({
       if (isDeterministicBetExecutionError(error)) {
         throw error;
       }
-      const sessionExpired =
-        error instanceof Error &&
-        (error.name === "PrivyApiError" ||
-          error.message.toLowerCase().includes("valid access token") ||
-          error.message.toLowerCase().includes("signing keys") ||
-          error.message.toLowerCase().includes("authorization signatures") ||
-          error.message.toLowerCase().includes("unexpected error occurred"));
+      const activeTransport = readSessionTransport?.();
+      const sessionExpired = activeTransport?.isSessionExpiredError
+        ? activeTransport.isSessionExpiredError(error)
+        : isPrivySessionExpiredError(error);
       if (sessionExpired) {
         sessionRefreshAttempts += 1;
         if (sessionRefreshAttempts > MAX_SESSION_REFRESH_ATTEMPTS) throw error;
@@ -443,9 +445,10 @@ export async function executeAutoMineBetLoop({
         onProgress(
           `${currentRoundIndex + 1} / ${rounds} - session error, refreshing (${sessionRefreshAttempts}/${MAX_SESSION_REFRESH_ATTEMPTS})...`,
         );
-        if (onSessionRefresh) {
+        const refreshFn = activeTransport?.refreshSession ?? onSessionRefresh;
+        if (refreshFn) {
           try {
-            await onSessionRefresh();
+            await refreshFn();
           } catch {
             // ignore refresh failures and let the loop decide on next retry
           }

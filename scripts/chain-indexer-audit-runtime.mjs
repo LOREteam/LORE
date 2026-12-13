@@ -3,10 +3,10 @@ import { dirname } from "node:path";
 
 export const CHAIN_AUDIT_ACCOUNTING_KEYS = Object.freeze([
   "rolloverPool",
-  "dailyJackpotPool",
-  "weeklyJackpotPool",
-  "accruedOwnerFees",
-  "accruedBurnFees",
+  "surgeJackpotPool",
+  "grandJackpotPool",
+  "xpMerklePool",
+  "pendingTreasuryFee",
 ]);
 
 export const CHAIN_AUDIT_METADATA_CATEGORIES = Object.freeze([
@@ -23,15 +23,17 @@ export const CHAIN_AUDIT_METADATA_CATEGORIES = Object.freeze([
     detail: "index metadata row has no chain event in window",
   }),
   Object.freeze({
-    category: "dust_settlement",
-    seenKey: "dustSettlements",
-    mismatchKind: "dust-settlement",
+    category: "standing_order",
+    seenKey: "standingOrders",
+    mismatchKind: "standing-order",
     detail: "index metadata row has no chain event in window",
   }),
 ]);
 
-export const CHAIN_AUDIT_DUST_EVENT_NAMES = Object.freeze([
-  "RewardDustSettled",
+export const CHAIN_AUDIT_STANDING_ORDER_EVENT_NAMES = Object.freeze([
+  "StandingOrderPlaced",
+  "StandingOrderCancelled",
+  "StandingOrderSettled",
 ]);
 
 export function assertChainAuditDbFile(dbPath, { statSyncFn = statSync } = {}) {
@@ -56,11 +58,13 @@ export function selectChainAuditResolvedEpochRows({
 }) {
   const rows = auditEndEpoch === null
     ? db.prepare(`
-        SELECT epoch, winning_tile, total_pool, reward_pool, fee, jackpot_bonus, resolved_block
+        SELECT epoch, winning_tile, total_pool, reward_pool, fee, jackpot_bonus,
+               near_miss_pool, is_daily_jackpot, is_weekly_jackpot, resolved_block
         FROM scoped_epochs WHERE scope = ? ORDER BY epoch DESC LIMIT ?
       `).all(scope, windowEpochs)
     : db.prepare(`
-        SELECT epoch, winning_tile, total_pool, reward_pool, fee, jackpot_bonus, resolved_block
+        SELECT epoch, winning_tile, total_pool, reward_pool, fee, jackpot_bonus,
+               near_miss_pool, is_daily_jackpot, is_weekly_jackpot, resolved_block
         FROM scoped_epochs WHERE scope = ? AND epoch <= ? ORDER BY epoch DESC LIMIT ?
       `).all(scope, auditEndEpoch, windowEpochs);
   return [...rows].reverse();
@@ -111,8 +115,8 @@ export function appendMissingChainAuditMetadataRows({ idsByCategory, seen, addMi
   }
 }
 
-export function isChainAuditDustSettlementEvent(eventName) {
-  return CHAIN_AUDIT_DUST_EVENT_NAMES.includes(eventName);
+export function isChainAuditStandingOrderEvent(eventName) {
+  return CHAIN_AUDIT_STANDING_ORDER_EVENT_NAMES.includes(eventName);
 }
 
 export function formatChainAuditSummary(summary, { summaryOnly }) {

@@ -3,7 +3,7 @@
 
 import type { Abi } from "viem";
 
-export const LINEA_ORE_V11_ABI_SHA256 = "729a1c3136c936000e680ee4062ce96efac5845340b621ae4dd218b4f87fec97" as const;
+export const LINEA_ORE_V11_ABI_SHA256 = "7f39c629369d95b1be49189b397eca82b571f8a5146fc21ba85213ac2edfefaf" as const;
 
 export const LINEA_ORE_V11_ABI = [
   {
@@ -70,6 +70,11 @@ export const LINEA_ORE_V11_ABI = [
   {
     "inputs": [],
     "name": "InsufficientXpPool",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "InvalidEconomicsParams",
     "type": "error"
   },
   {
@@ -354,6 +359,74 @@ export const LINEA_ORE_V11_ABI = [
   },
   {
     "anonymous": false,
+    "inputs": [],
+    "name": "EconomicsCancelled",
+    "type": "event"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "minBetPerTile",
+        "type": "uint256"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "targetSurgeVolume",
+        "type": "uint256"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "targetGrandVolume",
+        "type": "uint256"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint64",
+        "name": "eta",
+        "type": "uint64"
+      }
+    ],
+    "name": "EconomicsQueued",
+    "type": "event"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "minBetPerTile",
+        "type": "uint256"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "targetSurgeVolume",
+        "type": "uint256"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "targetGrandVolume",
+        "type": "uint256"
+      }
+    ],
+    "name": "EconomicsUpdated",
+    "type": "event"
+  },
+  {
+    "anonymous": false,
+    "inputs": [],
+    "name": "EpochBlocksCancelled",
+    "type": "event"
+  },
+  {
+    "anonymous": false,
     "inputs": [
       {
         "indexed": false,
@@ -382,6 +455,12 @@ export const LINEA_ORE_V11_ABI = [
       }
     ],
     "name": "EpochBlocksUpdated",
+    "type": "event"
+  },
+  {
+    "anonymous": false,
+    "inputs": [],
+    "name": "EpochDurationCancelled",
     "type": "event"
   },
   {
@@ -491,6 +570,18 @@ export const LINEA_ORE_V11_ABI = [
         "internalType": "bool",
         "name": "isGrandJackpot",
         "type": "bool"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "nearMissTotalStake",
+        "type": "uint256"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "winningTilePool",
+        "type": "uint256"
       }
     ],
     "name": "EpochResolved",
@@ -816,6 +907,12 @@ export const LINEA_ORE_V11_ABI = [
   },
   {
     "anonymous": false,
+    "inputs": [],
+    "name": "TreasuryRecipientCancelled",
+    "type": "event"
+  },
+  {
+    "anonymous": false,
     "inputs": [
       {
         "indexed": true,
@@ -919,6 +1016,13 @@ export const LINEA_ORE_V11_ABI = [
   },
   {
     "inputs": [],
+    "name": "applyEconomics",
+    "outputs": [],
+    "stateMutability": "nonpayable",
+    "type": "function"
+  },
+  {
+    "inputs": [],
     "name": "applyEpochBlocks",
     "outputs": [],
     "stateMutability": "nonpayable",
@@ -954,6 +1058,65 @@ export const LINEA_ORE_V11_ABI = [
   {
     "inputs": [
       {
+        "internalType": "uint256",
+        "name": "packed",
+        "type": "uint256"
+      },
+      {
+        "internalType": "uint256",
+        "name": "permitAmount",
+        "type": "uint256"
+      },
+      {
+        "internalType": "uint256",
+        "name": "deadline",
+        "type": "uint256"
+      },
+      {
+        "internalType": "uint8",
+        "name": "v",
+        "type": "uint8"
+      },
+      {
+        "internalType": "bytes32",
+        "name": "r",
+        "type": "bytes32"
+      },
+      {
+        "internalType": "bytes32",
+        "name": "s",
+        "type": "bytes32"
+      }
+    ],
+    "name": "betPackedWithPermit",
+    "outputs": [],
+    "stateMutability": "nonpayable",
+    "type": "function"
+  },
+  {
+    "inputs": [],
+    "name": "cancelEconomics",
+    "outputs": [],
+    "stateMutability": "nonpayable",
+    "type": "function"
+  },
+  {
+    "inputs": [],
+    "name": "cancelEpochBlocks",
+    "outputs": [],
+    "stateMutability": "nonpayable",
+    "type": "function"
+  },
+  {
+    "inputs": [],
+    "name": "cancelEpochDuration",
+    "outputs": [],
+    "stateMutability": "nonpayable",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
         "internalType": "bool",
         "name": "withdrawToWallet",
         "type": "bool"
@@ -967,6 +1130,13 @@ export const LINEA_ORE_V11_ABI = [
         "type": "uint256"
       }
     ],
+    "stateMutability": "nonpayable",
+    "type": "function"
+  },
+  {
+    "inputs": [],
+    "name": "cancelTreasuryRecipient",
+    "outputs": [],
     "stateMutability": "nonpayable",
     "type": "function"
   },
@@ -1018,6 +1188,11 @@ export const LINEA_ORE_V11_ABI = [
         "internalType": "bytes32[]",
         "name": "proof",
         "type": "bytes32[]"
+      },
+      {
+        "internalType": "bool",
+        "name": "toVault",
+        "type": "bool"
       }
     ],
     "name": "claimSeasonReward",
@@ -1273,6 +1448,19 @@ export const LINEA_ORE_V11_ABI = [
     "type": "function"
   },
   {
+    "inputs": [],
+    "name": "getLiveSnapshot",
+    "outputs": [
+      {
+        "internalType": "uint256[51]",
+        "name": "snap",
+        "type": "uint256[51]"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
     "inputs": [
       {
         "internalType": "address",
@@ -1507,6 +1695,34 @@ export const LINEA_ORE_V11_ABI = [
   },
   {
     "inputs": [],
+    "name": "pendingEconomics",
+    "outputs": [
+      {
+        "internalType": "uint256",
+        "name": "minBet",
+        "type": "uint256"
+      },
+      {
+        "internalType": "uint256",
+        "name": "surgeTarget",
+        "type": "uint256"
+      },
+      {
+        "internalType": "uint256",
+        "name": "grandTarget",
+        "type": "uint256"
+      },
+      {
+        "internalType": "uint64",
+        "name": "eta",
+        "type": "uint64"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [],
     "name": "pendingEpochBlocks",
     "outputs": [
       {
@@ -1661,6 +1877,29 @@ export const LINEA_ORE_V11_ABI = [
     "inputs": [
       {
         "internalType": "uint256",
+        "name": "newMinBet",
+        "type": "uint256"
+      },
+      {
+        "internalType": "uint256",
+        "name": "newSurgeTarget",
+        "type": "uint256"
+      },
+      {
+        "internalType": "uint256",
+        "name": "newGrandTarget",
+        "type": "uint256"
+      }
+    ],
+    "name": "queueEconomics",
+    "outputs": [],
+    "stateMutability": "nonpayable",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "uint256",
         "name": "newBlocks",
         "type": "uint256"
       }
@@ -1751,6 +1990,24 @@ export const LINEA_ORE_V11_ABI = [
     "type": "function"
   },
   {
+    "inputs": [
+      {
+        "internalType": "uint256",
+        "name": "packedBet",
+        "type": "uint256"
+      },
+      {
+        "internalType": "uint64",
+        "name": "maxStandingEpoch",
+        "type": "uint64"
+      }
+    ],
+    "name": "reinvestPacked",
+    "outputs": [],
+    "stateMutability": "nonpayable",
+    "type": "function"
+  },
+  {
     "inputs": [],
     "name": "renounceOwnership",
     "outputs": [],
@@ -1817,7 +2074,25 @@ export const LINEA_ORE_V11_ABI = [
         "type": "uint256"
       }
     ],
-    "stateMutability": "view",
+    "stateMutability": "pure",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "uint256",
+        "name": "packedOrder",
+        "type": "uint256"
+      },
+      {
+        "internalType": "uint32",
+        "name": "maxSettleEpochs",
+        "type": "uint32"
+      }
+    ],
+    "name": "rolloverStandingOrderPacked",
+    "outputs": [],
+    "stateMutability": "nonpayable",
     "type": "function"
   },
   {
@@ -1896,6 +2171,44 @@ export const LINEA_ORE_V11_ABI = [
     "type": "function"
   },
   {
+    "inputs": [
+      {
+        "internalType": "uint256",
+        "name": "packed",
+        "type": "uint256"
+      },
+      {
+        "internalType": "uint256",
+        "name": "permitAmount",
+        "type": "uint256"
+      },
+      {
+        "internalType": "uint256",
+        "name": "deadline",
+        "type": "uint256"
+      },
+      {
+        "internalType": "uint8",
+        "name": "v",
+        "type": "uint8"
+      },
+      {
+        "internalType": "bytes32",
+        "name": "r",
+        "type": "bytes32"
+      },
+      {
+        "internalType": "bytes32",
+        "name": "s",
+        "type": "bytes32"
+      }
+    ],
+    "name": "standingOrderPackedWithPermit",
+    "outputs": [],
+    "stateMutability": "nonpayable",
+    "type": "function"
+  },
+  {
     "inputs": [],
     "name": "surgeActiveRounds",
     "outputs": [
@@ -1929,6 +2242,32 @@ export const LINEA_ORE_V11_ABI = [
         "internalType": "uint64",
         "name": "",
         "type": "uint64"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [],
+    "name": "targetGrandVolume",
+    "outputs": [
+      {
+        "internalType": "uint256",
+        "name": "",
+        "type": "uint256"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [],
+    "name": "targetSurgeVolume",
+    "outputs": [
+      {
+        "internalType": "uint256",
+        "name": "",
+        "type": "uint256"
       }
     ],
     "stateMutability": "view",
@@ -2164,6 +2503,74 @@ export const GAME_EVENTS_ABI = [
   },
   {
     "anonymous": false,
+    "inputs": [],
+    "name": "EconomicsCancelled",
+    "type": "event"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "minBetPerTile",
+        "type": "uint256"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "targetSurgeVolume",
+        "type": "uint256"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "targetGrandVolume",
+        "type": "uint256"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint64",
+        "name": "eta",
+        "type": "uint64"
+      }
+    ],
+    "name": "EconomicsQueued",
+    "type": "event"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "minBetPerTile",
+        "type": "uint256"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "targetSurgeVolume",
+        "type": "uint256"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "targetGrandVolume",
+        "type": "uint256"
+      }
+    ],
+    "name": "EconomicsUpdated",
+    "type": "event"
+  },
+  {
+    "anonymous": false,
+    "inputs": [],
+    "name": "EpochBlocksCancelled",
+    "type": "event"
+  },
+  {
+    "anonymous": false,
     "inputs": [
       {
         "indexed": false,
@@ -2192,6 +2599,12 @@ export const GAME_EVENTS_ABI = [
       }
     ],
     "name": "EpochBlocksUpdated",
+    "type": "event"
+  },
+  {
+    "anonymous": false,
+    "inputs": [],
+    "name": "EpochDurationCancelled",
     "type": "event"
   },
   {
@@ -2301,6 +2714,18 @@ export const GAME_EVENTS_ABI = [
         "internalType": "bool",
         "name": "isGrandJackpot",
         "type": "bool"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "nearMissTotalStake",
+        "type": "uint256"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "winningTilePool",
+        "type": "uint256"
       }
     ],
     "name": "EpochResolved",
@@ -2626,6 +3051,12 @@ export const GAME_EVENTS_ABI = [
   },
   {
     "anonymous": false,
+    "inputs": [],
+    "name": "TreasuryRecipientCancelled",
+    "type": "event"
+  },
+  {
+    "anonymous": false,
     "inputs": [
       {
         "indexed": true,
@@ -2729,6 +3160,11 @@ export const RESOLVE_ABI = [
   {
     "inputs": [],
     "name": "InsufficientXpPool",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "InvalidEconomicsParams",
     "type": "error"
   },
   {

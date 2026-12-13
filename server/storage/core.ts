@@ -1,4 +1,5 @@
 import { parseUnits } from "viem";
+import { MINING_HOUR_EPOCHS_META_KEY } from "../../app/lib/miningHour";
 import { sanitizeSentryPayload } from "../../app/lib/sentrySanitize";
 import { getConfiguredContractAddress, getConfiguredLineaNetwork } from "../../config/publicConfig";
 import { db, prepareCached } from "../db";
@@ -29,6 +30,7 @@ export const SCOPED_STANDING_ORDERS_TABLE = "scoped_standing_orders";
 export const ACTIVE_CONTRACT_SCOPE_META_KEY = "__storage_active_contract_scope";
 export const PUBLIC_READ_MODEL_REVISION_META_KEY = "publicReadModelRevision";
 export const SEASON_XP_READ_MODEL_REVISION_META_KEY = "seasonXpReadModelRevision";
+export const CHAT_PROFILE_REVISION_META_KEY = "chatProfileRevision";
 export const PRUNED_THROUGH_EPOCH_META_KEY = "prunedThroughEpoch";
 export const GLOBAL_STATS_ARCHIVE_BASELINE_META_KEY = "globalStatsArchiveBaseline:v1";
 export const GLOBAL_STATS_MODEL_VERSION = 3;
@@ -326,9 +328,12 @@ let deferRevisionBumpDepth = 0;
 let deferredPublicRevisionBumpNeeded = false;
 let deferredSeasonXpRevisionBumpNeeded = false;
 export let resetLeaderboardCacheOnRollback: (() => void) | null = null;
-
+let syncRevisionOnCommit: ((prevRevision: string, nextRevision: string) => void) | null = null;
 
 export function registerRollbackLeaderboardReset(fn: () => void) { resetLeaderboardCacheOnRollback = fn; }
+export function registerPublicRevisionBumpSync(fn: (prevRevision: string, nextRevision: string) => void) {
+  syncRevisionOnCommit = fn;
+}
 export function triggerRegisteredLeaderboardReset() { resetLeaderboardCacheOnRollback?.(); }
 export function getDeferRevisionBumpDepth() { return deferRevisionBumpDepth; }
 export function adjustDeferRevisionBumpDepth(delta: number) { deferRevisionBumpDepth += delta; }
@@ -356,48 +361,97 @@ export function requestStandingOrderSyncInTransaction() {
   return true;
 }
 
+const SQLITE_BUSY_MAX_ATTEMPTS = 6;
+const SQLITE_BUSY_BASE_DELAY_MS = 15;
+const sqliteBusyWaitArray = new Int32Array(new SharedArrayBuffer(4));
+
+function isTransientSqliteBusyError(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const err = error as { code?: unknown; errcode?: unknown; message?: unknown };
+  const code = typeof err.code === "string" ? err.code.toUpperCase() : "";
+  const message = typeof err.message === "string" ? err.message.toLowerCase() : "";
+  return (
+    code === "SQLITE_BUSY" ||
+    code === "SQLITE_LOCKED" ||
+    err.errcode === 5 ||
+    err.errcode === 6 ||
+    message.includes("database is locked") ||
+    message.includes("database table is locked") ||
+    message.includes("sqlite_busy")
+  );
+}
+
+function sleepSyncForSqliteBusy(attempt: number) {
+  const backoff = SQLITE_BUSY_BASE_DELAY_MS * (2 ** Math.min(attempt, 4));
+  const jitter = Math.floor(Math.random() * 12);
+  Atomics.wait(sqliteBusyWaitArray, 0, 0, backoff + jitter);
+}
+
 export function runInTransaction<T>(action: () => T, label = "tx"): T {
   const isOuterTransaction = transactionDepth === 0;
-  const savepoint = `storage_tx_${savepointSequence++}`;
-  db.exec(isOuterTransaction ? "BEGIN IMMEDIATE" : `SAVEPOINT ${savepoint}`);
-  transactionDepth += 1;
-  try {
-    const result = action();
-    db.exec(isOuterTransaction ? "COMMIT" : `RELEASE SAVEPOINT ${savepoint}`);
-    transactionDepth -= 1;
-    return result;
-  } catch (error) {
-    transactionDepth -= 1;
-    if (isOuterTransaction) {
-      deferredPublicRevisionBumpNeeded = false;
-      deferredSeasonXpRevisionBumpNeeded = false;
-      resetLeaderboardCacheOnRollback?.();
-    }
+  const maxAttempts = isOuterTransaction ? SQLITE_BUSY_MAX_ATTEMPTS : 1;
+
+  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+    const savepoint = `storage_tx_${savepointSequence++}`;
+    let transactionStarted = false;
     try {
-      if (isOuterTransaction) {
-        db.exec("ROLLBACK");
-      } else {
-        db.exec(`ROLLBACK TO SAVEPOINT ${savepoint}`);
-        db.exec(`RELEASE SAVEPOINT ${savepoint}`);
+      db.exec(isOuterTransaction ? "BEGIN IMMEDIATE" : `SAVEPOINT ${savepoint}`);
+      transactionStarted = true;
+      transactionDepth += 1;
+      const result = action();
+      db.exec(isOuterTransaction ? "COMMIT" : `RELEASE SAVEPOINT ${savepoint}`);
+      transactionDepth -= 1;
+      return result;
+    } catch (error) {
+      if (transactionStarted) {
+        transactionDepth -= 1;
       }
-    } catch (rollbackErr) {
-      const details = describeStorageError(rollbackErr);
-      console.error(`[storage] Rollback failed: ${details.name}: ${details.message}`);
+      if (isOuterTransaction) {
+        deferredPublicRevisionBumpNeeded = false;
+        deferredSeasonXpRevisionBumpNeeded = false;
+        resetLeaderboardCacheOnRollback?.();
+      }
+      if (transactionStarted) {
+        try {
+          if (isOuterTransaction) {
+            db.exec("ROLLBACK");
+          } else {
+            db.exec(`ROLLBACK TO SAVEPOINT ${savepoint}`);
+            db.exec(`RELEASE SAVEPOINT ${savepoint}`);
+          }
+        } catch (rollbackErr) {
+          const details = describeStorageError(rollbackErr);
+          console.error(`[storage] Rollback failed: ${details.name}: ${details.message}`);
+        }
+      }
+      if (attempt < maxAttempts - 1 && isTransientSqliteBusyError(error)) {
+        sleepSyncForSqliteBusy(attempt);
+        continue;
+      }
+      const details = describeStorageError(error);
+      console.error(`[storage] ${label} failed: ${details.name}: ${details.message}`);
+      throw error;
     }
-    const details = describeStorageError(error);
-    console.error(`[storage] ${label} failed: ${details.name}: ${details.message}`);
-    throw error;
   }
+  throw new Error(`${label} transaction failed after retries`);
 }
 
 export function runWrite<T>(action: () => T, label = "write"): T {
-  try {
-    return action();
-  } catch (error) {
-    const details = describeStorageError(error);
-    console.error(`[storage] ${label} failed: ${details.name}: ${details.message}`);
-    throw error;
+  const maxAttempts = transactionDepth === 0 ? SQLITE_BUSY_MAX_ATTEMPTS : 1;
+  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+    try {
+      return action();
+    } catch (error) {
+      if (attempt < maxAttempts - 1 && isTransientSqliteBusyError(error)) {
+        sleepSyncForSqliteBusy(attempt);
+        continue;
+      }
+      const details = describeStorageError(error);
+      console.error(`[storage] ${label} failed: ${details.name}: ${details.message}`);
+      throw error;
+    }
   }
+  throw new Error(`${label} write failed after retries`);
 }
 
 export function scopeMetaKey(key: string) {
@@ -436,9 +490,12 @@ export function setMetaValue(key: string, value: string) {
 
 export function commitPublicReadModelRevisionBumpNow() {
   const current = getMetaBigInt(PUBLIC_READ_MODEL_REVISION_META_KEY);
+  const prevStr = current !== null && current >= 0n ? current.toString() : "0";
   const next = current !== null && current >= 0n ? current + 1n : 1n;
-  setMetaValue(PUBLIC_READ_MODEL_REVISION_META_KEY, next.toString());
-  return next.toString();
+  const nextStr = next.toString();
+  setMetaValue(PUBLIC_READ_MODEL_REVISION_META_KEY, nextStr);
+  syncRevisionOnCommit?.(prevStr, nextStr);
+  return nextStr;
 }
 
 export function commitSeasonXpDataRevisionBumpNow() {
@@ -466,6 +523,18 @@ export function bumpSeasonXpDataRevision() {
     return "";
   }
   return commitSeasonXpDataRevisionBumpNow();
+}
+
+export function getChatProfileRevision(): string {
+  const revision = getMetaBigInt(CHAT_PROFILE_REVISION_META_KEY);
+  return revision !== null && revision >= 0n ? revision.toString() : "0";
+}
+
+export function bumpChatProfileRevision(): string {
+  const current = getMetaBigInt(CHAT_PROFILE_REVISION_META_KEY);
+  const next = current !== null && current >= 0n ? current + 1n : 1n;
+  setMetaValue(CHAT_PROFILE_REVISION_META_KEY, next.toString());
+  return next.toString();
 }
 
 export function readRawPublicReadModelRevision(): string {
@@ -526,7 +595,7 @@ export function setMetaJson(key: string, value: unknown) {
   const serialized = JSON.stringify(value);
   if (getMetaValue(key) === serialized) return;
   setMetaValue(key, serialized);
-  if (key === "mining-hour:epochs") {
+  if (key === MINING_HOUR_EPOCHS_META_KEY) {
     bumpSeasonXpDataRevision();
   }
 }

@@ -93,7 +93,21 @@ export function runPublicPresentationTests() {
     /placeBetsSilent\(tilesToBet, singleAmountRaw, overrides, txNonce, currentEpoch\)[\s\S]*placeBets\(tilesToBet, singleAmountRaw, overrides, txNonce, currentEpoch\)/,
     "auto-miner standard paths must bind each transaction to the planned epoch",
   );
-  assert.match(whitePaperText, /94% of fresh stake plus the full rollover/, "White Paper must explain that rollover is not charged fees again");
+  assert.match(
+    whitePaperText,
+    /94% of fresh stake[\s\S]*overflows the 94% base reward 70% into Surge and 30% into Grand without charging fees twice[\s\S]*no legacy rollover carry-over/,
+    "White Paper must explain V11 missed-tile 70/30 jackpot overflow without double fees or legacy rollover",
+  );
+  assert.doesNotMatch(
+    whitePaperText,
+    /plus the full rollover if any legacy carry-over exists/,
+    "White Paper must not claim active rollover carry-over",
+  );
+  assert.doesNotMatch(
+    whitePaperText,
+    /equal independent chance to also trigger Surge \(1\/120\)/,
+    "White Paper must not claim flat round-count jackpot odds",
+  );
   assert.match(whitePaperText, /1\.00% accrues to the timelocked treasury recipient, and 0\.05% rewards the resolver[\s\S]*0% token burn/, "White Paper must disclose the exact V11 protocol fee split");
   assert.doesNotMatch(whitePaperText, /2% goes to protocol accounting: half to treasury and half to a Safety Pool/, "White Paper must not describe the protocol fee as an exact half split before the resolver reward");
   assert.doesNotMatch(whitePaperText, /funds are only claimable by winners/, "White Paper must not hide Near-Miss, Season XP, resolver, treasury, or recycle paths");

@@ -2,15 +2,15 @@
   "schema": 1,
   "network": "sepolia",
   "chainId": 59141,
-  "contractAddress": "0x753fcc552851e2de58151254101d16de26df13ce",
-  "deployBlock": "34096315",
-  "deploymentTransactionHash": "0x5454b0f66c0163ce4390f16c00f6378dbebb5186a65f97cff54007952d0cf307",
-  "sourceArtifactGitSha": "816cefefbdde89e1c26c7ec7e0557726b8634017",
-  "compilationManifestSha256": "56d69a67dd9c2e6b18d8132f3f03a67cd09ab86940d442cfcf75b3cd2f50a814",
-  "sourceSha256": "0022b62ec7e765d4d30312be68f8143c5650164d80fe94db2d2dd0acf805ac36",
-  "abiSha256": "729a1c3136c936000e680ee4062ce96efac5845340b621ae4dd218b4f87fec97",
-  "runtimeBytecodeSha256": "d97884f439b0604cdbd91b038db418fb58ad2d5472749619195354e60fc155e8",
-  "normalizedExecutableRuntimeSha256": "089e5328eb8e461f23fce18bc957c6e617f99a1bad3a9cc67498218db58d6c9b",
+  "contractAddress": "0xc313a3029b16f776c03b773e277f1b4360020716",
+  "deployBlock": "34214197",
+  "deploymentTransactionHash": "0xa87158bb5358fdac0c891754a2f6cfcf868fd9f30f8f47814ca6d6bcc52a6a32",
+  "sourceArtifactGitSha": "0db54a1a7bf755516abe8fb91e0a38c422f4f469",
+  "compilationManifestSha256": "096575506b6d3737c745b1ab4c6ecbd633a05d349fefe74f24481f72ec049911",
+  "sourceSha256": "eb4b855c433aa5a0995ac1a8cb0fe0c9f46aacf7f3426ad39984a648c3af99b3",
+  "abiSha256": "7f39c629369d95b1be49189b397eca82b571f8a5146fc21ba85213ac2edfefaf",
+  "runtimeBytecodeSha256": "a2628c3e8a24e3a69ee849bf066b8a93771c942b185a35ecf45a2002af0998f2",
+  "normalizedExecutableRuntimeSha256": "053844cd30c407feb780eaa5b7a5e68141817b502d98208e01e4def6f566b9e1",
   "epochBoundBetSelector": "0xd2815478",
   "epochBoundBetsRequired": true,
   "historicalContractAddresses": [
@@ -22,6 +22,8 @@
     "0x5447fbc8db5f9a0ad749acb1562b7458769b40c6",
     "0x7ac83443b19c1673358ee994ad3e945757c43647",
     "0x935d811157e8d789794f64ec5efcccedef4c2ffb",
-    "0xb5a2ef4521b47654f2c7939465af0514a7a8916f"
+    "0xb5a2ef4521b47654f2c7939465af0514a7a8916f",
+    "0x753fcc552851e2de58151254101d16de26df13ce",
+    "0xd56e9e555c29b4366d263c6fbeaa9fd684908c6d"
   ]
 }

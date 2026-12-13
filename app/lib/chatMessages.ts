@@ -1,4 +1,4 @@
-import { sanitizeChatAvatarValue } from "./chatAvatar";
+import { isSupportedChatAvatarUrl, sanitizeChatAvatarValue } from "./chatAvatar";
 
 export interface ChatMessage {
   id: string;
@@ -13,7 +13,9 @@ export interface ChatMessage {
 const MAX_AVATAR_LENGTH = 8_000;
 
 export function normalizeChatMessageAvatar(value: unknown) {
-  return sanitizeChatAvatarValue(value, MAX_AVATAR_LENGTH);
+  const sanitized = sanitizeChatAvatarValue(value, MAX_AVATAR_LENGTH);
+  if (sanitized !== null) return sanitized;
+  return typeof value === "string" && isSupportedChatAvatarUrl(value) ? value : null;
 }
 
 export function sortChatMessagesAsc(messages: ChatMessage[]) {
