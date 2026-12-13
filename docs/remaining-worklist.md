@@ -287,13 +287,13 @@ Historical campaign criteria are archived in [`docs/archive/testnet-hardening-pl
 
 ## V11 protocol policy
 
-- [x] Routine local/prelaunch gates and active runtime paths are **V11**-oriented (V11.6 deployed on Linea Sepolia at `0x753fcc552851e2de58151254101d16de26df13ce`, block `34096315`).
+- [x] Routine local/prelaunch gates and active runtime paths are **V11**-oriented (V11.7 deployed on Linea Sepolia at `0xd56e9e555c29b4366d263c6fbeaa9fd684908c6d`, block `34205026`).
 - [ ] Keep the known block-context randomness risk open (`epochEndBlock + 1` blockhash
-      with emergency commit-reveal fallback); external VRF redesign remains deferred.
+      with EIP-2935 historical lookup and emergency commit-reveal fallback); external VRF redesign remains deferred.
 - [x] Require epoch-bound V11 bitmap/packed mode in managed frontend, canary, and sign-off gates
       (`NEXT_PUBLIC_CONTRACT_REQUIRES_EPOCH_BOUND_BETS=1`, `0xd2815478` / packed V11 selectors).
-- [x] Bind active Sepolia deployment manifest (`config/lineaV11SepoliaDeploymentManifest.json`) to deployed V11.6
-      `0x753fcc552851e2de58151254101d16de26df13ce` at block `34096315` (`epochBlocks = 10`, tx `0x5454b0f66c0163ce4390f16c00f6378dbebb5186a65f97cff54007952d0cf307`, `sourceArtifactGitSha: 816cefefbdde89e1c26c7ec7e0557726b8634017`) and maintain Mainnet pre-deploy readiness in
+- [x] Bind active Sepolia deployment manifest (`config/lineaV11SepoliaDeploymentManifest.json`) to deployed V11.7
+      `0xd56e9e555c29b4366d263c6fbeaa9fd684908c6d` at block `34205026` (`epochBlocks = 10`, tx `0x1f148b7ea8ac5f2180741ab94e218d022a41137b0e9db1e1bd092d81623a7d8e`, `sourceArtifactGitSha: 06081517a48345e237edcaaabb2fedff1febdc22`) and maintain Mainnet pre-deploy readiness in
       `config/lineaV11MainnetDeploymentManifest.json` (`chainId: 59144`).
 
 ## External and live blockers

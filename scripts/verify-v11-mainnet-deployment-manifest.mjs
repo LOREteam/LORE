@@ -18,6 +18,7 @@ const V11_SEPOLIA_EXCLUDED_ADDRESSES = [
   "0x935d811157e8d789794f64ec5efcccedef4c2ffb",
   "0xb5a2ef4521b47654f2c7939465af0514a7a8916f",
   "0x753fcc552851e2de58151254101d16de26df13ce",
+  "0xd56e9e555c29b4366d263c6fbeaa9fd684908c6d",
 ];
 
 const V11_SPEC = {
@@ -100,7 +101,7 @@ export function parseV11MainnetDeploymentManifest(raw) {
   if (!Number.isSafeInteger(value.epochDurationSeconds) || value.epochDurationSeconds < 30 || value.epochDurationSeconds > 300) {
     throw new Error("V11 Mainnet deployment manifest epochDurationSeconds is invalid");
   }
-  if (!Number.isSafeInteger(value.epochBlocks) || value.epochBlocks < 5 || value.epochBlocks > 600) {
+  if (!Number.isSafeInteger(value.epochBlocks) || value.epochBlocks < 5 || value.epochBlocks > 14_400) {
     throw new Error("V11 Mainnet deployment manifest epochBlocks is invalid");
   }
   if (!/^[a-f0-9]{40}$/.test(value.sourceArtifactGitSha)) {

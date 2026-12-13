@@ -11,12 +11,12 @@
   "epochDurationSeconds": 60,
   "epochBlocks": 30,
   "lineaTokenAddress": "0x1789e0043623282d5dcc7f213d703c6d8bafbb04",
-  "sourceArtifactGitSha": "816cefefbdde89e1c26c7ec7e0557726b8634017",
-  "compilationManifestSha256": "56d69a67dd9c2e6b18d8132f3f03a67cd09ab86940d442cfcf75b3cd2f50a814",
-  "sourceSha256": "0022b62ec7e765d4d30312be68f8143c5650164d80fe94db2d2dd0acf805ac36",
-  "abiSha256": "729a1c3136c936000e680ee4062ce96efac5845340b621ae4dd218b4f87fec97",
-  "runtimeBytecodeSha256": "d97884f439b0604cdbd91b038db418fb58ad2d5472749619195354e60fc155e8",
-  "normalizedExecutableRuntimeSha256": "089e5328eb8e461f23fce18bc957c6e617f99a1bad3a9cc67498218db58d6c9b",
+  "sourceArtifactGitSha": "06081517a48345e237edcaaabb2fedff1febdc22",
+  "compilationManifestSha256": "59ba855b8dbeb512c039c6d2cfd7c826e66c3b04eebda1b0163ebc05338501d9",
+  "sourceSha256": "9d9fcfc8c3f89f27da1f7dd3e91d2daad50bbce2b7f2a2111df93602488a995e",
+  "abiSha256": "c8ebb5c281cd93632bea650c51efd6469e0e5239a491e93e8e2f471392d9ee2a",
+  "runtimeBytecodeSha256": "a89661fa9f6f760a77ee8576ee3011b90e3ac35e40c82e8924d5c27b1d5b587e",
+  "normalizedExecutableRuntimeSha256": "8dc89df361b56799bd63c872b1710e7280998595f807aa93979e9d341f8b01db",
   "epochBoundBetSelector": "0xd2815478",
   "epochBoundBetsRequired": true,
   "sepoliaExcludedAddresses": [
@@ -29,6 +29,7 @@
     "0x7ac83443b19c1673358ee994ad3e945757c43647",
     "0x935d811157e8d789794f64ec5efcccedef4c2ffb",
     "0xb5a2ef4521b47654f2c7939465af0514a7a8916f",
-    "0x753fcc552851e2de58151254101d16de26df13ce"
+    "0x753fcc552851e2de58151254101d16de26df13ce",
+    "0xd56e9e555c29b4366d263c6fbeaa9fd684908c6d"
   ]
 }
