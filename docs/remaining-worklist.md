@@ -1,6 +1,6 @@
 # Remaining Worklist
 
-Last updated: 2026-12-08. This is the active queue. Historical detail belongs
+Last updated: 2026-12-14. This is the active queue. Historical detail belongs
 under [`docs/archive/`](archive/).
 
 ## P0: trustworthy local release candidate
@@ -287,14 +287,14 @@ Historical campaign criteria are archived in [`docs/archive/testnet-hardening-pl
 
 ## V11 protocol policy
 
-- [x] Routine local/prelaunch gates and active runtime paths are **V11**-oriented (V11.7 deployed on Linea Sepolia at `0xd56e9e555c29b4366d263c6fbeaa9fd684908c6d`, block `34205026`).
+- [x] Routine local/prelaunch gates and active runtime paths are **V11**-oriented (V11.8 deployed on Linea Sepolia at `0xc313a3029b16f776c03b773e277f1b4360020716`, block `34214197`).
 - [ ] Keep the known block-context randomness risk open (`epochEndBlock + 1` blockhash
       with EIP-2935 historical lookup and emergency commit-reveal fallback); external VRF redesign remains deferred.
 - [x] Require epoch-bound V11 bitmap/packed mode in managed frontend, canary, and sign-off gates
       (`NEXT_PUBLIC_CONTRACT_REQUIRES_EPOCH_BOUND_BETS=1`, `0xd2815478` / packed V11 selectors).
-- [x] Bind active Sepolia deployment manifest (`config/lineaV11SepoliaDeploymentManifest.json`) to deployed V11.7
-      `0xd56e9e555c29b4366d263c6fbeaa9fd684908c6d` at block `34205026` (`epochBlocks = 10`, tx `0x1f148b7ea8ac5f2180741ab94e218d022a41137b0e9db1e1bd092d81623a7d8e`, `sourceArtifactGitSha: 06081517a48345e237edcaaabb2fedff1febdc22`) and maintain Mainnet pre-deploy readiness in
-      `config/lineaV11MainnetDeploymentManifest.json` (`chainId: 59144`).
+- [x] Bind active Sepolia deployment manifest (`config/lineaV11SepoliaDeploymentManifest.json`) to deployed V11.8
+      `0xc313a3029b16f776c03b773e277f1b4360020716` at block `34214197` (`epochBlocks = 10`, tx `0xa87158bb5358fdac0c891754a2f6cfcf868fd9f30f8f47814ca6d6bcc52a6a32`, `sourceArtifactGitSha: 0db54a1a7bf755516abe8fb91e0a38c422f4f469`) and maintain Mainnet pre-deploy readiness in
+      `config/lineaV11MainnetDeploymentManifest.json` (`chainId: 59144`, `epochBlocks = 60`).
 
 ## External and live blockers
 

@@ -2,15 +2,15 @@
   "schema": 1,
   "network": "sepolia",
   "chainId": 59141,
-  "contractAddress": "0xd56e9e555c29b4366d263c6fbeaa9fd684908c6d",
-  "deployBlock": "34205026",
-  "deploymentTransactionHash": "0x1f148b7ea8ac5f2180741ab94e218d022a41137b0e9db1e1bd092d81623a7d8e",
-  "sourceArtifactGitSha": "06081517a48345e237edcaaabb2fedff1febdc22",
-  "compilationManifestSha256": "59ba855b8dbeb512c039c6d2cfd7c826e66c3b04eebda1b0163ebc05338501d9",
-  "sourceSha256": "9d9fcfc8c3f89f27da1f7dd3e91d2daad50bbce2b7f2a2111df93602488a995e",
-  "abiSha256": "c8ebb5c281cd93632bea650c51efd6469e0e5239a491e93e8e2f471392d9ee2a",
-  "runtimeBytecodeSha256": "a89661fa9f6f760a77ee8576ee3011b90e3ac35e40c82e8924d5c27b1d5b587e",
-  "normalizedExecutableRuntimeSha256": "8dc89df361b56799bd63c872b1710e7280998595f807aa93979e9d341f8b01db",
+  "contractAddress": "0xc313a3029b16f776c03b773e277f1b4360020716",
+  "deployBlock": "34214197",
+  "deploymentTransactionHash": "0xa87158bb5358fdac0c891754a2f6cfcf868fd9f30f8f47814ca6d6bcc52a6a32",
+  "sourceArtifactGitSha": "0db54a1a7bf755516abe8fb91e0a38c422f4f469",
+  "compilationManifestSha256": "096575506b6d3737c745b1ab4c6ecbd633a05d349fefe74f24481f72ec049911",
+  "sourceSha256": "eb4b855c433aa5a0995ac1a8cb0fe0c9f46aacf7f3426ad39984a648c3af99b3",
+  "abiSha256": "7f39c629369d95b1be49189b397eca82b571f8a5146fc21ba85213ac2edfefaf",
+  "runtimeBytecodeSha256": "a2628c3e8a24e3a69ee849bf066b8a93771c942b185a35ecf45a2002af0998f2",
+  "normalizedExecutableRuntimeSha256": "053844cd30c407feb780eaa5b7a5e68141817b502d98208e01e4def6f566b9e1",
   "epochBoundBetSelector": "0xd2815478",
   "epochBoundBetsRequired": true,
   "historicalContractAddresses": [
@@ -23,6 +23,7 @@
     "0x7ac83443b19c1673358ee994ad3e945757c43647",
     "0x935d811157e8d789794f64ec5efcccedef4c2ffb",
     "0xb5a2ef4521b47654f2c7939465af0514a7a8916f",
-    "0x753fcc552851e2de58151254101d16de26df13ce"
+    "0x753fcc552851e2de58151254101d16de26df13ce",
+    "0xd56e9e555c29b4366d263c6fbeaa9fd684908c6d"
   ]
 }
