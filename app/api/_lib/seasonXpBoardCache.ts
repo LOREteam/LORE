@@ -7,12 +7,14 @@ import {
   type BetStorageRow,
 } from "../../../server/storage";
 import { createRouteCache } from "./routeCache";
+import { getLineaPohConfig, resolveLineaPohStatuses } from "./lineaPoh";
 import { MINING_HOUR_EPOCHS_META_KEY, normalizeMiningHourEpochIds } from "../../lib/miningHour";
 import {
   scoreSeasonXpFromEpochSummaries,
   summarizeSeasonXpEpoch,
   type SeasonXpEpochSummary,
   type SeasonXpMinerSummary,
+  type SeasonXpPohMetrics,
   type SeasonXpUserSummary,
 } from "../../lib/seasonXp";
 
@@ -33,6 +35,7 @@ export type CachedSeasonXpBoard = {
   leaderboard: SeasonXpMinerSummary[];
   allMiners: SeasonXpMinerSummary[];
   userSummaryByWallet: Map<string, SeasonXpUserSummary>;
+  pohMetrics: SeasonXpPohMetrics;
 };
 
 const seasonXpBoardCache = createRouteCache<CachedSeasonXpBoard>(8);
@@ -56,6 +59,7 @@ let lastSeasonXpBoardEntry: {
   builtAt: number;
   generation: number;
   seasonStartEpoch: number;
+  pohSignature: string;
 } | null = null;
 let backgroundRefreshKey: string | null = null;
 
@@ -134,11 +138,26 @@ async function computeSharedSeasonXpBoardAsync(seasonStartEpoch: number): Promis
   const miningHourEpochSet = new Set<string>(miningHourEpochs);
   await yieldEventLoop();
 
+  const pohConfig = getLineaPohConfig();
+  let verifiedHumanAddresses: ReadonlySet<string> | undefined;
+  if (pohConfig.enabled) {
+    const uniqueMinerAddresses = new Set<string>();
+    for (const summary of epochSummaries) {
+      for (const contribution of summary.users.values()) {
+        uniqueMinerAddresses.add(contribution.address);
+      }
+    }
+    verifiedHumanAddresses = await resolveLineaPohStatuses([...uniqueMinerAddresses], { config: pohConfig });
+  }
+
   const computed = scoreSeasonXpFromEpochSummaries({
     epochs,
     epochSummaries,
     targetAddress: null,
     miningHourEpochSet,
+    verifiedHumanAddresses,
+    pohEnabled: pohConfig.enabled,
+    pohXpMultiplier: pohConfig.xpMultiplier,
   });
 
   const userSummaryByWallet = new Map<string, SeasonXpUserSummary>();
@@ -152,6 +171,7 @@ async function computeSharedSeasonXpBoardAsync(seasonStartEpoch: number): Promis
     leaderboard: computed.leaderboard,
     allMiners: computed.allMiners,
     userSummaryByWallet,
+    pohMetrics: computed.pohMetrics,
   };
 }
 
@@ -161,7 +181,9 @@ export async function getSharedSeasonXpBoard(
   options: { forceFresh?: boolean } = {},
 ): Promise<CachedSeasonXpBoard> {
   const seasonStartEpoch = getConfiguredSeasonStartEpoch();
-  const boardCacheKey = `${seasonXpCacheGeneration}:${seasonStartEpoch}:${revision}`;
+  const pohConfig = getLineaPohConfig();
+  const pohSignature = pohConfig.enabled ? `on:${pohConfig.xpMultiplier}:${pohConfig.apiBaseUrl ?? ""}` : "off";
+  const boardCacheKey = `${seasonXpCacheGeneration}:${seasonStartEpoch}:${pohSignature}:${revision}`;
   const cachedBoard = seasonXpBoardCache.getFresh(boardCacheKey, now);
   if (cachedBoard) return cachedBoard;
   const inflight = seasonXpBoardInflight.get(boardCacheKey);
@@ -172,6 +194,7 @@ export async function getSharedSeasonXpBoard(
     lastSeasonXpBoardEntry &&
     lastSeasonXpBoardEntry.generation === seasonXpCacheGeneration &&
     lastSeasonXpBoardEntry.seasonStartEpoch === seasonStartEpoch &&
+    lastSeasonXpBoardEntry.pohSignature === pohSignature &&
     now - lastSeasonXpBoardEntry.builtAt < SEASON_XP_BOARD_SWR_MIN_INTERVAL_MS
   ) {
     if (backgroundRefreshKey !== boardCacheKey) {
@@ -181,7 +204,7 @@ export async function getSharedSeasonXpBoard(
         .then((entry) => {
           if (bgGen === seasonXpCacheGeneration) {
             seasonXpBoardCache.set(boardCacheKey, entry, SEASON_XP_BOARD_CACHE_MS);
-            lastSeasonXpBoardEntry = { entry, builtAt: Date.now(), generation: bgGen, seasonStartEpoch };
+            lastSeasonXpBoardEntry = { entry, builtAt: Date.now(), generation: bgGen, seasonStartEpoch, pohSignature };
           }
         })
         .catch(() => undefined)
@@ -199,7 +222,7 @@ export async function getSharedSeasonXpBoard(
     const entry = await computeSharedSeasonXpBoardAsync(seasonStartEpoch);
     if (expectedGen === seasonXpCacheGeneration) {
       seasonXpBoardCache.set(boardCacheKey, entry, SEASON_XP_BOARD_CACHE_MS);
-      lastSeasonXpBoardEntry = { entry, builtAt: Date.now(), generation: expectedGen, seasonStartEpoch };
+      lastSeasonXpBoardEntry = { entry, builtAt: Date.now(), generation: expectedGen, seasonStartEpoch, pohSignature };
     }
     return entry;
   })();

@@ -18,6 +18,8 @@ import type { AutoMinePhase, GasOverrides, ManualBetLifecycleStage, MiningNotify
 import type { PendingApproveState, PendingBetState } from "./useMining.stateTypes";
 import type { PublicClient } from "viem";
 import type { Dispatch, MutableRefObject, SetStateAction } from "react";
+import type { Eip1193LikeProvider } from "../lib/eip5792Batch";
+import type { SessionExecutionTransport } from "../lib/sessionExecutionTransport";
 import { createAutoMineRuntimeController } from "../lib/mining/autoMineRuntimeController";
 
 interface UseMiningOrchestrationOptions {
@@ -43,6 +45,8 @@ interface UseMiningOrchestrationOptions {
   refreshSessionRef: MutableRefObject<RefreshSessionFn | undefined>;
   writeContractAsyncRef: MutableRefObject<(args: unknown) => Promise<`0x${string}`>>;
   ensurePreferredWalletRef: MutableRefObject<(() => Promise<void> | void) | undefined>;
+  getExternalWalletProviderRef?: MutableRefObject<(() => Promise<Eip1193LikeProvider | null>) | undefined>;
+  sessionTransportRef?: MutableRefObject<SessionExecutionTransport | null | undefined>;
   refetchAllowanceRef: MutableRefObject<() => void>;
   refetchTileDataRef: MutableRefObject<() => void>;
   refetchUserBetsRef: MutableRefObject<() => void>;
@@ -102,6 +106,8 @@ export function useMiningOrchestration({
   refreshSessionRef,
   writeContractAsyncRef,
   ensurePreferredWalletRef,
+  getExternalWalletProviderRef,
+  sessionTransportRef,
   refetchAllowanceRef,
   refetchTileDataRef,
   refetchUserBetsRef,
@@ -256,7 +262,7 @@ export function useMiningOrchestration({
     onApprovalStageChange: handleApprovalStageChange,
   });
 
-  const { placeBets, placeBetsSilent, placeBetsPreferSilent } = useMiningBetExecution({
+  const { placeBets, placeBetsSilent, placeBetsPreferSilent, readSessionTransport } = useMiningBetExecution({
     assertNativeGasBalance,
     assertSufficientAllowance,
     ensureAllowance,
@@ -265,8 +271,12 @@ export function useMiningOrchestration({
     getBumpedFees,
     waitReceipt,
     getActorAddress,
+    getExternalWalletProvider: getExternalWalletProviderRef
+      ? () => getExternalWalletProviderRef.current?.() ?? Promise.resolve(null)
+      : undefined,
     readPublicClient: () => publicClientRef.current,
     readSilentSend: () => silentSendRef.current,
+    readSessionTransport: sessionTransportRef ? () => sessionTransportRef.current : undefined,
     readWriteContractAsync: () => (args: unknown) => writeContractAsyncRef.current(args as never),
     ensurePreferredWallet: () => ensurePreferredWalletRef.current?.(),
     onBetStageChange: handleBetStageChange,
@@ -360,6 +370,7 @@ export function useMiningOrchestration({
     setSelectedTiles,
     setSelectedTilesEpoch,
     silentSendRef,
+    readSessionTransport,
     waitReceipt,
     readWriteContractAsync: () => (args: unknown) => writeContractAsyncRef.current(args as never),
     ensurePreferredWalletRef,

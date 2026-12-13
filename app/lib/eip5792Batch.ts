@@ -3,7 +3,7 @@
 import { toHex, type Address, type Hex } from "viem";
 import { isUserRejection } from "./utils";
 
-interface Eip1193LikeProvider {
+export interface Eip1193LikeProvider {
   request: (args: { method: string; params?: unknown[] }) => Promise<unknown>;
 }
 
@@ -15,9 +15,20 @@ export interface AtomicBatchCall {
   value?: bigint;
 }
 
+export interface Eip5792PaymasterServiceConfig {
+  url: string;
+  context?: Record<string, unknown>;
+}
+
 export type AtomicBatchResult =
   | { supported: false }
-  | { supported: true; hash: Hex | null; batchId: string; status: "confirmed" | "pending" };
+  | {
+      supported: true;
+      hash: Hex | null;
+      batchId: string;
+      status: "confirmed" | "pending";
+      paymasterUsed?: boolean;
+    };
 
 function isSuccessfulReceiptStatus(status: unknown): boolean {
   if (status === 1 || status === 1n || status === true) return true;
@@ -28,13 +39,21 @@ function isSuccessfulReceiptStatus(status: unknown): boolean {
   return false;
 }
 
-function supportsAtomicCapability(capabilities: unknown, chainIdHex: string): boolean {
-  if (!capabilities || typeof capabilities !== "object") return false;
+function getChainCapabilitiesRecord(
+  capabilities: unknown,
+  chainIdHex: string,
+): Record<string, unknown> | null {
+  if (!capabilities || typeof capabilities !== "object") return null;
   const record = capabilities as Record<string, unknown>;
   const chainCaps = (record[chainIdHex] ?? record[chainIdHex.toLowerCase()] ?? record[chainIdHex.toUpperCase()]) as
     | Record<string, unknown>
     | undefined;
-  if (!chainCaps || typeof chainCaps !== "object") return false;
+  return chainCaps && typeof chainCaps === "object" ? chainCaps : null;
+}
+
+export function supportsAtomicCapability(capabilities: unknown, chainIdHex: string): boolean {
+  const chainCaps = getChainCapabilitiesRecord(capabilities, chainIdHex);
+  if (!chainCaps) return false;
   const atomic = chainCaps.atomic as { status?: unknown } | undefined;
   if (atomic && (atomic.status === "supported" || atomic.status === "ready")) {
     return true;
@@ -43,7 +62,73 @@ function supportsAtomicCapability(capabilities: unknown, chainIdHex: string): bo
   return legacyAtomicBatch?.supported === true;
 }
 
-function getInjectedProvider(): Eip1193LikeProvider | null {
+export function supportsPaymasterServiceCapability(capabilities: unknown, chainIdHex: string): boolean {
+  const chainCaps = getChainCapabilitiesRecord(capabilities, chainIdHex);
+  if (!chainCaps) return false;
+  const paymaster = chainCaps.paymasterService as { supported?: unknown } | undefined;
+  return paymaster?.supported === true;
+}
+
+function normalizePaymasterUrl(rawUrl: string | null | undefined): string | null {
+  if (typeof rawUrl !== "string") return null;
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    const hasUserInfo = /^[a-z][a-z\d+.-]*:\/\/[^/?#]*@/i.test(trimmed);
+    if (parsed.protocol !== "https:" || hasUserInfo || parsed.username || parsed.password || !parsed.hostname) {
+      return null;
+    }
+    return parsed.toString();
+  } catch {
+    return null;
+  }
+}
+
+export function resolveConfiguredEip5792PaymasterService(envOverride?: {
+  enabled?: string | null;
+  url?: string | null;
+}): Eip5792PaymasterServiceConfig | null {
+  const enabledRaw =
+    envOverride !== undefined
+      ? envOverride.enabled
+      : process.env.NEXT_PUBLIC_EIP5792_PAYMASTER_ENABLED;
+  const normalizedEnabled = typeof enabledRaw === "string" ? enabledRaw.trim().toLowerCase() : "";
+  if (normalizedEnabled !== "true" && normalizedEnabled !== "1") {
+    return null;
+  }
+  const urlRaw =
+    envOverride !== undefined
+      ? envOverride.url
+      : process.env.NEXT_PUBLIC_EIP5792_PAYMASTER_URL;
+  const url = normalizePaymasterUrl(urlRaw);
+  return url ? { url } : null;
+}
+
+export function buildApproveAndCallEip5792Calls({
+  tokenAddress,
+  approveData,
+  targetAddress,
+  actionData,
+  actionValue,
+}: {
+  tokenAddress: Address;
+  approveData: Hex;
+  targetAddress: Address;
+  actionData: Hex;
+  actionValue?: bigint;
+}): readonly [AtomicBatchCall, AtomicBatchCall] {
+  return [
+    { to: tokenAddress, data: approveData },
+    {
+      to: targetAddress,
+      data: actionData,
+      ...(actionValue !== undefined && actionValue > 0n ? { value: actionValue } : {}),
+    },
+  ];
+}
+
+export function getInjectedProvider(): Eip1193LikeProvider | null {
   if (typeof window === "undefined") return null;
   const eth = (window as unknown as { ethereum?: Eip1193LikeProvider }).ethereum;
   return eth && typeof eth.request === "function" ? eth : null;
@@ -87,12 +172,14 @@ export async function trySendEip5792AtomicBatch({
   from,
   calls,
   provider,
+  paymasterService,
   pollTimeoutMs = 45_000,
 }: {
   chainId: number;
   from: Address;
   calls: readonly AtomicBatchCall[];
   provider?: Eip1193LikeProvider | null;
+  paymasterService?: Eip5792PaymasterServiceConfig | null;
   pollTimeoutMs?: number;
 }): Promise<AtomicBatchResult> {
   const usingInjectedProvider = provider === undefined;
@@ -118,23 +205,38 @@ export async function trySendEip5792AtomicBatch({
     return { supported: false };
   }
 
+  const configuredPaymaster =
+    paymasterService === undefined ? resolveConfiguredEip5792PaymasterService() : paymasterService;
+  const validPaymasterUrl = configuredPaymaster ? normalizePaymasterUrl(configuredPaymaster.url) : null;
+  const paymasterUsed = Boolean(
+    validPaymasterUrl && supportsPaymasterServiceCapability(capabilities, chainIdHex),
+  );
+
+  const sendCallsPayload: Record<string, unknown> = {
+    version: "2.0.0",
+    chainId: chainIdHex,
+    from,
+    atomicRequired: true,
+    calls: calls.map((call) => ({
+      to: call.to,
+      data: call.data,
+      ...(call.value !== undefined && call.value > 0n ? { value: toHex(call.value) } : {}),
+    })),
+  };
+  if (paymasterUsed && validPaymasterUrl) {
+    sendCallsPayload.capabilities = {
+      paymasterService: {
+        url: validPaymasterUrl,
+        ...(configuredPaymaster?.context ? { context: configuredPaymaster.context } : {}),
+      },
+    };
+  }
+
   let sendResult: unknown;
   try {
     sendResult = await activeProvider.request({
       method: "wallet_sendCalls",
-      params: [
-        {
-          version: "2.0.0",
-          chainId: chainIdHex,
-          from,
-          atomicRequired: true,
-          calls: calls.map((call) => ({
-            to: call.to,
-            data: call.data,
-            ...(call.value !== undefined && call.value > 0n ? { value: toHex(call.value) } : {}),
-          })),
-        },
-      ],
+      params: [sendCallsPayload],
     });
   } catch (error) {
     if (isUserRejection(error)) throw error;
@@ -187,7 +289,7 @@ export async function trySendEip5792AtomicBatch({
         if (!txHash) {
           throw new Error("Batched wallet transaction confirmed without a valid transaction hash.");
         }
-        return { supported: true, hash: txHash, batchId, status: "confirmed" };
+        return { supported: true, hash: txHash, batchId, status: "confirmed", paymasterUsed };
       }
     } catch (error) {
       if (error instanceof Error && error.message.startsWith("Batched wallet transaction")) {
@@ -198,5 +300,5 @@ export async function trySendEip5792AtomicBatch({
     await new Promise((resolve) => setTimeout(resolve, 1_000));
   }
 
-  return { supported: true, hash: null, batchId, status: "pending" };
+  return { supported: true, hash: null, batchId, status: "pending", paymasterUsed };
 }

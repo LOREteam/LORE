@@ -25,6 +25,16 @@ export function getIndexerTargetLagBlocks(lastIndexedBlock: bigint | null, targe
   return bigintToNonNegativeSafeNumber(targetBlock - lastIndexedBlock);
 }
 
+export type IndexerFinalityBlockTag = "latest" | "safe" | "finalized";
+
+export function parseIndexerFinalityBlockTag(value?: string | null): IndexerFinalityBlockTag {
+  const normalized = value?.trim().toLowerCase();
+  if (normalized === "safe" || normalized === "finalized") {
+    return normalized;
+  }
+  return "latest";
+}
+
 export function hasMainnetIndexerFinality(value?: string | null) {
   return parseIndexerFinalityBlocks(value) > 0n;
 }

@@ -37,7 +37,10 @@ import {
   parseOptionalPositiveIntegerEnv,
   parseOptionalPositiveIntegerInRangeEnv,
 } from "../config/envParsing";
-import { getIndexerFinalityTargetBlock } from "../app/lib/indexerFinality";
+import {
+  getIndexerFinalityTargetBlock,
+  parseIndexerFinalityBlockTag,
+} from "../app/lib/indexerFinality";
 import { parseIndexerWatchFailureLimit, recordIndexerWatchFailure } from "../app/lib/indexerWatchPolicy";
 import {
   db,
@@ -129,6 +132,9 @@ const RPC_CALL_TIMEOUT_MS = parseOptionalPositiveIntegerEnv(process.env.INDEXER_
 const MIN_ADAPTIVE_LOG_RANGE_BLOCKS = parseOptionalNonNegativeBigIntEnv(process.env.INDEXER_MIN_ADAPTIVE_LOG_RANGE_BLOCKS, 1n);
 const INDEXER_FINALITY_BLOCKS = parseRequiredRuntimeFinalityBlocks(
   process.env.INDEXER_FINALITY_BLOCKS,
+);
+const INDEXER_FINALITY_BLOCK_TAG = parseIndexerFinalityBlockTag(
+  process.env.INDEXER_FINALITY_BLOCK_TAG,
 );
 const WATCH_FAILURE_LIMIT = parseIndexerWatchFailureLimit(process.env.INDEXER_WATCH_FAILURE_LIMIT);
 const RECONCILE_INTERVAL_MS = parseOptionalPositiveIntegerEnv(
@@ -246,7 +252,7 @@ const indexerRpc = createIndexerRpc({
 
 const {
   readWithExactIndexerRpcAgreement,
-  readAgreedHeadBlockNumber,
+  readAgreedFinalityTargetBlock,
   readCanonicalBlockTimestampMs,
   readCanonicalBlockHash,
   fetchCanonicalChunk,
@@ -347,8 +353,11 @@ function writeIdleRunStatusIfNeeded(status: IndexerRunStatus) {
 async function runOnce(budget: IndexerRpcWorkBudget): Promise<{ totalLogs: number; headBlock: bigint }> {
   assertActiveIndexerLease();
   let lastBlock = await getLastBlock();
-  const headBlock = await readAgreedHeadBlockNumber(budget);
-  const currentBlock = getIndexerFinalityTargetBlock(headBlock, INDEXER_FINALITY_BLOCKS);
+  const { headBlock, targetBlock: currentBlock } = await readAgreedFinalityTargetBlock({
+    blockTag: INDEXER_FINALITY_BLOCK_TAG,
+    finalityBlocks: INDEXER_FINALITY_BLOCKS,
+    budget,
+  });
 
   let previousCheckpoint: IndexerBlockCheckpoint | null = null;
   if (currentBlock !== null) {
@@ -622,7 +631,13 @@ async function runIndexerPass() {
     maxElapsedMs: INDEXER_RUN_MAX_ELAPSED_MS,
   });
   const passResult = await runOnce(budget);
-  const head = passResult.headBlock ?? (await readAgreedHeadBlockNumber(budget));
+  const head = passResult.headBlock ?? (
+    await readAgreedFinalityTargetBlock({
+      blockTag: INDEXER_FINALITY_BLOCK_TAG,
+      finalityBlocks: INDEXER_FINALITY_BLOCKS,
+      budget,
+    })
+  ).headBlock;
   const target = getIndexerFinalityTargetBlock(head, INDEXER_FINALITY_BLOCKS);
   if (target === null) {
     await updateCurrentEpochMeta(head, budget);

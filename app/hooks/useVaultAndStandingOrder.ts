@@ -4,7 +4,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { encodeFunctionData, formatUnits, type Abi, type PublicClient } from "viem";
 import { APP_CHAIN_ID, CONTRACT_ADDRESS, GAME_ABI, LINEA_TOKEN_ADDRESS, TOKEN_ABI, TX_RECEIPT_TIMEOUT_MS } from "../lib/constants";
 import { readTokenApprovalMode, resolvePreferredApprovalAmount } from "../lib/approvalPolicy";
-import { trySendEip5792AtomicBatch } from "../lib/eip5792Batch";
+import {
+  buildApproveAndCallEip5792Calls,
+  resolveConfiguredEip5792PaymasterService,
+  trySendEip5792AtomicBatch,
+} from "../lib/eip5792Batch";
 import { trySignEip2612Permit } from "../lib/eip2612Permit";
 import type { ExternalWalletEip1193Provider } from "../lib/externalWalletProviderContext";
 import { ensureExpiredEpochReadyForBet } from "../lib/mining/dormantEpochWakeup";
@@ -570,11 +574,14 @@ export function useVaultAndStandingOrder({
                 batchResult = await trySendEip5792AtomicBatch({
                   chainId: APP_CHAIN_ID,
                   from: actor,
-                  calls: [
-                    { to: LINEA_TOKEN_ADDRESS, data: approveData },
-                    { to: CONTRACT_ADDRESS, data: actionData },
-                  ],
+                  calls: buildApproveAndCallEip5792Calls({
+                    tokenAddress: LINEA_TOKEN_ADDRESS,
+                    approveData,
+                    targetAddress: CONTRACT_ADDRESS,
+                    actionData,
+                  }),
                   provider: externalProvider,
+                  paymasterService: resolveConfiguredEip5792PaymasterService(),
                 });
               } finally {
                 batchLease?.release();

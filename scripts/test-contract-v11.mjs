@@ -61,11 +61,25 @@ function readCompilerImport(importName) {
 }
 
 function compileV11() {
+  const sourcesMap = new Map();
+  const v11Content = fs.readFileSync(path.resolve(REPO_ROOT, V11_SOURCE), "utf8");
+  const tokenContent = fs.readFileSync(path.resolve(REPO_ROOT, TOKEN_SOURCE), "utf8");
+  sourcesMap.set(V11_SOURCE, v11Content);
+  sourcesMap.set(TOKEN_SOURCE, tokenContent);
+
+  const trackedImport = (importName) => {
+    const resolved = readCompilerImport(importName);
+    if (resolved.contents) {
+      sourcesMap.set(importName, resolved.contents);
+    }
+    return resolved;
+  };
+
   const input = {
     language: "Solidity",
     sources: {
-      [V11_SOURCE]: { content: fs.readFileSync(path.resolve(REPO_ROOT, V11_SOURCE), "utf8") },
-      [TOKEN_SOURCE]: { content: fs.readFileSync(path.resolve(REPO_ROOT, TOKEN_SOURCE), "utf8") },
+      [V11_SOURCE]: { content: v11Content },
+      [TOKEN_SOURCE]: { content: tokenContent },
     },
     settings: {
       optimizer: { enabled: true, runs: 200 },
@@ -73,12 +87,17 @@ function compileV11() {
       evmVersion: "prague",
       outputSelection: {
         "*": {
-          "*": ["abi", "evm.bytecode.object", "evm.deployedBytecode.object"],
+          "*": [
+            "abi",
+            "evm.bytecode.object",
+            "evm.deployedBytecode.object",
+            "evm.deployedBytecode.sourceMap",
+          ],
         },
       },
     },
   };
-  const output = JSON.parse(solc.compile(JSON.stringify(input), { import: readCompilerImport }));
+  const output = JSON.parse(solc.compile(JSON.stringify(input), { import: trackedImport }));
   const errors = (output.errors ?? []).filter((entry) => entry.severity === "error");
   assert.deepEqual(
     errors.map((entry) => entry.formattedMessage),
@@ -95,17 +114,103 @@ function compileV11() {
     runtimeBytes <= EIP_170_LIMIT,
     `LineaOreV11 runtime size (${runtimeBytes}) exceeds EIP-170 limit (${EIP_170_LIMIT})`,
   );
+  const sourceList = Object.keys(output.sources ?? {}).sort(
+    (a, b) => output.sources[a].id - output.sources[b].id,
+  );
 
   return {
     game: {
       abi: game.abi,
       bytecode: `0x${game.evm.bytecode.object}`,
+      deployedBytecode: `0x${game.evm.deployedBytecode.object}`,
+      deployedSourceMap: game.evm.deployedBytecode.sourceMap ?? "",
+      sourceList,
+      sourcesMap,
       runtimeBytes,
     },
     token: {
       abi: token.abi,
       bytecode: `0x${token.evm.bytecode.object}`,
     },
+  };
+}
+
+function stripSolidityComments(source) {
+  return source
+    .replace(/\/\*[\s\S]*?\*\//g, "")
+    .replace(/\/\/[^\r\n]*/g, "");
+}
+
+function inspectRuntimeOpcodes(deployedHex, sourceMap, sourceList, sourcesMap) {
+  const buf = Buffer.from(deployedHex.replace(/^0x/, ""), "hex");
+  const metaLen = buf.length >= 2 ? buf.readUInt16BE(buf.length - 2) : 0;
+  const hasCborMeta =
+    metaLen > 0 &&
+    metaLen + 2 < buf.length &&
+    buf[buf.length - 2 - metaLen] >= 0xa1 &&
+    buf[buf.length - 2 - metaLen] <= 0xbf;
+  const codeEnd = hasCborMeta ? buf.length - metaLen - 2 : buf.length;
+  const mapParts = sourceMap ? sourceMap.split(";") : [];
+
+  let offset = 0;
+  let length = 0;
+  let fileIndex = -1;
+  let instrIndex = 0;
+
+  const originHits = [];
+  const selfdestructHits = [];
+  const extcodesizeHits = [];
+
+  for (let pc = 0; pc < codeEnd; pc += 1) {
+    const part = (mapParts[instrIndex] ?? "").split(":");
+    if (part[0] !== "" && part[0] !== undefined) offset = Number(part[0]);
+    if (part[1] !== "" && part[1] !== undefined) length = Number(part[1]);
+    if (part[2] !== "" && part[2] !== undefined) fileIndex = Number(part[2]);
+
+    const op = buf[pc];
+    const file = sourceList[fileIndex] ?? "<internal>";
+    const snippet = (sourcesMap.get(file) ?? "").slice(offset, offset + Math.min(length, 80)).replace(/\s+/g, " ");
+
+    if (op === 0x32) originHits.push({ pc, file, snippet });
+    else if (op === 0xff) selfdestructHits.push({ pc, file, snippet });
+    else if (op === 0x3b) extcodesizeHits.push({ pc, file, snippet });
+
+    if (op >= 0x60 && op <= 0x7f) {
+      pc += op - 0x5f;
+    }
+    instrIndex += 1;
+  }
+
+  return { codeEnd, originHits, selfdestructHits, extcodesizeHits };
+}
+
+function compileSmartAccountRelay() {
+  const relaySource = `// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.20;
+contract SmartAccountRelay {
+    function exec(address target, bytes calldata data) external returns (bytes memory) {
+        (bool ok, bytes memory ret) = target.call(data);
+        require(ok, "relay call failed");
+        return ret;
+    }
+}`;
+  const out = JSON.parse(
+    solc.compile(
+      JSON.stringify({
+        language: "Solidity",
+        sources: { "SmartAccountRelay.sol": { content: relaySource } },
+        settings: {
+          optimizer: { enabled: true, runs: 200 },
+          evmVersion: "prague",
+          outputSelection: { "*": { "*": ["abi", "evm.bytecode.object"] } },
+        },
+      }),
+    ),
+  );
+  const relay = out.contracts["SmartAccountRelay.sol"].SmartAccountRelay;
+  return {
+    abi: relay.abi,
+    bytecode: `0x${relay.evm.bytecode.object}`,
   };
 }
 
@@ -1688,6 +1793,76 @@ async function runV11Tests() {
     "RESOLVE_ABI must include isSoloStandingPaused and custom errors",
   );
 
+  // T-59: Stage-1 & Smart-EOA contract invariants (source + runtime bytecode + EVM behavioral check)
+  const v11StrippedSource = stripSolidityComments(compiled.game.sourcesMap.get(V11_SOURCE) ?? "");
+  assert.doesNotMatch(v11StrippedSource, /\btx\.origin\b/, "T-59: LineaOreV11.sol must never reference tx.origin");
+  assert.doesNotMatch(v11StrippedSource, /\bextcodesize\b/, "T-59: LineaOreV11.sol must never use extcodesize");
+  assert.doesNotMatch(v11StrippedSource, /\.code\.length\b/, "T-59: LineaOreV11.sol must never check caller code.length");
+  assert.doesNotMatch(v11StrippedSource, /\bselfdestruct\b/i, "T-59: LineaOreV11.sol must never use selfdestruct");
+
+  const opcodeAudit = inspectRuntimeOpcodes(
+    compiled.game.deployedBytecode,
+    compiled.game.deployedSourceMap,
+    compiled.game.sourceList,
+    compiled.game.sourcesMap,
+  );
+  assert.equal(opcodeAudit.originHits.length, 0, "T-59: runtime bytecode must contain 0 ORIGIN (0x32) opcodes");
+  assert.equal(opcodeAudit.selfdestructHits.length, 0, "T-59: runtime bytecode must contain 0 SELFDESTRUCT (0xff) opcodes");
+  const contractOwnExtcodesize = opcodeAudit.extcodesizeHits.filter((hit) => hit.file === V11_SOURCE);
+  assert.deepEqual(
+    contractOwnExtcodesize,
+    [],
+    "T-59: LineaOreV11.sol itself must emit 0 EXTCODESIZE (0x3b) opcodes",
+  );
+  for (const hit of opcodeAudit.extcodesizeHits) {
+    assert.ok(
+      hit.file.endsWith("SafeERC20.sol") && hit.snippet.includes("extcodesize(token)"),
+      `T-59: unexpected EXTCODESIZE opcode outside SafeERC20 token check: ${JSON.stringify(hit)}`,
+    );
+  }
+
+  // T-59 behavioral check: a smart-contract / Smart-EOA wallet (code.length > 0, msg.sender != tx.origin)
+  // must be able to approve, betPacked, deposit, and withdraw from Vault without any EOA-only gate reverting.
+  const vSmart = await evm.deploy(actors.owner, compiled.game, [
+    token.address.toString(),
+    actors.owner.hex,
+    actors.treasury.hex,
+    60n,
+    10n,
+  ]);
+  const relayArtifact = compileSmartAccountRelay();
+  const smartAccount = await evm.deploy(actors.alice, relayArtifact, []);
+  const smartAccountHex = smartAccount.address.toString();
+  await evm.sendOk(actors.owner, token, "mint", [smartAccountHex, 500n * 10n ** 18n]);
+  const approveSmartCall = encodeFunctionData({
+    abi: compiled.token.abi,
+    functionName: "approve",
+    args: [vSmart.address.toString(), MAX_UINT256],
+  });
+  await evm.sendOk(actors.alice, smartAccount, "exec", [token.address.toString(), approveSmartCall]);
+  const smartEpoch = BigInt(await evm.read(vSmart, "currentEpoch"));
+  const smartPackedWord = smartEpoch | (1n << 64n) | (minBetPerTile << 96n);
+  const betSmartCall = encodeFunctionData({
+    abi: compiled.game.abi,
+    functionName: "betPacked",
+    args: [smartPackedWord],
+  });
+  await evm.sendOk(actors.alice, smartAccount, "exec", [vSmart.address.toString(), betSmartCall]);
+  const smartBetAmount = BigInt(await evm.read(vSmart, "userTileBets", [smartEpoch, 1n, smartAccountHex]));
+  assert.equal(smartBetAmount, minBetPerTile, "T-59: Smart-EOA/contract wallet must place betPacked successfully");
+  const depositSmartCall = encodeFunctionData({
+    abi: compiled.game.abi,
+    functionName: "deposit",
+    args: [5n * 10n ** 18n],
+  });
+  await evm.sendOk(actors.alice, smartAccount, "exec", [vSmart.address.toString(), depositSmartCall]);
+  const withdrawSmartCall = encodeFunctionData({
+    abi: compiled.game.abi,
+    functionName: "withdraw",
+    args: [5n * 10n ** 18n],
+  });
+  await evm.sendOk(actors.alice, smartAccount, "exec", [vSmart.address.toString(), withdrawSmartCall]);
+
   console.log(
     JSON.stringify({
       status: "passed",
@@ -1700,6 +1875,13 @@ async function runV11Tests() {
       claimAllGas: claimAllGas === undefined ? null : claimAllGas.toString(),
       gasBench,
       extraInvariants: true,
+      stage1SmartEoaInvariants: {
+        originOpcodes: opcodeAudit.originHits.length,
+        selfdestructOpcodes: opcodeAudit.selfdestructHits.length,
+        contractExtcodesizeOpcodes: contractOwnExtcodesize.length,
+        safeErc20TokenExtcodesizeOpcodes: opcodeAudit.extcodesizeHits.length,
+        smartAccountRelayVerified: true,
+      },
     }),
   );
 }

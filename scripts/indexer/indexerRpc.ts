@@ -15,6 +15,10 @@ import {
   validateRpcLogSet,
 } from "../indexerSafety";
 import type { IndexerBlockCheckpoint } from "../../server/storage";
+import {
+  getIndexerFinalityTargetBlock,
+  type IndexerFinalityBlockTag,
+} from "../../app/lib/indexerFinality";
 
 export class IndexerLeaseError extends Error {
   override name = "IndexerLeaseError";
@@ -459,6 +463,112 @@ async function readAgreedHeadBlockNumber(budget: IndexerRpcWorkBudget) {
   }
 }
 
+async function readAgreedTaggedBlockNumber(
+  blockTag: Exclude<IndexerFinalityBlockTag, "latest">,
+  budget: IndexerRpcWorkBudget,
+  maxSkewBlocks = 4n,
+): Promise<bigint> {
+  try {
+    const agreed = await readWithExactIndexerRpcAgreement(
+      `getBlock(${blockTag})`,
+      async (rpcClient) => {
+        const block = await rpcClient.getBlock({ blockTag });
+        const blockHash = normalizeBlockHash(block.hash);
+        if (block.number === null || block.number === undefined || blockHash === null) {
+          throw new Error(`RPC returned an invalid ${blockTag} block header`);
+        }
+        return { number: block.number, hash: blockHash };
+      },
+      (block) => `${block.number.toString()}:${block.hash}`,
+      budget,
+    );
+    return agreed.number;
+  } catch (error) {
+    if (!(error instanceof Error) || !error.message.includes("disagreed on normalized value")) {
+      throw error;
+    }
+    const observations = await Promise.all(
+      independentRpcClients.map(async (rpcClient, index) => {
+        const timeoutMs = Math.min(RPC_CALL_TIMEOUT_MS, budget.consumeRpcCall());
+        const abortController = new AbortController();
+        return withRpcTimeout(
+          rpcClient.getBlock({ blockTag }),
+          `getBlockFallback(${blockTag}):provider-${index + 1}`,
+          timeoutMs,
+          abortController.signal,
+        )
+          .then((block) => {
+            const blockHash = normalizeBlockHash(block.hash);
+            if (block.number === null || block.number === undefined || blockHash === null) {
+              return null;
+            }
+            return { number: block.number, hash: blockHash };
+          })
+          .catch(() => null);
+      }),
+    );
+    const valid = observations.filter(
+      (entry): entry is { number: bigint; hash: string } => entry !== null,
+    );
+    if (valid.length < 2) throw error;
+
+    // Select the highest quorum (>= 2) cluster within `maxSkewBlocks` so a single ahead/forged
+    // or lagging RPC cannot poison a healthy `safe`/`finalized` quorum.
+    const sortedDesc = [...valid].sort((a, b) => (a.number > b.number ? -1 : a.number < b.number ? 1 : 0));
+    let agreedTargetBlock: bigint | null = null;
+    for (let i = 0; i < sortedDesc.length; i += 1) {
+      const clusterHigh = sortedDesc[i]!.number;
+      let clusterMin = clusterHigh;
+      let clusterCount = 1;
+      for (let j = i + 1; j < sortedDesc.length; j += 1) {
+        if (clusterHigh - sortedDesc[j]!.number <= maxSkewBlocks) {
+          clusterMin = sortedDesc[j]!.number;
+          clusterCount += 1;
+        }
+      }
+      if (clusterCount >= 2) {
+        agreedTargetBlock = clusterMin;
+        break;
+      }
+    }
+    if (agreedTargetBlock === null) throw error;
+
+    const agreedBlock = await readWithExactIndexerRpcAgreement(
+      `getBlockHeader(${blockTag}:${agreedTargetBlock})`,
+      async (rpcClient) => {
+        const block = await rpcClient.getBlock({ blockNumber: agreedTargetBlock! });
+        const blockHash = normalizeBlockHash(block.hash);
+        if (block.number === null || block.number === undefined || blockHash === null) {
+          throw new Error(`RPC returned an invalid block header at ${agreedTargetBlock}`);
+        }
+        return { number: block.number, hash: blockHash };
+      },
+      (block) => `${block.number.toString()}:${block.hash}`,
+      budget,
+    );
+    return agreedBlock.number;
+  }
+}
+
+async function readAgreedFinalityTargetBlock(options: {
+  blockTag: IndexerFinalityBlockTag;
+  finalityBlocks: bigint;
+  budget: IndexerRpcWorkBudget;
+}): Promise<{ headBlock: bigint; targetBlock: bigint | null }> {
+  if (options.blockTag === "safe" || options.blockTag === "finalized") {
+    const taggedBlock = await readAgreedTaggedBlockNumber(options.blockTag, options.budget);
+    return {
+      headBlock: taggedBlock,
+      targetBlock: getIndexerFinalityTargetBlock(taggedBlock, options.finalityBlocks),
+    };
+  }
+  const headBlock = await readAgreedHeadBlockNumber(options.budget);
+  return {
+    headBlock,
+    targetBlock: getIndexerFinalityTargetBlock(headBlock, options.finalityBlocks),
+  };
+}
+
 function filterLogsByTopics(logs: Log[], topics: Array<`0x${string}`>) {
   return logs.filter((log) => topics.every((topic, index) => log.topics[index] === topic));
 }
@@ -580,6 +690,8 @@ async function getCurrentEpochFromChain(
     fetchLogsByTopicsAdaptive,
     readWithExactIndexerRpcAgreement,
     readAgreedHeadBlockNumber,
+    readAgreedTaggedBlockNumber,
+    readAgreedFinalityTargetBlock,
     filterLogsByTopics,
     fetchAllLogs,
     readCanonicalBlockTimestampMs,

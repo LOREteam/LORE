@@ -111,6 +111,7 @@ export function useLineaOreHubRuntime({
   const miningOptions = usePageMiningOptions({
     embeddedWalletAddress: miningEmbeddedWalletAddress,
     ensureEmbeddedWallet: embeddedWalletReady ? ensureEmbeddedWallet : undefined,
+    getExternalWalletProvider,
     getAccessToken,
     notify,
     playSound,

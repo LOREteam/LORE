@@ -14,16 +14,15 @@ import {
   getChatProfileRevision,
   getChatProfiles,
   getLeaderboardReadModel,
-  getMetaJson,
   getPublicReadModelRevision,
 } from "../../../server/storage";
 import { logRouteError } from "../_lib/routeError";
 import { createRouteCache } from "../_lib/routeCache";
+import { getLineaPohConfig, resolveLineaPohStatuses } from "../_lib/lineaPoh";
 import {
   buildPublicReadModelFailure,
   createPublicReadModelCacheKey,
   createPublicReadModelJsonResponse,
-  isFreshPublicReadModelSnapshot,
   sanitizePublicLeaderboardName,
 } from "../_lib/publicReadModelPolicy";
 
@@ -38,28 +37,28 @@ type LeaderboardsPayload = {
   error?: string;
 };
 
-type LeaderboardsSnapshotEnvelope = {
-  payload: LeaderboardsPayload;
-  savedAt: number;
-  watermark: string | null;
-};
-
 const LEADERBOARDS_ROUTE_CACHE_MS = 15_000;
 const LEADERBOARDS_STALE_REFRESH_MS = 60_000;
-const LEADERBOARDS_SNAPSHOT_MAX_AGE_MS = 60 * 60 * 1000;
 const ROUTE_METRIC_KEY = "api/leaderboards";
-const LEADERBOARDS_SNAPSHOT_META_KEY = "snapshot:leaderboards:v1";
 const LEADERBOARDS_CACHE_NAMESPACE = "leaderboards";
 const LEADERBOARDS_ROUTE_CACHE_MAX_KEYS = 2;
 const PUBLIC_READ_MODEL_STABILITY_ATTEMPTS = 2;
 const leaderboardsRouteCache = createRouteCache<LeaderboardsPayload>(LEADERBOARDS_ROUTE_CACHE_MAX_KEYS);
 
-function getLeaderboardsDataWatermark() {
-  return `${getPublicReadModelRevision()}:p${getChatProfileRevision()}`;
+function getLeaderboardsRevisionState() {
+  const publicRevision = getPublicReadModelRevision();
+  const profileRevision = typeof getChatProfileRevision === "function" ? getChatProfileRevision() : "0";
+  return {
+    publicRevision,
+    profileRevision,
+    watermark: `${publicRevision}:p${profileRevision}`,
+  };
 }
 
-function getLeaderboardsCacheKey(watermark: string) {
-  return createPublicReadModelCacheKey(LEADERBOARDS_CACHE_NAMESPACE, watermark);
+function getLeaderboardsCacheKey(publicRevision: string, profileRevision: string) {
+  const baseKey = createPublicReadModelCacheKey(LEADERBOARDS_CACHE_NAMESPACE, publicRevision);
+  const withProfile = profileRevision && profileRevision !== "0" ? `${baseKey}:p${profileRevision}` : baseKey;
+  return getLineaPohConfig().enabled ? `${withProfile}:poh1` : withProfile;
 }
 
 function jsonNoStore(payload: LeaderboardsPayload, status = 200) {
@@ -78,11 +77,21 @@ function buildRankedEntries(
   }));
 }
 
-function attachLeaderboardNames(entries: LeaderboardEntry[], nameByAddress: Record<string, string>): LeaderboardEntry[] {
+function attachLeaderboardEnrichment(
+  entries: LeaderboardEntry[],
+  nameByAddress: Record<string, string>,
+  verifiedHumanAddresses: ReadonlySet<string>,
+): LeaderboardEntry[] {
   return entries.map((entry) => {
-    const name = nameByAddress[entry.address];
-    if (!name) return entry;
-    return { ...entry, name };
+    const normalized = entry.address.toLowerCase();
+    const name = nameByAddress[entry.address] ?? nameByAddress[normalized];
+    const verifiedHuman = verifiedHumanAddresses.has(normalized);
+    if (!name && !verifiedHuman) return entry;
+    return {
+      ...entry,
+      ...(name ? { name } : {}),
+      ...(verifiedHuman ? { verifiedHuman: true } : {}),
+    };
   });
 }
 
@@ -113,41 +122,24 @@ async function buildLeaderboardsPayload(): Promise<LeaderboardsPayload> {
       return safeName ? [[address.toLowerCase(), safeName]] : [];
     }),
   ) as Record<string, string>;
+  const pohConfig = getLineaPohConfig();
+  const verifiedHumanAddresses = pohConfig.enabled
+    ? await resolveLineaPohStatuses(leaderboardAddresses, { config: pohConfig })
+    : new Set<string>();
 
   return {
-    biggestSingleWin: attachLeaderboardNames(biggestSingleWin, nameByAddress),
-    luckiest: attachLeaderboardNames(luckiest, nameByAddress),
-    oneTileWonder: attachLeaderboardNames(oneTileWonder, nameByAddress),
-    mostWins: attachLeaderboardNames(mostWins, nameByAddress),
-    whales: attachLeaderboardNames(whales, nameByAddress),
-    underdog: attachLeaderboardNames(underdog, nameByAddress),
+    biggestSingleWin: attachLeaderboardEnrichment(biggestSingleWin, nameByAddress, verifiedHumanAddresses),
+    luckiest: attachLeaderboardEnrichment(luckiest, nameByAddress, verifiedHumanAddresses),
+    oneTileWonder: attachLeaderboardEnrichment(oneTileWonder, nameByAddress, verifiedHumanAddresses),
+    mostWins: attachLeaderboardEnrichment(mostWins, nameByAddress, verifiedHumanAddresses),
+    whales: attachLeaderboardEnrichment(whales, nameByAddress, verifiedHumanAddresses),
+    underdog: attachLeaderboardEnrichment(underdog, nameByAddress, verifiedHumanAddresses),
     luckyTile,
   };
 }
 
-function loadLeaderboardsSnapshot(expectedWatermark: string | null): LeaderboardsPayload | null {
-  const snapshot = getMetaJson<LeaderboardsSnapshotEnvelope | LeaderboardsPayload>(LEADERBOARDS_SNAPSHOT_META_KEY);
-  if (!snapshot || !("savedAt" in snapshot)) {
-    return null;
-  }
-
-  if (!isFreshLeaderboardsSnapshotSavedAt(snapshot.savedAt)) {
-    return null;
-  }
-
-  if (!("watermark" in snapshot) || snapshot.watermark !== expectedWatermark) {
-    return null;
-  }
-
-  return snapshot.payload;
-}
-
-function isFreshLeaderboardsSnapshotSavedAt(savedAt: unknown, now = Date.now()) {
-  return isFreshPublicReadModelSnapshot(savedAt, LEADERBOARDS_SNAPSHOT_MAX_AGE_MS, now);
-}
-
 function isLeaderboardsRevisionCurrent(watermark: string | null) {
-  return watermark !== null && getLeaderboardsDataWatermark() === watermark;
+  return watermark !== null && getLeaderboardsRevisionState().watermark === watermark;
 }
 
 function commitLeaderboardsPayload(
@@ -159,14 +151,6 @@ function commitLeaderboardsPayload(
   if (!isLeaderboardsRevisionCurrent(watermark)) return false;
   leaderboardsRouteCache.set(cacheKey, payload, ttlMs);
   return isLeaderboardsRevisionCurrent(watermark);
-}
-
-function hydrateLeaderboardsSnapshot(cacheKey: string, watermark: string | null) {
-  const snapshot = loadLeaderboardsSnapshot(watermark);
-  if (!snapshot) return null;
-  return commitLeaderboardsPayload(cacheKey, snapshot, watermark, LEADERBOARDS_ROUTE_CACHE_MS)
-    ? snapshot
-    : null;
 }
 
 function startLeaderboardsRefresh(cacheKey: string, watermark: string | null) {
@@ -219,8 +203,12 @@ export async function GET(request: Request) {
   let staleFallback: { payload: LeaderboardsPayload; watermark: string } | null = null;
   try {
     for (let attempt = 0; attempt < PUBLIC_READ_MODEL_STABILITY_ATTEMPTS; attempt += 1) {
-      const currentWatermark = getLeaderboardsDataWatermark();
-      const cacheKey = getLeaderboardsCacheKey(currentWatermark);
+      const revisionState = getLeaderboardsRevisionState();
+      const currentWatermark = revisionState.watermark;
+      const cacheKey = getLeaderboardsCacheKey(
+        revisionState.publicRevision,
+        revisionState.profileRevision,
+      );
       const cached = leaderboardsRouteCache.getFresh(cacheKey, Date.now());
       if (cached) {
         if (isLeaderboardsRevisionCurrent(currentWatermark)) {
@@ -240,14 +228,6 @@ export async function GET(request: Request) {
         markRouteStaleServed(ROUTE_METRIC_KEY);
         finishRouteMetric(metric, 200);
         return jsonNoStore(staleCache);
-      }
-
-      const snapshot = hydrateLeaderboardsSnapshot(cacheKey, currentWatermark);
-      if (snapshot) {
-        if (!isLeaderboardsRevisionCurrent(currentWatermark)) continue;
-        markRouteCacheHit(ROUTE_METRIC_KEY);
-        finishRouteMetric(metric, 200);
-        return jsonNoStore(snapshot);
       }
 
       const build = startLeaderboardsBuild(cacheKey, currentWatermark);

@@ -98,15 +98,15 @@ function Section({
       hidden={hidden}
       className={cn("min-w-0 scroll-mt-6", spanFull && "xl:col-span-2", hidden && "hidden")}
     >
-      <UiPanel tone="default" padding="md" className="h-full">
-        <div className="mb-2.5 flex items-start gap-3">
+      <UiPanel tone="default" padding="sm" className="h-full">
+        <div className="mb-2 flex items-start gap-2.5">
           <div
             className={cn(
-              "relative flex h-11 w-11 shrink-0 items-center justify-center overflow-hidden border border-[#a58156]/60 bg-gradient-to-b from-[#2b222c] to-[#17121a] p-1 shadow-[inset_0_1px_0_rgba(255,232,198,0.18),0_4px_10px_rgba(0,0,0,0.55)]",
+              "relative flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden border border-[#a58156]/60 bg-gradient-to-b from-[#282a32] to-[#171920] p-1 shadow-[inset_0_1px_0_rgba(255,232,198,0.18),0_4px_10px_rgba(0,0,0,0.55)]",
               uiTokens.radius.sm,
             )}
           >
-            <Icon className="h-full w-full object-contain drop-shadow-[0_2px_4px_rgba(0,0,0,0.75)]" />
+            <Icon className="h-full w-full object-contain" />
           </div>
           <div className="min-w-0 flex-1">
             <SubPanelHeader
@@ -115,16 +115,16 @@ function Section({
               className="mb-0"
             />
             {loreTitle && (
-              <span className="mt-1 block text-xs font-semibold text-amber-300/95">
+              <span className="mt-0.5 block text-xs font-semibold text-amber-300/95">
                 {loreTitle}
               </span>
             )}
           </div>
         </div>
         {loreQuote ? (
-          <p className="mb-3.5 text-[13px] italic text-[#b4a390]">&ldquo;{loreQuote}&rdquo;</p>
+          <p className="mb-2 text-[12.5px] italic text-[#b4a390]">&ldquo;{loreQuote}&rdquo;</p>
         ) : (
-          <div className="mb-3" />
+          <div className="mb-2" />
         )}
         {children}
       </UiPanel>
@@ -209,6 +209,11 @@ function LeaderboardTable({
                       ) : (
                         <span className="lore-nums min-w-0 truncate tabular-nums text-[#dfd4c3]">{addressLabel}</span>
                       )}
+                      {e.verifiedHuman && (
+                        <UiBadge tone="emerald" size="xs" dot className="shrink-0" title="Linea Proof of Humanity (Verax)">
+                          Verified Human
+                        </UiBadge>
+                      )}
                       {isCurrentUser && (
                         <UiBadge tone="amber" size="xs" className="shrink-0">
                           You
@@ -237,6 +242,11 @@ function LeaderboardTable({
                 <span className="shrink-0 font-semibold text-amber-200">{pinnedUserEntry.name}</span>
               ) : (
                 <span className="lore-nums truncate text-[#dfd4c3]">{shortenAddress(pinnedUserEntry.address)}</span>
+              )}
+              {pinnedUserEntry.verifiedHuman && (
+                <UiBadge tone="emerald" size="xs" dot className="shrink-0" title="Linea Proof of Humanity (Verax)">
+                  Verified Human
+                </UiBadge>
               )}
               <UiBadge tone="amber" size="xs" className="shrink-0">
                 Your rank
@@ -453,8 +463,8 @@ export function Leaderboards({
   }, [needsOwnRankLookup, normalizedUserAddr]);
 
   return (
-    <div className="w-full flex-1 pb-28 lg:pb-24 animate-fade-in">
-      <div className="w-full space-y-4 pt-1">
+    <div className="w-full flex-1 pb-32 lg:pb-24 animate-fade-in">
+      <div className="w-full space-y-3 pt-0.5">
         <SecondaryPageHeader
           title="Leaderboards"
           subtitle="On-chain leaderboards — who won the most, who got luckiest, and which tile wins most often."
@@ -526,7 +536,7 @@ export function Leaderboards({
               variant="violet"
               scrollable
               aria-label="Leaderboard categories"
-              className="w-full border-[#8c6b4d]/38 bg-[#18141d]/95 [&_[role=tab]]:min-h-11 [&_[role=tab]]:min-w-11"
+              className="w-full border-[#8c6b4d]/40 bg-[#181a20]/95 [&_[role=tab]]:min-h-11 [&_[role=tab]]:min-w-11"
             />
 
             <div
@@ -534,7 +544,7 @@ export function Leaderboards({
               role="tabpanel"
               aria-labelledby={`leaderboard-category-tab-${activeCategory}`}
               className={cn(
-                "grid grid-cols-1 gap-4",
+                "grid grid-cols-1 gap-3",
                 activeCategory === "all" && "xl:grid-cols-2",
               )}
             >

@@ -4,7 +4,7 @@ import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { createPublicClient, fallback, http, type PublicClient } from "viem";
 import { getStableLineaReadRpcs } from "../../config/publicConfig";
 import { APP_CHAIN, APP_NETWORK, CONTRACT_ADDRESS, GAME_ABI } from "../lib/constants";
-import type { SeasonXpMinerSummary, SeasonXpUserSummary } from "../lib/seasonXp";
+import type { SeasonXpMinerSummary, SeasonXpPohMetrics, SeasonXpUserSummary } from "../lib/seasonXp";
 import type { RewardScanVerificationState, UnclaimedWin } from "../lib/types";
 import { formatCompactNumberString } from "../lib/compactNumber";
 import { getExplorerTxUrl } from "../lib/explorerLinks";
@@ -35,6 +35,7 @@ interface SeasonXpApiResponse {
   activeMiners: number;
   leaderboard: SeasonXpMinerSummary[];
   userSummary: SeasonXpUserSummary | null;
+  poh?: SeasonXpPohMetrics;
   merkleEpoch: {
     week: number;
     merkleRoot: string;
@@ -148,6 +149,11 @@ export const RewardsXpPanel = React.memo(function RewardsXpPanel({
   useEffect(() => {
     const controller = new AbortController();
     let active = true;
+    let timedOut = false;
+    const timeoutId = window.setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, 5000);
     const loadSeasonXp = async () => {
       setLoading(true);
       setError(null);
@@ -161,17 +167,24 @@ export const RewardsXpPanel = React.memo(function RewardsXpPanel({
         const json = (await res.json()) as SeasonXpApiResponse;
         if (active && !controller.signal.aborted) setData(json);
       } catch (err) {
+        if (!active) return;
+        if (timedOut) {
+          setError("Season XP feed timed out — tap Refresh to retry.");
+          return;
+        }
         if (controller.signal.aborted || (err instanceof DOMException && err.name === "AbortError")) {
           return;
         }
-        if (active) setError(err instanceof Error ? err.message : "Failed to load Season XP");
+        setError(err instanceof Error ? err.message : "Failed to load Season XP");
       } finally {
-        if (active && !controller.signal.aborted) setLoading(false);
+        window.clearTimeout(timeoutId);
+        if (active) setLoading(false);
       }
     };
     void loadSeasonXp();
     return () => {
       active = false;
+      window.clearTimeout(timeoutId);
       controller.abort();
     };
   }, [walletAddress, refreshTick]);
@@ -330,7 +343,7 @@ export const RewardsXpPanel = React.memo(function RewardsXpPanel({
 
   return (
     <div data-testid="rewards-xp-panel" className="w-full flex-1 pb-28 lg:pb-24 animate-fade-in">
-      <div className="w-full space-y-4 pt-1">
+      <div className="w-full space-y-3 pt-0.5">
         <SecondaryPageHeader
           title="Season XP & Weekly Rewards"
           subtitle="Activity points, streak multipliers, and weekly on-chain verified LINEA reward distributions."
@@ -392,7 +405,14 @@ export const RewardsXpPanel = React.memo(function RewardsXpPanel({
 
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
           <UiPanel tone="default" padding="md" className="min-w-0">
-            <div className="text-[13px] font-semibold text-[#cbbda9]">Your Season XP</div>
+            <div className="flex flex-wrap items-center justify-between gap-1.5">
+              <span className="text-[13px] font-semibold text-[#cbbda9]">Your Season XP</span>
+              {user?.verifiedHuman && (
+                <UiBadge tone="emerald" size="xs" dot title="Linea Proof of Humanity (Verax)">
+                  Verified Human
+                </UiBadge>
+              )}
+            </div>
             {loading && !data ? (
               <UiSkeleton className="mt-2 h-8 w-24" />
             ) : (
@@ -422,7 +442,13 @@ export const RewardsXpPanel = React.memo(function RewardsXpPanel({
               </div>
             )}
             <div className="mt-1 text-[13px] leading-snug text-[#b4a390]">
-              {user ? `${user.streakDays} active tier day(s)` : "Consecutive active rounds & days"}
+              {user
+                ? `${user.streakDays} active tier day(s)${
+                    user.verifiedHuman && (user.pohMultiplier ?? 1) > 1
+                      ? ` · ${(user.pohMultiplier ?? 1).toFixed(2)}× PoH`
+                      : ""
+                  }`
+                : "Consecutive active rounds & days"}
             </div>
           </UiPanel>
 
@@ -518,17 +544,8 @@ export const RewardsXpPanel = React.memo(function RewardsXpPanel({
             />
 
             {!walletAuthenticated && !walletAddress ? (
-              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#454a54]/45 bg-[#1b1d21]/92 px-3.5 py-3 text-sm text-[#dfd4c3]">
-                <span>Connect your wallet to scan and claim round winnings, Near-Miss rewards, and Vault balances.</span>
-                <UiButton
-                  type="button"
-                  onClick={() => requestWalletLogin()}
-                  variant="primary"
-                  size="sm"
-                  className="min-h-11 min-w-11 px-4 sm:min-h-9"
-                >
-                  Connect wallet
-                </UiButton>
+              <div className="rounded-xl border border-[#454a54]/45 bg-[#1b1d21]/92 px-3.5 py-2.5 text-sm text-[#dfd4c3]">
+                Connect your wallet using the header button above to scan and claim round winnings, Near-Miss rewards, and Vault balances.
               </div>
             ) : !walletConnected && !embeddedWalletSyncing && onCreateEmbeddedWallet ? (
               <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-400/38 bg-[#241c15] px-3.5 py-3 text-sm text-amber-100">
@@ -807,11 +824,23 @@ export const RewardsXpPanel = React.memo(function RewardsXpPanel({
             title="Season XP leaderboard"
             actions={
               data && totalSeasonXpFormatted ? (
-                <div
-                  className="lore-nums min-w-0 truncate text-[13px] tabular-nums text-[#cbbda9]"
-                  title={`${data.activeMiners.toLocaleString("en-US")} active miners · ${totalSeasonXpFormatted.full} total XP`}
-                >
-                  {data.activeMiners.toLocaleString("en-US")} active miners · {totalSeasonXpFormatted.compact} total XP
+                <div className="flex flex-wrap items-center justify-end gap-2">
+                  {data.poh?.enabled && (
+                    <UiBadge
+                      tone="emerald"
+                      size="xs"
+                      dot
+                      title={`Linea PoH (${data.poh.xpMultiplier.toFixed(2)}× XP): ${data.poh.verifiedMiners}/${data.poh.totalMiners} verified humans · ${data.poh.verifiedUserTransactions}/${data.poh.totalUserTransactions} verified tx (${data.poh.verifiedTxSharePct}%)`}
+                    >
+                      {data.poh.verifiedUserTransactions.toLocaleString("en-US")} verified tx
+                    </UiBadge>
+                  )}
+                  <div
+                    className="lore-nums min-w-0 truncate text-[13px] tabular-nums text-[#cbbda9]"
+                    title={`${data.activeMiners.toLocaleString("en-US")} active miners · ${totalSeasonXpFormatted.full} total XP`}
+                  >
+                    {data.activeMiners.toLocaleString("en-US")} active miners · {totalSeasonXpFormatted.compact} total XP
+                  </div>
                 </div>
               ) : undefined
             }
@@ -871,10 +900,15 @@ export const RewardsXpPanel = React.memo(function RewardsXpPanel({
                           #{entry.rank}
                         </td>
                         <td className="lore-nums px-3 py-2.5 tabular-nums text-amber-200" title={entry.address}>
-                          <span className="inline-flex items-center gap-1.5">
+                          <span className="inline-flex flex-wrap items-center gap-1.5">
                             <span className={entry.name ? "font-semibold text-[#f3ece1]" : undefined}>
                               {entry.name || addressLabel}
                             </span>
+                            {entry.verifiedHuman && (
+                              <UiBadge tone="emerald" size="xs" dot title="Linea Proof of Humanity (Verax)">
+                                Verified Human
+                              </UiBadge>
+                            )}
                             {isCurrentUser && (
                               <UiBadge tone="amber" size="xs">
                                 You
@@ -887,6 +921,11 @@ export const RewardsXpPanel = React.memo(function RewardsXpPanel({
                         </td>
                         <td className="lore-nums px-3 py-2.5 tabular-nums text-amber-300">
                           {entry.streakMultiplier.toFixed(2)}×
+                          {entry.verifiedHuman && (entry.pohMultiplier ?? 1) > 1 ? (
+                            <span className="ml-1 text-emerald-300" title="Linea Proof of Humanity XP multiplier">
+                              · {(entry.pohMultiplier ?? 1).toFixed(2)}×
+                            </span>
+                          ) : null}
                         </td>
                         <td
                           className="lore-nums max-w-[8.5rem] truncate px-3 py-2.5 text-right font-bold tabular-nums text-[#f3ece1]"

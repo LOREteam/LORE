@@ -21,6 +21,7 @@ import {
   invalidateSharedSeasonXpBoardCache,
   type CachedSeasonXpBoard,
 } from "../_lib/seasonXpBoardCache";
+import { checkLineaPohAddress, getLineaPohConfig } from "../_lib/lineaPoh";
 import {
   buildSeasonMerkleSnapshot,
   pruneSeasonMerkleHistory,
@@ -34,13 +35,15 @@ import {
 
 export const dynamic = "force-dynamic";
 
-function resolveCachedUserSummary(
+async function resolveCachedUserSummary(
   board: CachedSeasonXpBoard,
   normalizedWallet: `0x${string}` | null,
-): SeasonXpUserSummary | null {
+): Promise<SeasonXpUserSummary | null> {
   if (!normalizedWallet) return null;
   const hit = board.userSummaryByWallet.get(normalizedWallet);
   if (hit) return hit;
+  const pohConfig = getLineaPohConfig();
+  const isVerifiedHuman = pohConfig.enabled ? await checkLineaPohAddress(normalizedWallet, { config: pohConfig }) : false;
   return {
     address: normalizedWallet,
     xp: 0,
@@ -51,6 +54,7 @@ function resolveCachedUserSummary(
     streakDays: 0,
     streakMultiplier: 1.0,
     estSharePct: 0,
+    ...(isVerifiedHuman ? { verifiedHuman: true, pohMultiplier: pohConfig.xpMultiplier } : {}),
   };
 }
 
@@ -124,7 +128,8 @@ export async function GET(request: NextRequest) {
     totalXp: board.totalXp,
     activeMiners: board.activeMiners,
     leaderboard: enrichedLeaderboard,
-    userSummary: resolveCachedUserSummary(board, normalizedWallet),
+    userSummary: await resolveCachedUserSummary(board, normalizedWallet),
+    poh: board.pohMetrics,
     merkleEpoch: snapshot
       ? {
           week: snapshot.week,

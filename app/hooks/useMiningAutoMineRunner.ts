@@ -27,6 +27,7 @@ import { getAutoMineRunnerCatchStopReason } from "../lib/mining/autoMineLoopMode
 import type { AutoMinePhase, GasOverrides, RunningParams } from "./useMining.types";
 import type { PendingApproveState, PendingBetState, ReceiptState } from "./useMining.stateTypes";
 import type { createAutoMineRuntimeController } from "../lib/mining/autoMineRuntimeController";
+import type { SessionExecutionTransport } from "../lib/sessionExecutionTransport";
 
 declare global {
   interface Window {
@@ -142,6 +143,7 @@ interface UseMiningAutoMineRunnerOptions {
   setSelectedTiles: NumberArraySetter;
   setSelectedTilesEpoch: NullableStringSetter;
   silentSendRef: MutableRefObject<unknown>;
+  readSessionTransport?: () => SessionExecutionTransport | null | undefined;
   waitReceipt: (hash: `0x${string}`, client?: PublicClient) => Promise<ReceiptState>;
   readWriteContractAsync: () => (args: unknown) => Promise<`0x${string}`>;
   ensurePreferredWalletRef: MutableRefObject<(() => Promise<void> | void) | undefined>;
@@ -187,6 +189,7 @@ export function useMiningAutoMineRunner({
   setSelectedTiles,
   setSelectedTilesEpoch,
   silentSendRef,
+  readSessionTransport,
   waitReceipt,
   readWriteContractAsync,
   ensurePreferredWalletRef,
@@ -367,6 +370,7 @@ export function useMiningAutoMineRunner({
           },
           readClient: () => publicClientRef.current,
           readSilentSend: () => silentSendRef.current,
+          readSessionTransport,
           renewLock: renewTabLock,
           rounds,
           secureRandom: getSecureRandomNumber,
@@ -503,6 +507,7 @@ export function useMiningAutoMineRunner({
       setSelectedTiles,
       setSelectedTilesEpoch,
       silentSendRef,
+      readSessionTransport,
       waitReceipt,
       readWriteContractAsync,
     ],

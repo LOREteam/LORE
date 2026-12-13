@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo } from "react";
+import { useMemo, useRef } from "react";
 import { useAccount, usePublicClient, useWriteContract } from "wagmi";
 import { APP_CHAIN_ID } from "../lib/constants";
 import { useMiningRuntimeState } from "./useMiningRuntimeState";
@@ -22,7 +22,9 @@ export function useMining({
   refetchGridEpochData,
   preferredAddress,
   ensurePreferredWallet,
+  getExternalWalletProvider,
   sendTransactionSilent,
+  sessionTransport,
   refreshSession,
   onAutoMineBetConfirmed,
   onNotify,
@@ -30,6 +32,10 @@ export function useMining({
   readOnlyReason = null,
   wrongNetwork = false,
 }: UseMiningOptions) {
+  const getExternalWalletProviderRef = useRef(getExternalWalletProvider);
+  getExternalWalletProviderRef.current = getExternalWalletProvider;
+  const sessionTransportRef = useRef(sessionTransport);
+  sessionTransportRef.current = sessionTransport;
   const { address } = useAccount();
   const publicClient = usePublicClient({ chainId: APP_CHAIN_ID });
   const { writeContractAsync: wagmiWriteContractAsync } = useWriteContract();
@@ -117,6 +123,8 @@ export function useMining({
     refreshSessionRef,
     writeContractAsyncRef,
     ensurePreferredWalletRef,
+    getExternalWalletProviderRef,
+    sessionTransportRef,
     refetchAllowanceRef,
     refetchTileDataRef,
     refetchUserBetsRef,
